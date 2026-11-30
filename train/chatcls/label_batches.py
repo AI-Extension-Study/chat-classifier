@@ -1,0 +1,149 @@
+"""Label batches: the paste for ChatGPT, and a strict reader for its reply.
+
+taxonomy/label-batch-prompt.txt asks for a reply of the form BATCH,<id>, then one
+n,work,intent,topic line per item, then END,<count>.
+"""
+
+import re
+from dataclasses import dataclass
+from typing import Sequence
+
+from chatcls.items import Item, render_item
+from chatcls.taxonomy import INTENTS, PROMPT_OPENINGS, TOPIC_CATEGORIES, WORK_CODES
+
+MAX_LABEL_ITEMS = 40
+# The design doc first said about 40,000. Raised so that a WildChat paste holds about 20 items; the
+# dry run (plan, Task 8) checks that ChatGPT takes a paste this long whole.
+MAX_PASTE_CHARS = 60_000
+
+_NUMBER = re.compile("[0-9]+")    # not int() alone, which also takes "+1", "1_0" and non-ASCII digits
+_BACKTICKS = re.compile("`+")
+
+
+def build_label_batch(batch_id: str, items: Sequence[Item], template: str, max_items: int = MAX_LABEL_ITEMS,
+                      max_chars: int = MAX_PASTE_CHARS) -> tuple[str, list[str]]:
+    """Return the paste and the ids of the items in it, in order.
+
+    The first item always goes in, even when it alone is over max_chars, so one long chat cannot
+    stall the queue. Then items go in, in order, while the whole paste stays within max_items and
+    max_chars; the first item that does not fit ends the batch.
+    """
+    if not items:
+        raise ValueError("a label batch needs at least one item")
+    if "{{BATCH_ID}}" not in template or template.count("{{ITEMS}}") != 1:
+        raise ValueError("the template needs {{BATCH_ID}} and exactly one {{ITEMS}}")
+    # The batch id goes in first and the items last, so a chat that quotes a placeholder is pasted
+    # as written. taxonomy/label-batch-smoke-test.txt was made the same way.
+    head, tail = template.replace("{{BATCH_ID}}", batch_id).split("{{ITEMS}}")
+    blocks = [render_item(1, items[0])]
+    size = len(head) + len(blocks[0]) + len(tail)
+    for item in items[1:]:
+        if len(blocks) >= max_items:
+            break
+        block = render_item(len(blocks) + 1, item)
+        if size + 2 + len(block) > max_chars:    # 2 for the blank line between items
+            break
+        blocks.append(block)
+        size += 2 + len(block)
+    return head + "\n\n".join(blocks) + tail, [item.item_id for item in items[:len(blocks)]]
+
+
+@dataclass(frozen=True)
+class LabelRow:
+    n: int
+    work: str      # "work" or "non_work"
+    intent: str
+    topic: str     # one of the 24 categories; taxonomy.GROUP_OF gives its group
+
+
+@dataclass(frozen=True)
+class LabelReply:
+    batch_id: str | None
+    rows: dict[int, LabelRow]
+    errors: list[str]
+    fatal: str | None    # when set, rows is empty and nothing from the reply may be stored
+
+
+def _lines(text: str) -> list[str]:
+    # splitlines() takes CRLF and CR line ends; strip() drops the spaces around each line.
+    return [line.strip() for line in text.splitlines()]
+
+
+def _batch_line(lines: list[str]) -> int | None:
+    return next((k for k, line in enumerate(lines) if line.startswith("BATCH,")), None)
+
+
+def find_batch_id(text: str) -> str | None:
+    """The id on the first BATCH,<id> line, or None if no line starts with BATCH,."""
+    lines = _lines(text)
+    k = _batch_line(lines)
+    return None if k is None else lines[k][len("BATCH,"):].strip()
+
+
+def parse_label_reply(text: str, expected_batch_id: str, n_items: int) -> LabelReply:
+    """Read the rows between the first BATCH, line and the first END, line after it.
+
+    Values match after trimming and lowercasing; anything else is an error for its line, never
+    coerced. The first valid row for an item wins. A fatal problem (empty text, the prompt itself,
+    no BATCH, line, another batch's reply) returns no rows at all.
+    """
+    if not text.strip():
+        return LabelReply(None, {}, [], "the reply is empty")
+    if text.lstrip().startswith(PROMPT_OPENINGS):
+        return LabelReply(None, {}, [], "the clipboard holds the prompt, not ChatGPT's reply")
+    lines = _lines(text)
+    start = _batch_line(lines)
+    if start is None:
+        return LabelReply(None, {}, [], "the reply has no line starting with BATCH,")
+    batch_id = lines[start][len("BATCH,"):].strip()
+    if batch_id != expected_batch_id:
+        return LabelReply(batch_id, {}, [], f"the reply is for batch {batch_id}, not {expected_batch_id}")
+
+    rows: dict[int, LabelRow] = {}
+    errors: list[str] = []
+    # number is the line's 1-based number in the text, so the user can find it in the reply.
+    for number, line in enumerate(lines[start + 1:], start + 2):
+        if line.startswith("END,"):
+            count = line[len("END,"):].strip()
+            if not _NUMBER.fullmatch(count):
+                errors.append(f"line {number}: the END line has no item count: {line}")
+            elif int(count) != n_items:
+                errors.append(f"line {number}: {line}, but the batch has {n_items} items")
+            break
+        if not line or _BACKTICKS.fullmatch(line):
+            continue
+        row, problem = _parse_row(line)
+        if problem:
+            errors.append(f"line {number}: {problem}: {line}")
+        elif not 1 <= row.n <= n_items:
+            errors.append(f"line {number}: item {row.n} is not in 1 to {n_items}: {line}")
+        elif row.n in rows:
+            errors.append(f"line {number}: duplicate {row.n}, the first row for it is kept: {line}")
+        else:
+            rows[row.n] = row
+    else:
+        errors.append("no END, line after the BATCH, line, so the reply may have been cut off")
+
+    missing = [n for n in range(1, n_items + 1) if n not in rows]
+    if missing:
+        errors.append("missing: " + ", ".join(str(n) for n in missing))
+    return LabelReply(batch_id, rows, errors, None)
+
+
+def _parse_row(line: str) -> tuple[LabelRow | None, str | None]:
+    fields = [field.strip() for field in line.split(",")]
+    if len(fields) != 4:
+        return None, "expected n,work,intent,topic"
+    n, work, intent, topic = fields
+    problems = []
+    if not _NUMBER.fullmatch(n):
+        problems.append(f"item number {n!r} is not a number")
+    if work not in WORK_CODES:
+        problems.append(f"work {work!r} is not 1 or 0")
+    if intent.lower() not in INTENTS:
+        problems.append(f"unknown intent {intent!r}")
+    if topic.lower() not in TOPIC_CATEGORIES:
+        problems.append(f"unknown topic {topic!r}")
+    if problems:
+        return None, "; ".join(problems)
+    return LabelRow(int(n), WORK_CODES[work], intent.lower(), topic.lower()), None
