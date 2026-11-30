@@ -85,7 +85,7 @@ def parse_label_reply(text: str, expected_batch_id: str, n_items: int) -> LabelR
 
     Values match after trimming and lowercasing; anything else is an error for its line, never
     coerced. The first valid row for an item wins. A fatal problem (empty text, the prompt itself,
-    no BATCH, line, another batch's reply) returns no rows at all.
+    no BATCH, line, another batch's reply, rows that stop before the last item) returns no rows at all.
     """
     if not text.strip():
         return LabelReply(None, {}, [], "the reply is empty")
@@ -101,33 +101,51 @@ def parse_label_reply(text: str, expected_batch_id: str, n_items: int) -> LabelR
 
     rows: dict[int, LabelRow] = {}
     errors: list[str] = []
-    # number is the line's 1-based number in the text, so the user can find it in the reply.
-    for number, line in enumerate(lines[start + 1:], start + 2):
+    last = 0    # the highest item number in 1 to n_items on any row-shaped line, valid or not
+    # line_no is the line's 1-based number in the text, so the user can find it in the reply.
+    for line_no, line in enumerate(lines[start + 1:], start + 2):
         if line.startswith("END,"):
             count = line[len("END,"):].strip()
             if not _NUMBER.fullmatch(count):
-                errors.append(f"line {number}: the END line has no item count: {line}")
+                errors.append(f"line {line_no}: the END line has no item count: {line}")
             elif int(count) != n_items:
-                errors.append(f"line {number}: {line}, but the batch has {n_items} items")
+                errors.append(f"line {line_no}: {line}, but the batch has {n_items} items")
             break
         if not line or _BACKTICKS.fullmatch(line):
             continue
+        item_no = _row_number(line)
+        if item_no is not None and 1 <= item_no <= n_items:
+            last = max(last, item_no)
         row, problem = _parse_row(line)
         if problem:
-            errors.append(f"line {number}: {problem}: {line}")
+            errors.append(f"line {line_no}: {problem}: {line}")
         elif not 1 <= row.n <= n_items:
-            errors.append(f"line {number}: item {row.n} is not in 1 to {n_items}: {line}")
+            errors.append(f"line {line_no}: item {row.n} is not in 1 to {n_items}: {line}")
         elif row.n in rows:
-            errors.append(f"line {number}: duplicate {row.n}, the first row for it is kept: {line}")
+            errors.append(f"line {line_no}: duplicate {row.n}, the first row for it is kept: {line}")
         else:
             rows[row.n] = row
     else:
         errors.append("no END, line after the BATCH, line, so the reply may have been cut off")
 
+    # Rows that stop before the last item look the same whether ChatGPT left out the last rows or
+    # skipped an item and numbered the rest one too low, which would put each later label on the
+    # wrong item. A gap in the middle keeps the numbering, so its rows are kept.
+    if last < n_items:
+        fatal = (f"rows stop at {last} of {n_items}: ChatGPT may have skipped an item and renumbered "
+                 "the rest, so no row can be trusted; paste this batch again in a new chat")
+        return LabelReply(batch_id, {}, [], fatal)
+
     missing = [n for n in range(1, n_items + 1) if n not in rows]
     if missing:
         errors.append("missing: " + ", ".join(str(n) for n in missing))
     return LabelReply(batch_id, rows, errors, None)
+
+
+def _row_number(line: str) -> int | None:
+    """The item number of a row-shaped line ("<digits>,..."), whether or not the rest of it is valid."""
+    first, comma, _ = line.partition(",")
+    return int(first.strip()) if comma and _NUMBER.fullmatch(first.strip()) else None
 
 
 def _parse_row(line: str) -> tuple[LabelRow | None, str | None]:

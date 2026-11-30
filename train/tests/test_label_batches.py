@@ -121,6 +121,24 @@ def test_reply_cut_before_end_keeps_its_rows():
     r = parse_label_reply(SMOKE_REPLY.replace("END,5\n", ""), "smoke-test-1", 5)
     assert r.fatal is None and len(r.rows) == 5 and any("END" in e for e in r.errors)
 
+def test_rows_that_stop_short_are_fatal():
+    # Rows 1 to 4 of 5 look the same whether ChatGPT left out row 5 or skipped an item and renumbered.
+    short = SMOKE_REPLY.replace("5,0,expressing,greetings_and_chitchat\n", "").replace("END,5", "END,4")
+    r = parse_label_reply(short, "smoke-test-1", 5)
+    assert r.rows == {} and "4 of 5" in r.fatal
+    r = parse_label_reply(short.replace("END,4", "9,0,asking,specific_info\nEND,4"), "smoke-test-1", 5)
+    assert r.rows == {} and "4 of 5" in r.fatal      # a number past the last item does not count
+
+def test_gap_in_the_middle_keeps_the_other_rows():
+    r = parse_label_reply(SMOKE_REPLY.replace("3,0,asking,purchasable_products\n", ""), "smoke-test-1", 5)
+    assert r.fatal is None and sorted(r.rows) == [1, 2, 4, 5] and "missing: 3" in r.errors
+
+def test_invalid_last_row_still_keeps_the_numbering():
+    text = SMOKE_REPLY.replace("5,0,expressing,greetings_and_chitchat", "5,0,expressing,small_talk")
+    r = parse_label_reply(text, "smoke-test-1", 5)
+    assert r.fatal is None and sorted(r.rows) == [1, 2, 3, 4]
+    assert any("small_talk" in e for e in r.errors) and "missing: 5" in r.errors
+
 def test_whole_paste_refused_as_the_prompt():
     # The paste's reply-format example has a BATCH,example line, so it would otherwise read as a
     # reply to a batch named "example".
