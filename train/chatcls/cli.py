@@ -5,10 +5,13 @@ import hashlib
 import importlib.metadata
 import json
 import platform
+import subprocess
+import sys
+from pathlib import Path
 from typing import Iterable, Iterator
 
-from chatcls import cells, store, wildchat
-from chatcls.taxonomy import REPO_ROOT
+from chatcls import cells, store, wildchat, workflow
+from chatcls.taxonomy import PLATFORMS, REPO_ROOT, PromptChanged
 
 # The real pools (plan, Global Constraints). One seed serves the sampling and the split.
 WILDCHAT_SEED = 20261130
@@ -22,17 +25,88 @@ CELL_VALUES = REPO_ROOT / "train" / "config" / "cell_values.json"
 PLATFORM_LENGTHS = REPO_ROOT / "train" / "config" / "platform_lengths.json"
 
 
+# What the paste loop's commands print as one line, with exit code 1. Anything else is a bug and keeps
+# its traceback.
+LOOP_ERRORS = (workflow.OpenBatch, workflow.AllDone, store.AlreadyIngested, store.PoolExists, PromptChanged,
+               ValueError, KeyError, OSError, subprocess.CalledProcessError)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m chatcls")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("wildchat", help="download WildChat-1M and freeze the real-test and real-train pools")
     commands.add_parser("cells", help="draw the synthetic cells and freeze the cells-train and cells-test pools")
+    next_ = commands.add_parser("next", help="make the next batch and save its paste in data/batches/")
+    next_.add_argument("--copy", action="store_true", help="also put the paste on the clipboard")
+    next_.add_argument("--phase", help="make a batch of this phase instead of the current one")
+    ingest = commands.add_parser("ingest", help="read ChatGPT's reply from the clipboard and store it")
+    ingest.add_argument("--file", type=Path, help="read the reply from this file instead")
+    commands.add_parser("status", help="show each phase's progress and the labeller's agreement with itself")
+    abandon = commands.add_parser("abandon", help="give up a batch; its items go back in the queue")
+    abandon.add_argument("batch_id")
     args = parser.parse_args(argv)
     if args.command == "wildchat":
         build_wildchat_pools()
     elif args.command == "cells":
         build_cell_pools()
+    else:
+        loop = {"next": _next, "ingest": _ingest, "status": _status, "abandon": _abandon}
+        try:
+            loop[args.command](args)
+        except LOOP_ERRORS as error:
+            print(_one_line(error), file=sys.stderr)
+            return 1
     return 0
+
+
+def _one_line(error: Exception) -> str:
+    # str() of a KeyError is the repr of its message, quotes included.
+    message = error.args[0] if isinstance(error, KeyError) and error.args else error
+    return " ".join(str(message).split()) or type(error).__name__
+
+
+def _next(args: argparse.Namespace) -> None:
+    out = workflow.next_batch(copy=args.copy, phase=args.phase)
+    record = store.load_manifest(out["batch_id"])
+    if out["kind"] == "gen":
+        what = f"{out['n']} cells for {out['pool']}"
+    else:
+        repeats = len(record["repeat_ids"])
+        what = f"{out['n']} items from {out['pool']}" + (f", {repeats} of them repeats" if repeats else "")
+    print(f"{out['batch_id']} ({record['phase']}): {what}, {out['chars']:,} characters.")
+    if args.copy:
+        print("It is on the clipboard: paste it into a new temporary chat in ChatGPT's medium mode.")
+    else:
+        print(f"The paste is in {store.paste_path(out['batch_id'])}.")
+
+
+def _ingest(args: argparse.Namespace) -> None:
+    text = args.file.read_text(encoding="utf-8") if args.file else workflow.read_clipboard()
+    report = workflow.ingest(text)
+    accepted, missing, skipped = report["accepted"], report["missing"], report["skipped"]
+    if report["kind"] == "label":
+        print(f"{report['batch_id']}: {accepted} of {accepted + len(missing)} items labelled.")
+    else:
+        # An accepted cell has one version per platform, each a chat or a SKIP line.
+        chats = len(PLATFORMS) * accepted - len(skipped)
+        print(f"{report['batch_id']}: {accepted} of {accepted + len(missing)} cells accepted, {chats} chats added.")
+        if skipped:
+            print("SKIP lines: " + ", ".join(f"{cell_id} {platform}" for cell_id, platform in skipped))
+    if missing:
+        print("Back in the queue: " + ", ".join(missing))
+    for title, lines in (("Errors in the reply (nothing from these lines was stored):", report["errors"]),
+                         ("Length warnings (the chats were kept):", report["warnings"])):
+        if lines:
+            print("\n  ".join([title, *lines]))
+
+
+def _status(args: argparse.Namespace) -> None:
+    print(workflow.status())
+
+
+def _abandon(args: argparse.Namespace) -> None:
+    workflow.abandon(args.batch_id)
+    print(f"{args.batch_id} is abandoned; its items go back in the queue.")
 
 
 def build_wildchat_pools() -> None:

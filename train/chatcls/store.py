@@ -172,8 +172,13 @@ def freeze_pool(name: str, items: Sequence[Item]) -> Path:
     return _freeze(name, len(items), lambda tmp: write_items(tmp, items), [item.item_id for item in items])
 
 
-def read_pool(name: str) -> list[Item]:
-    return read_items(_pool_path(name))
+def read_pool(name: str, missing_ok: bool = False) -> list[Item]:
+    """The pool's items. With missing_ok, a pool that has no file and is not frozen (an append-only
+    pool before its first append) reads as empty; a frozen pool whose file is missing still raises."""
+    path = _pool_path(name)
+    if missing_ok and not path.exists() and name not in _read_manifest().get("pools", {}):
+        return []
+    return read_items(path)
 
 
 def append_pool_items(name: str, items: Sequence[Item]) -> None:
@@ -324,13 +329,18 @@ def next_batch_id(kind: str) -> str:
     return f"{prefix}{max(numbers, default=0) + 1:04d}"
 
 
+def paste_path(batch_id: str) -> Path:
+    """data/batches/<id>.txt, where save_batch writes the batch's paste."""
+    return _batch_path(batch_id, "batches", ".txt")
+
+
 def save_batch(batch_id: str, paste_text: str, manifest: dict) -> None:
     """Write the paste to data/batches/<id>.txt and the batch's record to <id>.json.
 
     Raises FileExistsError if either exists: a reply's rows are matched to items through the record,
     so a batch is never overwritten.
     """
-    paste = _batch_path(batch_id, "batches", ".txt")
+    paste = paste_path(batch_id)
     record = _batch_path(batch_id, "batches", ".json")
     if paste.exists() or record.exists():
         raise FileExistsError(f"batch {batch_id} already exists in {paste.parent}")
@@ -348,32 +358,45 @@ def load_manifest(batch_id: str) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def open_batches() -> list[str]:
-    """Ids of saved batches with no ingested_at and no abandoned_at: G before L, oldest first."""
+def batch_ids() -> list[str]:
+    """Ids of every saved batch, abandoned and ingested ones too: G before L, oldest first."""
     folder = data_dir() / "batches"
     if not folder.is_dir():
         return []
-    ids = sorted((path.stem for path in folder.glob("*.json") if _BATCH_ID.fullmatch(path.stem)),
-                 key=lambda batch_id: (batch_id[0], _seq(batch_id)))
-    return [batch_id for batch_id in ids if _is_open(load_manifest(batch_id))]
+    return sorted((path.stem for path in folder.glob("*.json") if _BATCH_ID.fullmatch(path.stem)),
+                  key=lambda batch_id: (batch_id[0], _seq(batch_id)))
+
+
+def open_batches() -> list[str]:
+    """Ids of saved batches with no ingested_at and no abandoned_at: G before L, oldest first."""
+    return [batch_id for batch_id in batch_ids() if _is_open(load_manifest(batch_id))]
 
 
 def _is_open(record: dict) -> bool:
     return record.get("ingested_at") is None and record.get("abandoned_at") is None
 
 
-def _end_batch(batch_id: str, field: str, when: str) -> None:
+def _end_batch(batch_id: str, field: str, when: str, fields: dict | None = None) -> None:
     record = load_manifest(batch_id)
     if record.get("ingested_at") is not None:
         raise AlreadyIngested(f"batch {batch_id} was ingested at {record['ingested_at']}")
     if record.get("abandoned_at") is not None:
         raise ValueError(f"batch {batch_id} was abandoned at {record['abandoned_at']}")
-    _write_json(_batch_path(batch_id, "batches", ".json"), {**record, field: when})
+    fields = fields or {}
+    clash = sorted(set(fields) & (set(record) | {"ingested_at", "abandoned_at"}))
+    if clash:
+        raise ValueError(f"batch {batch_id}: closing it cannot set {', '.join(clash)}")
+    _write_json(_batch_path(batch_id, "batches", ".json"), {**record, **fields, field: when})
 
 
-def close_batch(batch_id: str, ingested_at: str) -> None:
-    """Mark an open batch ingested. Raises AlreadyIngested if it was, ValueError if it was abandoned."""
-    _end_batch(batch_id, "ingested_at", ingested_at)
+def close_batch(batch_id: str, ingested_at: str, fields: dict | None = None) -> None:
+    """Mark an open batch ingested, adding fields (a generator batch's accepted cells and skips) to its
+    record in the same write, so a closed batch always carries them.
+
+    Raises AlreadyIngested if it was ingested, ValueError if it was abandoned or if a field is one
+    the record already has.
+    """
+    _end_batch(batch_id, "ingested_at", ingested_at, fields)
 
 
 def abandon_batch(batch_id: str) -> None:

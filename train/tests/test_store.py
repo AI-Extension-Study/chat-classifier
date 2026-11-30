@@ -187,3 +187,24 @@ def test_names_cannot_leave_the_data_dir():
 
 def test_repeat_share_is_exact():
     assert len(store.repeat_set(items(100), share=0.07)) == 7      # ceil(0.07 * 100) is 8 in floats
+
+def test_a_pool_never_frozen_and_never_written_reads_as_empty_only_when_asked():
+    assert store.read_pool("synthetic-train", missing_ok=True) == []
+    with pytest.raises(FileNotFoundError):
+        store.read_pool("synthetic-train")
+    store.freeze_pool("real-train", items(2)).unlink()     # frozen, then its file lost: that is never "empty"
+    with pytest.raises(FileNotFoundError):
+        store.read_pool("real-train", missing_ok=True)
+
+def test_closing_adds_fields_in_the_same_write():
+    store.save_batch("G0001", "paste", {"kind": "gen", "cell_ids": ["c1", "c2"]})
+    for clash in ({"cell_ids": []}, {"ingested_at": "t0"}, {"abandoned_at": "t0"}):
+        with pytest.raises(ValueError):
+            store.close_batch("G0001", "t1", clash)           # what the batch was made with stays as it was
+    assert store.open_batches() == ["G0001"]
+    store.close_batch("G0001", "t1", {"accepted_cell_ids": ["c1"], "skips": [["c2", "claude"]]})
+    assert store.load_manifest("G0001") == {"kind": "gen", "cell_ids": ["c1", "c2"], "accepted_cell_ids": ["c1"],
+                                            "skips": [["c2", "claude"]], "ingested_at": "t1"}
+    store.save_batch("L0001", "paste one", {"kind": "label"})
+    assert store.batch_ids() == ["G0001", "L0001"] and store.open_batches() == ["L0001"]
+    assert store.paste_path("L0001").read_text() == "paste one"

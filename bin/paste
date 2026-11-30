@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# The paste loop: ./bin/paste next [--copy] | ingest [--file PATH] | status | abandon BATCH_ID
+set -euo pipefail
+# chatcls is found through PYTHONPATH rather than a cd into train/, so that a relative --file path
+# means the same as in the caller's shell.
+train="$(cd "$(dirname "$0")/../train" && pwd)"
+export PYTHONPATH="$train"
+exec conda run --no-capture-output -n chat-classifier python -m chatcls "$@"

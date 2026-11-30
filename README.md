@@ -5,3 +5,68 @@ A small classifier that runs in a study participant's browser and labels each us
 Status: building the labelling pipeline (issue #1). Design: `docs/superpowers/specs/2026-11-30-chat-classifier-design.md`. Plan: `docs/superpowers/plans/2026-11-30-labelling-pipeline.md`.
 
 Credits: real chats come from WildChat-1M (Zhao et al. 2024, `allenai/WildChat-1M`, ODC-BY). The labelling prompts are Appendix A of Chatterji et al. (2025), used verbatim.
+
+## The paste loop
+
+Every label and every synthetic chat comes from ChatGPT in its "medium" mode, pasted by hand, one new temporary chat per batch. Never the team's Claude accounts, never an API. `./bin/paste` runs the loop.
+
+### One-time setup
+
+1. The env: `conda env create -f train/environment.yml` (env `chat-classifier`).
+2. The real pools: `cd train && conda run -n chat-classifier python -m chatcls wildchat`. It downloads WildChat-1M (3.4 GB) into `data/external/` and freezes `real-test` (4,000 items) and `real-train` (3,000).
+3. The length quantiles: `train/config/platform_lengths.json` is committed. It comes from the home's `scripts/classifier/length_quantiles.py`, run from the AI-Extension home over the nightly exports: `conda run -n claude-tools python -I scripts/classifier/length_quantiles.py --out classifier/chat-classifier/train/config/platform_lengths.json`. It only matters before step 4.
+4. The cells: `cd train && conda run -n chat-classifier python -m chatcls cells` freezes `cells-train` (400) and `cells-test` (1,000).
+
+A frozen pool is never rewritten; `data/MANIFEST.json` records its sha256.
+
+### The loop
+
+1. `./bin/paste next --copy` makes the next batch and puts it on the clipboard.
+2. In ChatGPT, open a new temporary chat in "medium" mode (custom instructions off), paste and send.
+3. When the reply is finished, press the copy button on its code block.
+4. `./bin/paste ingest` reads the clipboard, checks the reply and stores it.
+
+Then again from 1. `./bin/paste status` shows each phase's progress, the open batch and the labeller's agreement with itself. `next` without `--copy` only saves the paste (`data/batches/<id>.txt`), `ingest --file PATH` reads a saved reply instead of the clipboard, and `next --phase NAME` makes a batch of another phase than the current one.
+
+After an ingest, `Back in the queue` lists the items that got no valid row and the cells missing a version; they come back in a later batch by themselves. `Errors in the reply` lists the lines that were not stored, and why. `Length warnings` flag generated chats whose length is off the cell's; those chats are kept.
+
+### When it refuses
+
+A refusal is one line and exit code 1, and no label or chat is stored. `conda run` then adds a line of its own (`ERROR conda.cli.main_run ...`), which can be ignored.
+
+| Message starts | Meaning | Do |
+|---|---|---|
+| `batch L0007 is open` | The last batch is neither ingested nor abandoned. | Ingest its reply, or abandon it. |
+| `this is the prompt` | The clipboard still holds the paste. | Copy the reply's code block. |
+| `the text is empty`, `no line starts with BATCH,` | The clipboard holds something else. | Copy the reply's whole code block. |
+| `unknown batch` | The reply names a batch this `data/` never made, such as a smoke test. | Check the batch id. |
+| `batch L0007 was abandoned` | A late reply to an abandoned batch. | Nothing: its items are in a later batch. |
+| `batch L0007 was ingested` | This reply is stored already. | Nothing. |
+| `L0007: rows stop at 12 of 20`, `rows run past 20` | ChatGPT skipped or doubled an item and renumbered the rest, so no row can be trusted. | The batch stays open. Paste it again into a new temporary chat (`LANG=en_US.UTF-8 pbcopy < data/batches/L0007.txt`) and ingest the new reply, or abandon it. |
+| `every phase is complete` | All four phases are done. | |
+
+`./bin/paste abandon L0007` gives up an open batch, for example when ChatGPT refused it or cut the paste. Its items or cells go back in the queue, its id is never used again, and a later reply to it is refused.
+
+### Phases and effort
+
+`train/config/phases.json` runs four phases in order; each starts when the one before is complete.
+
+| Phase | What it does | Pastes, roughly |
+|---|---|---|
+| `gen-train` | ChatGPT writes chats for the 400 training cells, 5 cells a paste, each cell once per platform: up to 1,600 chats in `synthetic-train` | 80 |
+| `label-train` | labels 1,500 `real-train` items and every training chat, plus repeats | 120 |
+| `gen-test` | writes chats for the 1,000 test cells with the test prompt's wording: up to 4,000 chats in `synthetic-test` | 200 |
+| `label-test` | labels 2,500 `real-test` items and every test chat, plus repeats | 235 |
+
+That is about 280 generator pastes and 350 label pastes, as in the design's Effort section; the first 300 labels may move the label counts either way, and the model plan's sizing sets the `label-test` targets. A label paste holds at most 40 items and 60,000 characters: about 20 WildChat items or 40 synthetic ones. A label batch takes the pool with the most items left against its target. About 5% of the labelled items (the first 5% of each pool by sha256 of the id) get a second label, at least 3 batches after the first, at a random place in the paste; once a pool has met its target, its remaining repeats all come in its next batch. From 30 repeat pairs on, `status` shows Cohen's kappa of the two labels over all pairs and over the latest 50, where a drop means the labeller drifts.
+
+### Where the data is
+
+Everything the loop writes stays in `data/`, which git ignores except `data/MANIFEST.json`.
+
+| Path | What |
+|---|---|
+| `data/pools/` | the frozen pools (`real-*`, `cells-*`) and the generated chats (`synthetic-*`, append-only) |
+| `data/batches/<id>.txt`, `<id>.json` | each paste, and its record: items or cells, repeats, template and its sha256, times, and for a generator batch the cells it accepted and its SKIP lines |
+| `data/replies/<id>.txt` | each raw reply; one that was refused and pasted again is kept as `<id>.replaced-<k>.txt` |
+| `data/labels.jsonl` | one line per label: item, batch, position, work, intent, topic and its group, labeller `chatgpt-medium`, repeat or not |
