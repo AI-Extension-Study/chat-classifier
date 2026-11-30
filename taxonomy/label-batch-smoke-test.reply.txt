@@ -1,0 +1,7 @@
+BATCH,smoke-test-1
+1,0,doing,creative_ideation
+2,0,doing,edit_or_critique_provided_text
+3,0,asking,purchasable_products
+4,1,asking,computer_programming
+5,0,expressing,greetings_and_chitchat
+END,5

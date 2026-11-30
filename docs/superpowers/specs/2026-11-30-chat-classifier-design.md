@@ -1,0 +1,184 @@
+# Chat classifier: design
+
+2026-11-30, draft for approval. Repo: `AI-Extension-Study/chat-classifier` (private), cloned in the home at `classifier/chat-classifier`.
+
+## What this is for
+
+The study records participants' chats on ChatGPT, Gemini, Claude and Google AI Mode without their text (IRB: researchers never read chat text). We want to know which chatbot people use for which kinds of task. This repo builds a small classifier that labels each user message with three category sets from Chatterji et al. (2025), "How People Use ChatGPT", NBER w34255 (`misc/w34255.pdf` in the home), so our numbers can be read next to that paper's. The classifier runs in the participant's browser and only labels leave it.
+
+The main use is a comparison across platforms (platform by task). That makes per-platform accuracy the central requirement: if the classifier is worse on Gemini chats than on ChatGPT chats, part of any Gemini/ChatGPT difference is measurement. Some arms sharpen this: MainSurvey SwitchToGemini blocks ChatGPT and Claude, SwitchToChatGPT blocks Gemini and Claude, and the EC Switch arms pay people to use Edge or Chrome (home `docs/repos/AI-extension-testing.md:112-116`).
+
+## Scope
+
+v1 labels each user message with:
+
+| Classifier | Labels | Paper source |
+|---|---|---|
+| Work | `work`, `non_work` | Appendix A.1 |
+| Intent | `asking`, `doing`, `expressing` | Appendix A.2 |
+| Topic | `writing`, `practical_guidance`, `technical_help`, `multimedia`, `seeking_information`, `self_expression`, `other_unknown` | Appendix A.3 (24 categories), grouped by Table 3 |
+
+English only. Out of scope for v1: the 24 fine topics as an output, O*NET work activities, interaction quality, and wiring the classifier into the crawlers and the extension (a separate project once v1 passes; see Later).
+
+Any of these makes v1 a failure even if it runs:
+
+- chat text, or anything from which text could be rebuilt or guessed (embeddings, hashes, keywords), leaving the browser;
+- errors that differ by platform enough to show a platform difference that is not there;
+- crawls getting noticeably slower, or the extension much bigger;
+- labels changing without a version change.
+
+## Constraints
+
+- IRB: no participant data in this repo, ever. Training and test data are public (WildChat) or synthetic; no code path reads the home's `data/raw/`. Outputs are fixed-list labels and counts.
+- Labelling: the team's Claude accounts are not used for labelling, and there is no API budget (user, 2026-11-30). Labels, and the synthetic chats, come from another chatbot that the user pastes batches into by hand. Pasting effort caps the number of labels, so the design has to work with about 10,000 labelled messages. There is no deadline (user, 2026-11-30).
+- Runtime: at most 10 MB added to the extension, at most 5 ms per message on a mid-range laptop, no network access for the model, identical output in Chrome and Edge.
+- The inference code will later run inside the crawlers, so it is a TypeScript package with no dependencies.
+- Data never goes in git. Public data licences are respected (WildChat-1M is ODC-BY).
+
+## What the paper does
+
+Each user message is labelled with up to 10 preceding messages (user and assistant) as context, each truncated to 5,000 characters, by gpt-5-mini with the Appendix A prompts, one classifier per call (Section 3.2). Human validation on 149 WildChat items (Table 5):
+
+| Classifier | Human vs human κ | gpt-5-mini vs human plurality κ |
+|---|---|---|
+| Work | 0.66 | 0.83 |
+| Intent | 0.60 | 0.74 |
+| Topic, 7 groups | 0.47 | 0.56 |
+
+The topic prompt asks for one of 24 categories; Table 3 groups them into 7. The paper says its replication package includes 100,000 WildChat messages labelled by this pipeline (Section 3.2). It is not online; the paper says its code is available on request.
+
+## Approaches considered
+
+Small model. The user picked static embeddings.
+
+| Approach | Added size | Per message | Trade-off |
+|---|---|---|---|
+| Word and character n-grams + logistic regression | 1-5 MB | under 1 ms | many weights to learn, so it needs many labels; weak on paraphrase |
+| Static word embeddings + linear head (Model2Vec-style) | about 4-10 MB, pruned, 8-bit | about 1 ms | pretrained embeddings carry meaning, so a small head learns from few labels; the tokenizer has to be ported |
+| Small transformer (MiniLM-class, ONNX in WASM) | 25-35 MB | tens of ms, plus a reload on every service-worker wake | likely most accurate; over the size and speed budget; fallback only |
+| Chrome's built-in Gemini Nano | 0 | slow | not in Edge, needs capable hardware, changes with Chrome updates; excluded |
+
+Sizes and speeds are estimates, to be measured. Sending text to any outside service is excluded by the IRB rule.
+
+Labelling. Three routes were on the table: the Claude API's batch mode (about 50,000 labels for roughly $25 on Haiku 5.5 to $900 on Opus 5.5), scripted headless Claude Code on the team's subscriptions, and pasting batches into another chatbot by hand. The user first chose the subscriptions, then moved to pasting (same day) after the design review asked whether a labelling script is allowed on a consumer subscription. Pasting fits the static-embedding model, whose head needs few labels, but it makes labelling the main cost of the project (see Effort).
+
+Topic granularity. The user chose the 7 groups. The labeller still answers the paper's 24-category prompt and the answer is mapped to the 7 groups by Table 3, because a prompt that asks for 7 groups directly would be a different instrument from the paper's. The 24-category answer is kept in the training data; the model and its outputs use the 7 groups.
+
+## Design
+
+### Unit and outputs
+
+A chat is an ordered list of turns `{role: 'user' | 'assistant', text}`. Each user message is classified with up to 10 preceding turns as context, each cut at 5,000 characters, as in the paper.
+
+The package returns each user message's three labels, and per chat: for each classifier, the count of each label over the chat's user messages; the three labels of the first user message; the number of user messages; how many were skipped (empty, or not English); and the classifier version. Per-message labels make joint breakdowns possible (topic among work messages, topic by intent: the paper's Figures 8, 10, 11 and 13). Which of these forms goes into the upload, and whether per-chat probability sums go too, is decided in the integration project under the IRB rule; the package supports all of them so that choice does not force a second data-format bump.
+
+The English check runs in the browser and is a cheap heuristic (for example, the share of letters that are Latin and the share of tokens found in the vocabulary), tuned against WildChat's `language` field. Skipped messages are counted, never guessed.
+
+### Labeller
+
+Another chatbot, chosen by the user, applies the three Appendix A prompts verbatim. The prompt is `taxonomy/label-batch-prompt.txt`: the transcripts first, then the three prompts, then a strict reply format (one `n,work,intent,topic` line per item, the batch id echoed on the first line, `END,<count>` on the last). Transcripts come first because the topic prompt refers to "the user conversation at the top"; turns are marked `[user]:` and `[assistant]:` as in Table 2. The prompt text was rebuilt from the PDF (line-wrap markers, page breaks and split accents removed); all 24 topic categories are present with their examples. `taxonomy/label-batch-smoke-test.txt` is a ready-to-paste batch of five made-up items for checking that a chatbot follows the format.
+
+How a batch runs:
+
+1. A script writes a batch file with the items filled in: up to 10 preceding turns per item, user turns cut at 5,000 characters as in the paper, assistant turns cut at 1,500 so a paste holds more items, and the whole paste kept under about 60,000 characters (raised from 40,000 in the build plan so a WildChat paste holds about 20 items; checked on the first real batches).
+2. The user pastes it into a new temporary chat in ChatGPT's "medium" mode, the same mode every time, with custom instructions off.
+3. The user saves the reply's code block as the batch's label file and notes the chatbot and model.
+4. A parser checks the batch id, that every item has exactly one line, that every value is in its label set, and the END count. Failed or missing items go back into the queue.
+
+Checks on the labels themselves:
+
+- About 5% of items are labelled twice, in different batches and positions. Their agreement (test-retest κ) is the ceiling on how well any model can agree with these labels, so results are read against it. No setup is required to beat a fixed κ such as 0.9 that the labeller may not reach with itself.
+- Agreement on those repeats is tracked by batch, to catch drift.
+- Optional: a team member labels about 150 public WildChat messages, and the authors' 100,000 labels, if they send them, would measure our labels against the paper's directly.
+
+Known departures from the paper: a different labelling model (record which); all three tasks in one pass; several items in one chat; assistant turns cut at 1,500 rather than 5,000 characters.
+
+### Data
+
+Real: WildChat-1M (the non-toxic release, ODC-BY), English, US conversations where there are enough. One random user message per conversation, as the paper samples, so every split is by conversation.
+
+Synthetic: the same chatbot writes them (user, 2026-11-30) from `taxonomy/generate-batch-prompt.txt`; `taxonomy/generate-batch-smoke-test.txt` is a two-cell test paste. Code builds the cells, five per paste:
+
+- person: age band, occupation, education, US region, comfort with technology;
+- need of the last user message: purpose (work or personal), intent, one of the 24 categories (so every fine category is covered), and a life area to keep situations varied;
+- style notes: typos, lowercase, fragments, dictated run-ons, pasted text, follow-ups like "10 more";
+- for each platform, the number of user messages and rough words per message, drawn from per-platform quantiles of the study's exports (below).
+
+Each cell is written once for each platform (ChatGPT, Gemini, Claude, AI Mode): same person and need, typed the way they would type it there. The prompt describes what each platform is (AI Mode is a mode of Google Search, so first messages read like queries; Gemini works with Google's apps and takes dictation on Android), and a need that makes no sense on a platform comes back as a SKIP line. Conversations end at the user's last message, the one that gets labelled; assistant turns stay under about 80 words; images and files appear as `[image attached]` or `[file attached: name.ext]` markers. The person's messages are told to avoid em dashes and other marks of generated text, so the model cannot learn "synthetic" as a feature.
+
+These matched sets let platform gaps be compared on the same tasks. When a task gets the same label whatever the platform, its errors cancel in the gap, so a gap is much less noisy than with independent sets; how much less depends on that agreement and is measured. WildChat is all ChatGPT, so these chats are our only view of the other three platforms. The intended need is stored but never shown to the labeller; agreement between intended and labelled task is reported as a check on the generator.
+
+Lengths from the exports (user, 2026-11-30): a home script reads the format-2 detail records in `data/raw/` and writes, per platform, quantiles of user messages per chat and of `text_words` per user message. Only those quantiles enter this repo; nothing else from the exports does.
+
+Test sets, labelled and frozen before any training:
+
+- real: WildChat messages;
+- synthetic: matched sets for the four platforms, from a separate generation run whose persona values and instruction wording are not used for training data.
+
+Their sizes follow from the bar (below). Training data mixes real and synthetic, and its size follows a learning curve: train at 1,000, 2,000 and 5,000 labels and stop labelling when doubling the labels raises κ on a dev split by less than 0.01.
+
+### Model
+
+Pretrained English static embeddings from the Model2Vec family, or ones distilled with its tool from a sentence-transformer, with the vocabulary pruned and the vectors quantized to 8 bits to fit the size budget. The builder picks the base model by the evaluation, under two constraints: its tokenizer must be portable to plain TypeScript with exact parity (BERT-style WordPiece is the easy case), and its licence must allow shipping it.
+
+Features: the mean-pooled embedding of the target message and the mean-pooled embedding of its context, concatenated, plus a few cheap scalars (message length, position in the chat). Context turns are cut the way the labeller saw them (assistant turns at 1,500 characters), in training and in the browser alike. Heads: one multinomial logistic regression per classifier (2, 3 and 7 classes) on frozen embeddings, with unweighted classes, since class weights would bias the shares. Fine-tuning the embeddings is a fallback if the frozen version misses the bar.
+
+Evaluation always runs on the exported, quantized model file, read by a Python reader of the same format, so reported numbers are those of what ships.
+
+### TypeScript package
+
+At the repo root, since npm installs a git dependency from the root. Pure functions, no globals, no network: the caller loads the model file and passes its bytes. One binary model file per version, with a header (version, dimensions, label lists, content hash) that the loader checks. An integer `CLASSIFIER_VERSION` changes with any change to weights, tokenizer, features or labels. Weights of released versions are committed under `model/`; intermediate models are not.
+
+Parity tests, the guard against silent failure:
+
+- identical token IDs to the Python tokenizer on at least 10,000 strings, including accents, emoji, CJK, URLs and code;
+- identical labels to the Python reader on every test-set item, probabilities within 1e-4.
+
+Benchmark: time per message, load time and memory, in Node and in a real Chromium extension service worker.
+
+### Evaluation and the bar
+
+Reference labels: the pasted-chatbot labels on the frozen test sets. Reported for each classifier, overall and per platform: accuracy, Cohen's κ, the labels' own test-retest κ, per-label precision and recall, the confusion matrix, and each label's share error (its share under the model minus its share under the reference labels) with 90% bootstrap intervals by conversation. Joint shares (topic within work messages, topic by intent, intent by work) are reported the same way.
+
+v1 passes when all of these hold:
+
+- real set: for every label of the three classifiers, the 90% interval of the share error lies within ±3 points;
+- synthetic sets: for every label and every pair of platforms, the 90% interval of the difference between the two platforms' share errors lies within ±5 points (user, 2026-11-30);
+- κ against the reference labels at least the paper's human-vs-human κ (0.66 work, 0.60 intent, 0.47 topic);
+- the runtime budget above.
+
+Joint shares are reported, not gated: their cells are small and noisy.
+
+The test sets are sized so that a model with no bias passes all of these comparisons with probability at least 0.8. The builder computes the sizes by simulation from the disagreement rate measured on the first 300 labelled items, and reports that probability with the results. Rough guide, assuming about 15% of items flip a given label between model and reference labels and matched synthetic sets: the 5-point margin needs about 1,000 items per platform (3 points would have needed about 3,000), and the real set about 2,500. A rule written as point estimates (the first draft's "within 3 points" on 500 items per platform, across 72 comparisons) would fail an unbiased model by chance.
+
+Each version ships with its test-set confusion matrices, which later analysis can use to correct shares.
+
+## Repo layout and environment
+
+```
+package.json, tsconfig.json, src/, test/   TypeScript package (what the crawlers install)
+model/                                     released weights and their manifest
+taxonomy/                                  Appendix A prompts, the batch labelling prompt, 24-to-7 mapping (Table 3)
+train/                                     Python: data, batch builder and label parser, training, evaluation, tests
+data/                                      gitignored (samples, batches, labels); data/MANIFEST.json (hashes, sources) is committed
+reports/                                   evaluation reports
+docs/superpowers/specs/                    this document
+```
+
+Python runs in a new conda env, `chat-classifier`. Both languages have tests. Taxonomy tests check that the mapping covers each of the 24 categories exactly once and matches Table 3, and pin the prompt text by hash so any edit is deliberate.
+
+## Later: integration (separate project)
+
+Each crawler calls the package on the turns it already holds and puts only labels in its record. The Gemini, Claude and AI Mode crawlers never dispatch text today (home `docs/repos/crawlers.md:60`), and rex-content-processing passes a point on unredacted if a processor rejects (`crawlers.md:103`), so classifying in the extension's redactor would route text through a path that can leak it. The model file ships once in the extension and is loaded once per worker life, not once per crawler. Crawlers must pass images and files as the same `[image attached]` and `[file attached: name.ext]` markers the synthetic chats use, or the Multimedia topic loses its main cue. Adding labels to the records likely means a data-format bump, which re-sends every chat in each browser's crawl window once, so each browser classifies its whole window during its first passes.
+
+## Effort
+
+About 10,000 labelled items: matched synthetic test sets of about 4,000, a real test set of about 2,500, training labels of about 3,000, plus 5% repeats. At about 20 WildChat or 40 synthetic items per paste, that is about 350 labelling pastes, plus about 275 pastes that write some 5,500 synthetic chats (five cells, up to 20 chats, per paste). The test sets, not the training data, are most of the work. The first 300 labels may move these numbers either way.
+
+## Open items
+
+1. Asking the paper's authors for their 100,000 labelled WildChat messages, and whether a team member labels about 150 WildChat messages (both optional).
+
+Settled 2026-11-30 by the user: the 5-point platform margin, export quantiles for synthetic lengths, no deadline, the same chatbot writing the synthetic chats, and that chatbot being ChatGPT in its "medium" mode (OpenAI, which also made the paper's labeller, gpt-5-mini). Every batch goes to a new temporary chat, so saved memory and earlier chats cannot carry over between batches, and records the mode with its labels.
+
+Smoke tests, 2026-11-30, both on that ChatGPT mode: the label paste (`taxonomy/label-batch-smoke-test.reply.txt`) came back in format, with plausible labels on all five items. The generator paste (`taxonomy/generate-batch-smoke-test.reply.txt`) came back in format: 8 of 8 conversations, every one with exactly the requested number of user messages and ending on a user message, user messages within 10 words of the requested length (35 against about 25 at worst), assistant turns of 37 to 62 words, and no SKIP lines.
