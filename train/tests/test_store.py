@@ -1,12 +1,8 @@
-# test_store.py  (an autouse fixture sets CHATCLS_DATA to tmp_path)
+# test_store.py  (conftest.py's autouse fixture sets CHATCLS_DATA to tmp_path)
 import dataclasses, hashlib, json, pytest
 from chatcls import store
 from chatcls.items import Item, Turn
 from chatcls.taxonomy import REPO_ROOT
-
-@pytest.fixture(autouse=True)
-def _data_in_tmp(tmp_path, monkeypatch):
-    monkeypatch.setenv("CHATCLS_DATA", str(tmp_path))
 
 def items(n, prefix="i"):
     return [Item(f"{prefix}{k}", "wildchat", "chatgpt", (Turn("user", f"q{k}"),)) for k in range(n)]

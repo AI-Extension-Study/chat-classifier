@@ -1,0 +1,35 @@
+{
+  "pools": {
+    "real-test": {
+      "n": 4000,
+      "sha256": "e5b95a7179accc2b9ca86b9cee6f573364583944a954299e8d013b70ca9ccc34"
+    },
+    "real-train": {
+      "n": 3000,
+      "sha256": "3cf8ca1214ce1e3917156e14a09743eb1ea1c3ba65fa8d076d22cddc97bcf1e6"
+    }
+  },
+  "wildchat": {
+    "filter": {
+      "country": "United States",
+      "language": "English",
+      "toxic": false
+    },
+    "items_after_dedupe": 80557,
+    "pool_sizes": {
+      "real-test": 4000,
+      "real-train": 3000
+    },
+    "repo": "allenai/WildChat-1M",
+    "revision": "7d6490e462285cf85d91eabea0f9a954fbddcd1f",
+    "rows_after_filter": 147688,
+    "seed": 20261130,
+    "versions": {
+      "huggingface_hub": "2.5.0",
+      "numpy": "2.5.5",
+      "pandas": "3.1.1",
+      "pyarrow": "26.0.1",
+      "python": "3.12.16"
+    }
+  }
+}
