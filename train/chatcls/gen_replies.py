@@ -7,7 +7,7 @@ line SKIP <cell> <platform>; then END,<number of CHAT blocks>.
 """
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Sequence
 
 from chatcls.cells import Cell
@@ -61,8 +61,10 @@ def parse_gen_reply(text: str, expected_batch_id: str, cells: Sequence[Cell]) ->
     block or a SKIP line; otherwise it is listed in incomplete_cells and none of its chats is
     returned. Order is not enforced, since every block names its cell and platform. A block is valid
     when its END marker names its own cell and platform, nothing but blank lines comes before its
-    first turn, every turn has text, and it starts and ends with a [user] turn. A wrong END count, a
-    missing END line, stray text and a version naming a cell outside the batch or an unknown platform
+    first turn, every turn has text, and it starts and ends with a [user] turn. A turn outside any
+    block, or the most recent version's END marker coming again after lines outside any block, makes
+    that version invalid, since its block may have been closed early. A wrong END count, a missing
+    END line, other stray text and a version naming a cell outside the batch or an unknown platform
     are errors, not fatal: the complete cells of a cut-off reply are good data. A fatal problem (empty
     text, the prompt itself, no BATCH, line, another batch's reply) returns nothing.
     """
@@ -130,16 +132,28 @@ def _read(lines: list[str], start: int) -> tuple[list[_Version], list[tuple[int,
     """The versions after lines[start], up to the first END, line; the errors of lines that belong
     to no version, as (line number, message); and whether an END, line was found.
 
-    A CHAT, SKIP or END, line inside a block ends it, as a block without its closing marker.
+    A CHAT, SKIP or END, line inside a block ends it, as a block without its closing marker. A line
+    outside any block is an error. If it is a turn, or if the most recent version's own END marker
+    comes again after such lines, that version is invalid too: its block may have been closed early,
+    with the rest of it outside. Prose such as "Cell 2:", and an END marker repeated right after its
+    block, invalidate nothing.
     """
     versions: list[_Version] = []
     errors: list[tuple[int, str]] = []
     n_blocks = 0
     block: tuple[int, str, str, list[str]] | None = None    # the open block: line_no, cell, platform, its lines
+    # len(versions) when the last non-blank line outside a block was read: while it still equals
+    # len(versions), such a line has come since the most recent version.
+    loose_at = -1
 
     def unclosed(block: tuple[int, str, str, list[str]]) -> _Version:
         line_no, cell, platform, _ = block
         return _Version(line_no, cell, platform, None, f"no <<<END {cell} {platform}>>> line closes it")
+
+    def spoil(why: str) -> None:
+        """Make the most recent version invalid, unless it already is."""
+        if versions and versions[-1].problem is None:
+            versions[-1] = replace(versions[-1], chat=None, problem=why)
 
     # line_no is the line's 1-based number in the text, so the user can find it in the reply.
     for line_no, line in enumerate(lines[start + 1:], start + 2):
@@ -160,12 +174,15 @@ def _read(lines: list[str], start: int) -> tuple[list[_Version], list[tuple[int,
             n_blocks += 1
             block = (line_no, chat.group(1).lower(), chat.group(2).lower(), [])
         elif end:
+            closes = (end.group(1).lower(), end.group(2).lower())
             if block is None:
+                if loose_at == len(versions) and versions and closes == (versions[-1].cell_id, versions[-1].platform):
+                    spoil(f"{stripped} comes again on line {line_no}, after lines outside any block")
                 errors.append((line_no, f"{stripped} closes no conversation"))
                 continue
             opened, cell, platform, body = block
             block = None
-            if (end.group(1).lower(), end.group(2).lower()) != (cell, platform):
+            if closes != (cell, platform):
                 versions.append(_Version(opened, cell, platform, None, f"it is closed by {stripped}"))
                 continue
             turns, problem = _turns(body)
@@ -177,6 +194,9 @@ def _read(lines: list[str], start: int) -> tuple[list[_Version], list[tuple[int,
             block[3].append(line)
         elif stripped and not _BACKTICKS.fullmatch(stripped):
             errors.append((line_no, f"text outside a conversation: {stripped}"))
+            if _TURN.match(stripped):
+                spoil(f"a turn outside any block follows it on line {line_no}")
+            loose_at = len(versions)
     if block is not None:
         versions.append(unclosed(block))
     return versions, errors, False

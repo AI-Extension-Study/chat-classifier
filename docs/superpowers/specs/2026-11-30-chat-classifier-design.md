@@ -113,7 +113,7 @@ Lengths from the exports (user, 2026-11-30): a home script reads the format-2 de
 Test sets, labelled and frozen before any training:
 
 - real: WildChat messages;
-- synthetic: matched sets for the four platforms, from a separate generation run whose persona values and instruction wording are not used for training data.
+- synthetic: matched sets for the four platforms, from a separate generation run whose persona values and instruction wording (`taxonomy/generate-batch-prompt.test.txt`) are not used for training data.
 
 Their sizes follow from the bar (below). Training data mixes real and synthetic, and its size follows a learning curve: train at 1,000, 2,000 and 5,000 labels and stop labelling when doubling the labels raises κ on a dev split by less than 0.01.
 

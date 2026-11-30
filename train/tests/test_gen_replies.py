@@ -109,6 +109,23 @@ def test_stray_lines_are_errors_that_drop_nothing(old, new):
     r = parse_gen_reply(REPLY.replace(old, new), BATCH, SMOKE_CELLS)
     assert len(r.chats) == 8 and r.incomplete_cells == [] and r.skips == [] and len(r.errors) == 1
 
+@pytest.mark.parametrize("old, new, cell, error", [
+    # ChatGPT closes c0001 claude after its first user turn and writes the rest of it outside the block.
+    ("\n[assistant]: I can help you put together", "\n<<<END c0001 claude>>>\n[assistant]: I can help you put together",
+     "c0001", "line 21: c0001 claude: a turn outside any block follows it on line 24"),
+    # A SKIP line, then the chat it skipped anyway.
+    ("<<<CHAT c0001 ai_mode>>>\n", "SKIP c0001 ai_mode\n", "c0001",
+     "line 28: c0001 ai_mode: a turn outside any block follows it on line 29"),
+    # c0002 claude closed in the middle of its only user turn, the rest of it as plain text, then its end marker again.
+    ("[user]: im in nursing school and my sleep has been so bad lately. i wake up",
+     "[user]: im in nursing school and my sleep has been so bad lately.\n<<<END c0002 claude>>>\ni wake up", "c0002",
+     "line 49: c0002 claude: <<<END c0002 claude>>> comes again on line 53, after lines outside any block"),
+])
+def test_a_chat_that_goes_on_after_its_end_marker_drops_its_cell(old, new, cell, error):
+    r = parse_gen_reply(REPLY.replace(old, new), BATCH, SMOKE_CELLS)
+    assert r.incomplete_cells == [cell] and cell not in {c.cell_id for c in r.chats} and len(r.chats) == 4
+    assert error in r.errors
+
 def test_skips_and_chats_come_in_cell_then_platform_order():
     # The reply gives c0001 chatgpt last and the two SKIP lines first, c0002's before c0001's.
     moved = REPLY[REPLY.index("<<<CHAT c0001 chatgpt>>>"):REPLY.index("<<<CHAT c0001 gemini>>>")]
