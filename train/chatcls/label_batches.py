@@ -18,6 +18,7 @@ MAX_PASTE_CHARS = 60_000
 
 _NUMBER = re.compile("[0-9]+")    # not int() alone, which also takes "+1", "1_0" and non-ASCII digits
 _BACKTICKS = re.compile("`+")
+_PASTE_AGAIN = "so no row can be trusted; paste this batch again in a new chat"
 
 
 def build_label_batch(batch_id: str, items: Sequence[Item], template: str, max_items: int = MAX_LABEL_ITEMS,
@@ -85,7 +86,8 @@ def parse_label_reply(text: str, expected_batch_id: str, n_items: int) -> LabelR
 
     Values match after trimming and lowercasing; anything else is an error for its line, never
     coerced. The first valid row for an item wins. A fatal problem (empty text, the prompt itself,
-    no BATCH, line, another batch's reply, rows that stop before the last item) returns no rows at all.
+    no BATCH, line, another batch's reply, rows that stop before the last item or run one past it)
+    returns no rows at all.
     """
     if not text.strip():
         return LabelReply(None, {}, [], "the reply is empty")
@@ -101,7 +103,7 @@ def parse_label_reply(text: str, expected_batch_id: str, n_items: int) -> LabelR
 
     rows: dict[int, LabelRow] = {}
     errors: list[str] = []
-    last = 0    # the highest item number in 1 to n_items on any row-shaped line, valid or not
+    numbers: set[int] = set()    # the item number of every row-shaped line, valid or not
     # line_no is the line's 1-based number in the text, so the user can find it in the reply.
     for line_no, line in enumerate(lines[start + 1:], start + 2):
         if line.startswith("END,"):
@@ -114,8 +116,8 @@ def parse_label_reply(text: str, expected_batch_id: str, n_items: int) -> LabelR
         if not line or _BACKTICKS.fullmatch(line):
             continue
         item_no = _row_number(line)
-        if item_no is not None and 1 <= item_no <= n_items:
-            last = max(last, item_no)
+        if item_no is not None:
+            numbers.add(item_no)
         row, problem = _parse_row(line)
         if problem:
             errors.append(f"line {line_no}: {problem}: {line}")
@@ -128,13 +130,18 @@ def parse_label_reply(text: str, expected_batch_id: str, n_items: int) -> LabelR
     else:
         errors.append("no END, line after the BATCH, line, so the reply may have been cut off")
 
-    # Rows that stop before the last item look the same whether ChatGPT left out the last rows or
-    # skipped an item and numbered the rest one too low, which would put each later label on the
-    # wrong item. A gap in the middle keeps the numbering, so its rows are kept.
+    # A shifted numbering puts each label after the shift on the wrong item, and the rows cannot show
+    # where the shift began. A row one past the end suggests an item labelled twice. Rows that stop
+    # before the last item suggest a skipped item, though ChatGPT may also have left out the last rows.
+    # A gap in the middle keeps the numbering (its items are reported missing), and a stray number
+    # further out is an error for its own line.
+    if n_items + 1 in numbers:
+        why = f"rows run past {n_items}: ChatGPT may have labelled an item twice and renumbered the rest"
+        return LabelReply(batch_id, {}, [], f"{why}, {_PASTE_AGAIN}")
+    last = max((k for k in numbers if 1 <= k <= n_items), default=0)
     if last < n_items:
-        fatal = (f"rows stop at {last} of {n_items}: ChatGPT may have skipped an item and renumbered "
-                 "the rest, so no row can be trusted; paste this batch again in a new chat")
-        return LabelReply(batch_id, {}, [], fatal)
+        why = f"rows stop at {last} of {n_items}: ChatGPT may have skipped an item and renumbered the rest"
+        return LabelReply(batch_id, {}, [], f"{why}, {_PASTE_AGAIN}")
 
     missing = [n for n in range(1, n_items + 1) if n not in rows]
     if missing:
