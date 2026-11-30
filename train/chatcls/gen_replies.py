@@ -1,0 +1,240 @@
+"""Generator replies: the chats ChatGPT wrote for a generator batch, read strictly, and the items
+they become.
+
+The generator templates ask for BATCH,<id>; then, for each cell and platform, a block from
+<<<CHAT <cell> <platform>>>> to <<<END <cell> <platform>>>> of [user]: and [assistant]: turns, or a
+line SKIP <cell> <platform>; then END,<number of CHAT blocks>.
+"""
+
+import re
+from dataclasses import dataclass
+from typing import Sequence
+
+from chatcls.cells import Cell
+from chatcls.items import Item, Turn
+from chatcls.label_batches import find_batch_id
+from chatcls.taxonomy import PLATFORMS, PROMPT_OPENINGS
+
+# A cell id or platform in a marker. Both are lowercased before use, as label values are.
+_NAME = r"([^\s<>]+)"
+_CHAT = re.compile(rf"<<<CHAT\s+{_NAME}\s+{_NAME}\s*>>>")
+_END = re.compile(rf"<<<END\s+{_NAME}\s+{_NAME}\s*>>>")
+_SKIP = re.compile(rf"SKIP\s+{_NAME}\s+{_NAME}")
+# A turn starts at a line start with [user]: or [assistant]:, then a space or the end of the line.
+_TURN = re.compile(r"\[(user|assistant)\]:(?=\s|$)", re.IGNORECASE)
+_NUMBER = re.compile("[0-9]+")    # not int() alone, which also takes "+1", "1_0" and non-ASCII digits
+_BACKTICKS = re.compile("`+")
+_NO_END = "no END, line after the BATCH, line, so the reply may have been cut off"
+
+
+@dataclass(frozen=True)
+class GenChat:
+    cell_id: str
+    platform: str
+    turns: tuple[Turn, ...]
+
+
+@dataclass(frozen=True)
+class GenReply:
+    batch_id: str | None
+    chats: list[GenChat]            # the accepted cells' chats: cells in batch order, each in PLATFORMS order
+    skips: list[tuple[str, str]]    # (cell_id, platform) of the accepted cells' SKIP lines, in the same order
+    incomplete_cells: list[str]     # the cells not accepted, in batch order; none of their chats is in chats
+    errors: list[str]
+    warnings: list[str]             # lengths off the cell's; they never reject anything
+    fatal: str | None               # when set, everything else is empty and nothing may be stored
+
+
+@dataclass(frozen=True)
+class _Version:
+    line_no: int                # the CHAT or SKIP line's 1-based number in the text
+    cell_id: str
+    platform: str
+    chat: GenChat | None        # None for a SKIP line and for an invalid block
+    problem: str | None         # why the block is not a valid version
+
+
+def parse_gen_reply(text: str, expected_batch_id: str, cells: Sequence[Cell]) -> GenReply:
+    """Read the versions between the first BATCH, line and the first END, line after it.
+
+    A cell is accepted only when each of the four platforms has exactly one version, a valid CHAT
+    block or a SKIP line; otherwise it is listed in incomplete_cells and none of its chats is
+    returned. Order is not enforced, since every block names its cell and platform. A block is valid
+    when its END marker names its own cell and platform, nothing but blank lines comes before its
+    first turn, every turn has text, and it starts and ends with a [user] turn. A wrong END count, a
+    missing END line, stray text and a version naming a cell outside the batch or an unknown platform
+    are errors, not fatal: the complete cells of a cut-off reply are good data. A fatal problem (empty
+    text, the prompt itself, no BATCH, line, another batch's reply) returns nothing.
+    """
+    if not text.strip():
+        return _fatal(None, "the reply is empty")
+    if text.lstrip().startswith(PROMPT_OPENINGS):
+        return _fatal(None, "the clipboard holds the prompt, not ChatGPT's reply")
+    batch_id = find_batch_id(text)
+    if batch_id is None:
+        return _fatal(None, "the reply has no line starting with BATCH,")
+    if batch_id != expected_batch_id:
+        return _fatal(batch_id, f"the reply is for batch {batch_id}, not {expected_batch_id}")
+    ids = [cell.cell_id for cell in cells]
+    if len(set(ids)) != len(ids):
+        raise ValueError(f"a cell appears twice among the batch's cells: {', '.join(ids)}")
+
+    lines = text.splitlines()
+    # The line find_batch_id read the id from: the first one that starts with BATCH, once stripped.
+    start = next(k for k, line in enumerate(lines) if line.strip().startswith("BATCH,"))
+    versions, line_errors, ended = _read(lines, start)
+
+    known = set(ids)
+    found: dict[tuple[str, str], list[_Version]] = {}
+    for version in versions:
+        where, name = version.line_no, f"{version.cell_id} {version.platform}"
+        if version.cell_id not in known:
+            line_errors.append((where, f"{name}: {version.cell_id} is not a cell of this batch"))
+        elif version.platform not in PLATFORMS:
+            line_errors.append((where, f"{name}: {version.platform} is not one of {', '.join(PLATFORMS)}"))
+        else:
+            if version.problem:
+                line_errors.append((where, f"{name}: {version.problem}"))
+            found.setdefault((version.cell_id, version.platform), []).append(version)
+    errors = [f"line {line_no}: {message}" for line_no, message in sorted(line_errors, key=lambda e: e[0])]
+    if not ended:
+        errors.append(_NO_END)
+
+    chats, skips, incomplete, warnings = [], [], [], []
+    for cell in cells:
+        own = {platform: found.get((cell.cell_id, platform), []) for platform in PLATFORMS}
+        missing = [platform for platform, given in own.items() if not given]
+        if missing:
+            errors.append(f"{cell.cell_id}: no version for {', '.join(missing)}")
+        for platform, given in own.items():
+            if len(given) > 1:
+                lines_given = ", ".join(str(version.line_no) for version in given)
+                errors.append(f"{cell.cell_id} {platform}: given {len(given)} times, on lines {lines_given}")
+        if not all(len(given) == 1 and given[0].problem is None for given in own.values()):
+            incomplete.append(cell.cell_id)
+            continue
+        for platform, (version,) in own.items():
+            if version.chat is None:
+                skips.append((cell.cell_id, platform))
+            else:
+                chats.append(version.chat)
+                warnings += _length_warnings(version.chat, cell.messages[platform])
+    return GenReply(batch_id, chats, skips, incomplete, errors, warnings, None)
+
+
+def _fatal(batch_id: str | None, why: str) -> GenReply:
+    return GenReply(batch_id, [], [], [], [], [], why)
+
+
+def _read(lines: list[str], start: int) -> tuple[list[_Version], list[tuple[int, str]], bool]:
+    """The versions after lines[start], up to the first END, line; the errors of lines that belong
+    to no version, as (line number, message); and whether an END, line was found.
+
+    A CHAT, SKIP or END, line inside a block ends it, as a block without its closing marker.
+    """
+    versions: list[_Version] = []
+    errors: list[tuple[int, str]] = []
+    n_blocks = 0
+    block: tuple[int, str, str, list[str]] | None = None    # the open block: line_no, cell, platform, its lines
+
+    def unclosed(block: tuple[int, str, str, list[str]]) -> _Version:
+        line_no, cell, platform, _ = block
+        return _Version(line_no, cell, platform, None, f"no <<<END {cell} {platform}>>> line closes it")
+
+    # line_no is the line's 1-based number in the text, so the user can find it in the reply.
+    for line_no, line in enumerate(lines[start + 1:], start + 2):
+        stripped = line.strip()
+        chat, end, skip = _CHAT.fullmatch(stripped), _END.fullmatch(stripped), _SKIP.fullmatch(stripped)
+        last = stripped.startswith("END,")
+        if block is not None and (chat or skip or last):
+            versions.append(unclosed(block))
+            block = None
+        if last:
+            count = stripped[len("END,"):].strip()
+            if not _NUMBER.fullmatch(count):
+                errors.append((line_no, f"the END line has no conversation count: {stripped}"))
+            elif int(count) != n_blocks:
+                errors.append((line_no, f"{stripped}, but the reply has {n_blocks} conversations"))
+            return versions, errors, True
+        if chat:
+            n_blocks += 1
+            block = (line_no, chat.group(1).lower(), chat.group(2).lower(), [])
+        elif end:
+            if block is None:
+                errors.append((line_no, f"{stripped} closes no conversation"))
+                continue
+            opened, cell, platform, body = block
+            block = None
+            if (end.group(1).lower(), end.group(2).lower()) != (cell, platform):
+                versions.append(_Version(opened, cell, platform, None, f"it is closed by {stripped}"))
+                continue
+            turns, problem = _turns(body)
+            chat_found = None if problem else GenChat(cell, platform, turns)
+            versions.append(_Version(opened, cell, platform, chat_found, problem))
+        elif skip:
+            versions.append(_Version(line_no, skip.group(1).lower(), skip.group(2).lower(), None, None))
+        elif block is not None:
+            block[3].append(line)
+        elif stripped and not _BACKTICKS.fullmatch(stripped):
+            errors.append((line_no, f"text outside a conversation: {stripped}"))
+    if block is not None:
+        versions.append(unclosed(block))
+    return versions, errors, False
+
+
+def _turns(lines: list[str]) -> tuple[tuple[Turn, ...], str | None]:
+    """A block's turns, and what makes it an invalid version, if anything.
+
+    A turn runs from its [user]: or [assistant]: line to the next one. Its text keeps its inner lines
+    as written, so pasted code keeps its indentation, and is stripped at both ends.
+    """
+    roles: list[str] = []
+    texts: list[list[str]] = []
+    for line in lines:
+        marker = _TURN.match(line.lstrip())
+        if marker:
+            roles.append(marker.group(1).lower())
+            texts.append([line.lstrip()[marker.end():]])
+        elif texts:
+            texts[-1].append(line)
+        elif line.strip():
+            return (), f"text before its first turn: {line.strip()}"
+    turns = tuple(Turn(role, "\n".join(text).strip()) for role, text in zip(roles, texts))
+    if not turns:
+        return (), "it has no turns"
+    empty = [k for k, turn in enumerate(turns, 1) if not turn.text]
+    if empty:
+        return turns, f"turn {empty[0]} has no text"
+    if turns[0].role != "user":
+        return turns, "it starts with an [assistant] turn, not a [user] turn"
+    if turns[-1].role != "user":
+        return turns, "it ends with an [assistant] turn; it must end with the user's last message"
+    return turns, None
+
+
+def _length_warnings(chat: GenChat, wanted: tuple[int, int]) -> list[str]:
+    n_wanted, words_wanted = wanted
+    users = [turn.text for turn in chat.turns if turn.role == "user"]
+    found = []
+    if len(users) != n_wanted:
+        found.append(f"{chat.cell_id} {chat.platform}: {len(users)} user messages, the cell asks for {n_wanted}")
+    mean = sum(len(text.split()) for text in users) / len(users)
+    if not words_wanted / 2 <= mean <= 2 * words_wanted:
+        found.append(f"{chat.cell_id} {chat.platform}: user messages average {mean:.1f} words, "
+                     f"the cell asks for about {words_wanted}")
+    return found
+
+
+def chats_to_items(chats: Sequence[GenChat], cells: Sequence[Cell]) -> list[Item]:
+    """One item per chat: id syn-<cell_id>-<platform>, source synthetic, and the cell's purpose, intent
+    and category as intended, never shown to the labeller. Raises ValueError for a chat whose cell is
+    not among cells."""
+    by_id = {cell.cell_id: cell for cell in cells}
+    items = []
+    for chat in chats:
+        if chat.cell_id not in by_id:
+            raise ValueError(f"chat {chat.cell_id} {chat.platform}: {chat.cell_id} is not among the cells given")
+        need = by_id[chat.cell_id].need
+        items.append(Item(f"syn-{chat.cell_id}-{chat.platform}", "synthetic", chat.platform, chat.turns,
+                          {"purpose": need.purpose, "intent": need.intent, "category": need.category}))
+    return items

@@ -24,7 +24,8 @@ def test_categories_match_the_label_prompt():
 
 def test_prompt_pins():
     for name, digest in [("label-batch-prompt.txt", "5798d8d91e88ae090986d80aad3a73f287ac5b5f89dbd417080612a3fb5cd3c3"),
-                         ("generate-batch-prompt.txt", "339078a5f9ec269379485b572d7c63d34a93a0cc31fc65f4ccc1e206e6ae5984")]:
+                         ("generate-batch-prompt.txt", "339078a5f9ec269379485b572d7c63d34a93a0cc31fc65f4ccc1e206e6ae5984"),
+                         ("generate-batch-prompt.test.txt", "4eb332a4e549f671c031b7f76f2f413bc7b05a6eac02170d05ddf91b41b1ae4b")]:
         assert hashlib.sha256((t.REPO_ROOT / "taxonomy" / name).read_bytes()).hexdigest() == digest
 
 def test_changed_prompt_is_refused(tmp_path):
@@ -38,6 +39,10 @@ def test_unpinned_prompt_is_refused():
     # The smoke test exists in taxonomy/ but has no pin, so the refusal cannot come from a missing file.
     with pytest.raises(t.PromptChanged):
         t.load_prompt("label-batch-smoke-test.txt")
+
+def test_pinned_prompts_are_the_three_templates():
+    # A pin dropped from PINNED would otherwise surface only when something loads that prompt.
+    assert set(t.PINNED) == {"label-batch-prompt.txt", "generate-batch-prompt.txt", "generate-batch-prompt.test.txt"}
 
 def test_every_pinned_prompt_loads():
     # test_prompt_pins checks the files, not PINNED, so a wrong digest in PINNED would otherwise
