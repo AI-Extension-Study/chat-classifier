@@ -1,0 +1,193 @@
+# test_store.py  (an autouse fixture sets CHATCLS_DATA to tmp_path)
+import dataclasses, hashlib, json, pytest
+from chatcls import store
+from chatcls.items import Item, Turn
+from chatcls.taxonomy import REPO_ROOT
+
+@pytest.fixture(autouse=True)
+def _data_in_tmp(tmp_path, monkeypatch):
+    monkeypatch.setenv("CHATCLS_DATA", str(tmp_path))
+
+def items(n, prefix="i"):
+    return [Item(f"{prefix}{k}", "wildchat", "chatgpt", (Turn("user", f"q{k}"),)) for k in range(n)]
+
+def test_freeze_twice_refused_and_hashed(tmp_path):
+    p = store.freeze_pool("real-test", items(3))
+    before = p.read_bytes()
+    with pytest.raises(store.PoolExists):
+        store.freeze_pool("real-test", items(4))
+    assert p.read_bytes() == before
+    assert len(json.loads((tmp_path / "MANIFEST.json").read_text())["pools"]["real-test"]["sha256"]) == 64
+
+def test_append_refuses_duplicate_ids():
+    store.append_pool_items("synthetic-train", items(2))
+    with pytest.raises(ValueError):
+        store.append_pool_items("synthetic-train", items(1))
+
+def test_save_reply_twice_refused():
+    store.save_reply("L0001", "a")
+    with pytest.raises(store.AlreadyIngested):
+        store.save_reply("L0001", "b")
+    store.save_reply("L0001", "c", replace=True)
+
+def test_batch_ids_count_per_kind():
+    store.save_batch(store.next_batch_id("label"), "x", {"kind": "label"})
+    assert store.next_batch_id("label") == "L0002" and store.next_batch_id("gen") == "G0001"
+
+def test_repeat_set_is_five_percent_and_stable():
+    pool = items(100)
+    assert len(store.repeat_set(pool)) == 5 and store.repeat_set(pool) == store.repeat_set(list(reversed(pool)))
+
+def test_due_repeats_waits_three_batches():
+    pool = items(100); rid = sorted(store.repeat_set(pool))[0]
+    first = store.LabelRecord(rid, "L0001", 1, "work", "asking", "specific_info", "seeking_information", "chatgpt-medium", "t", False)
+    assert rid not in store.due_repeats(pool, [first], current_seq=3)
+    assert rid in store.due_repeats(pool, [first], current_seq=4)
+    again = store.LabelRecord(rid, "L0004", 2, "work", "asking", "specific_info", "seeking_information", "chatgpt-medium", "t", True)
+    assert rid not in store.due_repeats(pool, [first, again], current_seq=9)
+
+# The tests below pin the store's own guards: no half-written file, no change to a frozen pool,
+# no bad or doubled label, no reused batch id, no lost reply.
+
+def test_data_dir_defaults_to_the_repo(tmp_path, monkeypatch):
+    assert store.data_dir() == tmp_path
+    monkeypatch.delenv("CHATCLS_DATA")
+    assert store.data_dir() == REPO_ROOT / "data"
+
+def test_frozen_pool_reads_back_and_its_hash_is_the_file(tmp_path):
+    p = store.freeze_pool("real-test", items(3))
+    assert p == tmp_path / "pools" / "real-test.jsonl" and store.read_pool("real-test") == items(3)
+    entry = json.loads((tmp_path / "MANIFEST.json").read_text())["pools"]["real-test"]
+    assert entry == {"sha256": hashlib.sha256(p.read_bytes()).hexdigest(), "n": 3}
+
+def test_failed_freeze_leaves_no_file(tmp_path):
+    # A lone surrogate cannot be encoded as UTF-8, so writing the third line fails. A direct write
+    # would leave a two-line pool that reads back without complaint.
+    bad = items(2) + [Item("i2", "wildchat", "chatgpt", (Turn("user", "\ud800"),))]
+    with pytest.raises(UnicodeEncodeError):
+        store.freeze_pool("real-test", bad)
+    assert [p for p in tmp_path.rglob("*") if p.is_file()] == []
+    store.freeze_pool("real-test", items(2))
+
+def test_failed_append_keeps_the_pool(tmp_path):
+    store.append_pool_items("synthetic-train", items(2))
+    p = tmp_path / "pools" / "synthetic-train.jsonl"
+    before = p.read_bytes()
+    bad = items(1, "j") + [Item("j1", "synthetic", "gemini", (Turn("user", "\ud800"),))]
+    with pytest.raises(UnicodeEncodeError):
+        store.append_pool_items("synthetic-train", bad)
+    assert p.read_bytes() == before and [x.name for x in p.parent.iterdir()] == ["synthetic-train.jsonl"]
+
+def test_append_keeps_old_bytes_and_refuses_ids_repeated_within_a_call(tmp_path):
+    store.append_pool_items("synthetic-train", items(2))
+    before = (tmp_path / "pools" / "synthetic-train.jsonl").read_bytes()
+    store.append_pool_items("synthetic-train", items(2, "j"))
+    assert (tmp_path / "pools" / "synthetic-train.jsonl").read_bytes().startswith(before)
+    assert [i.item_id for i in store.read_pool("synthetic-train")] == ["i0", "i1", "j0", "j1"]
+    with pytest.raises(ValueError):
+        store.append_pool_items("synthetic-train", items(1, "k") * 2)
+
+def test_frozen_pool_takes_no_appends():
+    p = store.freeze_pool("real-test", items(3))
+    before = p.read_bytes()
+    with pytest.raises(store.PoolExists):
+        store.append_pool_items("real-test", items(1, "j"))
+    assert p.read_bytes() == before
+
+def test_freeze_refuses_repeated_ids_and_empty_pools(tmp_path):
+    with pytest.raises(ValueError):
+        store.freeze_pool("real-test", items(2) + items(1))
+    with pytest.raises(ValueError):
+        store.freeze_pool("real-test", [])
+    assert not (tmp_path / "pools" / "real-test.jsonl").exists()
+
+def test_lost_pool_is_rebuilt_only_as_it_was():
+    # MANIFEST.json is committed and data/ is not, so a pool file can go missing while its hash stays.
+    store.freeze_pool("real-test", items(3)).unlink()
+    with pytest.raises(store.PoolExists):
+        store.freeze_pool("real-test", items(4))
+    store.freeze_pool("real-test", items(3))
+    assert store.read_pool("real-test") == items(3)
+
+def test_records_freeze_like_pools(tmp_path):
+    rows = [{"cell_id": "tr00001", "style": "a line\u2028separator"}, {"cell_id": "tr00002", "style": "x"}]
+    p = store.freeze_records("cells-train", rows)
+    assert store.read_records("cells-train") == rows
+    with pytest.raises(store.PoolExists):
+        store.freeze_records("cells-train", rows[:1])
+    pools = json.loads((tmp_path / "MANIFEST.json").read_text())["pools"]
+    assert pools["cells-train"] == {"sha256": hashlib.sha256(p.read_bytes()).hexdigest(), "n": 2}
+
+def test_record_manifest_merges_and_leaves_pools_alone(tmp_path):
+    store.freeze_pool("real-test", items(3))
+    store.record_manifest("wildchat", {"revision": "abc", "rows": 10})
+    store.record_manifest("wildchat", {"rows": 12})
+    manifest = json.loads((tmp_path / "MANIFEST.json").read_text())
+    assert manifest["wildchat"] == {"revision": "abc", "rows": 12} and "real-test" in manifest["pools"]
+    with pytest.raises(ValueError):
+        store.record_manifest("pools", {"real-test": {"sha256": "0" * 64}})
+
+def label(item_id, batch_id="L0001", repeat=False, **changes):
+    record = store.LabelRecord(item_id, batch_id, 1, "work", "asking", "specific_info",
+                               "seeking_information", "chatgpt-medium", "t", repeat)
+    return dataclasses.replace(record, **changes)
+
+def test_labels_append_and_read_back():
+    assert store.read_labels() == []
+    store.append_labels([label("a"), label("b")])
+    store.append_labels([label("a", "L0004", repeat=True)])
+    assert store.read_labels() == [label("a"), label("b"), label("a", "L0004", repeat=True)]
+
+def test_bad_or_doubled_labels_refused_whole(tmp_path):
+    store.append_labels([label("a")])
+    before = (tmp_path / "labels.jsonl").read_bytes()
+    for bad in ([label("c"), label("d", topic_group="writing")],     # Table 3 puts specific_info elsewhere
+                [label("c"), label("d", intent="Asking")],            # stored lowercase, as parsed
+                [label("c"), label("d", work="1")],
+                [label("c"), label("d", topic="weather")],
+                [label("c"), label("d", is_repeat="no")],
+                [label("c"), label("d", batch_id="G0001")],           # not a label batch
+                [label("c"), label("c")],                             # one item twice in one batch
+                [label("c"), label("a")]):                            # already stored
+        with pytest.raises(ValueError):
+            store.append_labels(bad)
+    assert (tmp_path / "labels.jsonl").read_bytes() == before
+
+def test_batch_lifecycle(tmp_path):
+    store.save_batch("L0001", "paste one", {"kind": "label", "item_ids": ["a"]})
+    store.save_batch("L0002", "paste two", {"kind": "label"})
+    assert (tmp_path / "batches" / "L0001.txt").read_text() == "paste one"
+    assert store.load_manifest("L0001") == {"kind": "label", "item_ids": ["a"]}
+    assert store.open_batches() == ["L0001", "L0002"]
+    store.close_batch("L0001", "2026-11-30T15:00:00+00:00")
+    store.abandon_batch("L0002")
+    assert store.open_batches() == []
+    assert store.load_manifest("L0001")["ingested_at"] == "2026-11-30T15:00:00+00:00"
+    assert store.load_manifest("L0002")["abandoned_at"] and store.next_batch_id("label") == "L0003"
+    with pytest.raises(store.AlreadyIngested):
+        store.abandon_batch("L0001")
+    with pytest.raises(ValueError):
+        store.close_batch("L0002", "2026-11-30T16:00:00+00:00")
+    with pytest.raises(FileExistsError):
+        store.save_batch("L0001", "paste again", {"kind": "label"})
+    with pytest.raises(KeyError):
+        store.load_manifest("L0042")
+
+def test_replaced_replies_are_kept(tmp_path):
+    store.save_reply("L0001", "first")
+    store.save_reply("L0001", "second", replace=True)
+    assert store.save_reply("L0001", "third", replace=True).read_text() == "third"
+    kept = [(tmp_path / "replies" / f"L0001.replaced-{k}.txt").read_text() for k in (1, 2)]
+    assert kept == ["first", "second"]
+
+def test_names_cannot_leave_the_data_dir():
+    for bad in ("../L0001", "L0001/../L0002", "L1", "gen-smoke-test-1"):
+        with pytest.raises(ValueError):
+            store.save_reply(bad, "x")
+        with pytest.raises(KeyError):
+            store.load_manifest(bad)
+    with pytest.raises(ValueError):
+        store.freeze_pool("../real-test", items(1))
+
+def test_repeat_share_is_exact():
+    assert len(store.repeat_set(items(100), share=0.07)) == 7      # ceil(0.07 * 100) is 8 in floats
