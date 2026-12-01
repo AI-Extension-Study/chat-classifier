@@ -12,4 +12,4 @@ Learning curve of minishlab/potion-base-8M (dev kappa, trained on a seeded rando
   1,600: intent 0.552, topic group 0.492
   2,486 (all): intent 0.567, topic group 0.528
 Last doubling, 1,243 to 2,486 items: intent +0.029, topic group +0.053. By the stopping rule (more labels while a doubling gains 0.01 or more), more labels would help intent and topic group.
-Wrote /Users/rshresth/Documents/Leon/AI-Extension/classifier/chat-classifier/data/models/v1-potion-base-8M.bin, 8,471,168 bytes.
+Wrote data/models/v1-potion-base-8M.bin, 8,471,168 bytes.

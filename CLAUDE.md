@@ -9,4 +9,4 @@ Rules for any session working here, on top of the home's CLAUDE.md.
 - Prompt files in `taxonomy/` are pinned by sha256 in `train/chatcls/taxonomy.py`. Changing one means a new pin and a line in the design doc.
 - Commits: during the labelling-pipeline build, commits to its feature branch need no ask each time (user, 2026-11-30); otherwise ask first. Pushing and pull requests always need the user's yes. No Claude attribution in commits or PRs.
 - Docs follow the home writing rules: plain and direct, no em dashes.
-- Design: `docs/superpowers/specs/2026-11-30-chat-classifier-design.md`. Plan: `docs/superpowers/plans/2026-11-30-labelling-pipeline.md`.
+- Design: `docs/superpowers/specs/2026-11-30-chat-classifier-design.md`. Plans: `docs/superpowers/plans/2026-11-30-labelling-pipeline.md` and `docs/superpowers/plans/2026-12-01-classifier-v1.md`.

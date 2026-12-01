@@ -2,7 +2,7 @@
 
 A small classifier that runs in a study participant's browser and labels each user message of a chat with two category sets from Chatterji et al. (2025), "How People Use ChatGPT" (NBER w34255): Asking/Doing/Expressing, and the paper's 7 topic groups. The paper's third, work or not, was dropped on 2026-12-01: the labeller could not label it consistently (design doc, Scope). Only the labels leave the browser. It exists to show which chatbot the AI-Extension study's participants use for which kinds of task.
 
-Status: building the labelling pipeline (issue #1). Design: `docs/superpowers/specs/2026-11-30-chat-classifier-design.md`. Plan: `docs/superpowers/plans/2026-11-30-labelling-pipeline.md`.
+Status: the labelling pipeline (issue #1) is built, and every pool is labelled to its target through deepseek-flash (2026-12-01). v1 is trained and evaluated and fails the bar (`reports/v1/report.md`). Design: `docs/superpowers/specs/2026-11-30-chat-classifier-design.md`. Plans: `docs/superpowers/plans/2026-11-30-labelling-pipeline.md` and `docs/superpowers/plans/2026-12-01-classifier-v1.md`.
 
 Credits: real chats come from WildChat-1M (Zhao et al. 2024, `allenai/WildChat-1M`, ODC-BY). The labelling prompts are Appendix A of Chatterji et al. (2025), used verbatim.
 
