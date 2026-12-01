@@ -1,6 +1,6 @@
-"""Training v1: the split, the heads, C, the learning curve, the choice of base and the model file. The pools, labels
-and set-asides are faked as in test_relabel.py, and the phases as in test_evaluate.py; the bases are toy ones over
-helpers.py's tokenizer, and nothing downloads."""
+"""Training v1: the split, the heads, the scaling and C, the learning curve, the choice of base and the model file. The
+pools, labels and set-asides are faked as in test_relabel.py, and the phases as in test_evaluate.py; the bases are toy
+ones over helpers.py's tokenizer, and nothing downloads."""
 
 import dataclasses
 import hashlib
@@ -113,6 +113,11 @@ def predict(W, b, X, labels):
     return [labels[k] for k in np.argmax(X @ W.T + b, axis=1)]
 
 
+def softmax(z):
+    p = np.exp(z - z.max())
+    return p / p.sum()
+
+
 # The split
 
 def test_the_split_reads_only_the_training_pools_and_drops_set_asides(monkeypatch):
@@ -212,7 +217,7 @@ def test_a_wildchat_item_without_a_hashed_ip_is_refused(monkeypatch, meta):
         train_model.split()
 
 
-# The heads and C
+# The heads, the scaling and C
 
 def test_heads_separate_a_separable_toy_set_and_keep_the_label_order():
     groups = list(TOPIC_GROUPS)
@@ -234,30 +239,108 @@ def test_heads_separate_a_separable_toy_set_and_keep_the_label_order():
         train_model.fit_head(X, y, [group for group in groups if group != "multimedia"], C=1.0)
 
 
-def test_C_is_chosen_by_dev_kappa_and_a_tie_takes_the_smaller(monkeypatch):
-    assert train_model.C_GRID == (0.1, 0.3, 1.0, 3.0, 10.0, 30.0)
+def raw_rows(seed, n=50):
+    """n seeded feature rows shaped like the real ones: 8 embedding columns with mean about 0.05 and sd about 0.06,
+    then the two scalars as log1p of counts."""
+    rng = np.random.default_rng(seed)
+    raw = rng.normal(0.05, 0.06, (n, 10))
+    raw[:, -2:] = np.log1p(rng.integers(1, 40, (n, 2)))
+    return raw
+
+
+def a_head(seed):
+    """Seeded W [7, 10] and b [7]."""
+    rng = np.random.default_rng(seed)
+    return rng.standard_normal((7, 10)), rng.standard_normal(7)
+
+
+def test_the_scalars_kind_folds_to_the_same_W_and_b():
+    raw = raw_rows(1)
+    scaling = train_model.scaling_of(raw, "scalars")
+    # v1's scaling: the scalars standardized with _scalar_stats, the embedding columns as they are.
+    mean, std = train_model._scalar_stats(raw)
+    X = scaling.apply(raw)
+    assert np.array_equal(X[:, :-2], raw[:, :-2]) and np.array_equal(X[:, -2:], (raw[:, -2:] - mean) / std)
+    W, b = a_head(2)
+    folded_W, folded_b = scaling.fold(W, b)
+    # Equal, not close, so that a v1 file trained again through the fold would keep its bytes.
+    assert np.array_equal(folded_W, W) and np.array_equal(folded_b, b)
+
+
+def test_the_all_kind_folds_so_the_reader_gets_the_same_logits():
+    raw = raw_rows(3)
+    raw[:, 2] = 0.1
+    assert 0 < raw.std(axis=0)[2] < train_model.MIN_STD            # about 4e-17 for a constant column, not 0
+    scaling = train_model.scaling_of(raw, "all")
+    X = scaling.apply(raw)
+    # Every column standardized over raw's rows; the constant one only centred, since dividing it by 4e-17 would blow
+    # it up.
+    assert scaling.kind == "all" and scaling.divisor[2] == 1.0
+    np.testing.assert_allclose(X.mean(axis=0), 0, rtol=0, atol=1e-12)
+    np.testing.assert_allclose(np.delete(X.std(axis=0), 2), 1, rtol=1e-12)
+    W, b = a_head(4)
+    folded_W, folded_b = scaling.fold(W, b)
+    # The reader standardizes only the scalars, with the header's mean and std (model_file.ModelFile.features).
+    mean, std = scaling.header()
+    reader = raw.copy()
+    reader[:, -2:] = (raw[:, -2:] - mean) / std
+    np.testing.assert_allclose(reader @ folded_W.T + folded_b, X @ W.T + b, rtol=0, atol=1e-9, equal_nan=False)
+
+
+def test_both_kinds_write_the_same_header():
+    raw = raw_rows(5)
+    scalars, every = (train_model.scaling_of(raw, kind).header() for kind in ("scalars", "all"))
+    assert np.array_equal(scalars[0], every[0]) and np.array_equal(scalars[1], every[1])
+    # _scalar_stats' to the last bit, as v1 wrote it, so the file's scalar_mean and scalar_std fit every head.
+    mean, std = train_model._scalar_stats(raw)
+    assert np.array_equal(scalars[0], mean) and np.array_equal(scalars[1], std)
+    with pytest.raises(ValueError, match="'none'"):
+        train_model.scaling_of(raw, "none")
+
+
+def test_a_head_takes_the_kind_and_C_with_the_best_dev_kappa(monkeypatch):
+    assert train_model.C_GRID == (0.01, 0.03, 0.1, 0.3, 1.0, 3.0, 10.0, 30.0)
+    assert train_model.SCALINGS == ("scalars", "all")
     labels = list(INTENTS)
-    Xdev, ydev = np.eye(3), labels                       # one dev row per label
-    # Heads whose dev predictions have kappa 0 (all asking), 0.5 (asking, doing, asking) and 1.
-    kappa_0 = (np.zeros((3, 3)), np.array([1.0, 0.0, 0.0]))
-    kappa_half = (np.array([[1.0, 0.0, 1.0], [0.0, 1.0, 0.0], [0.0, 0.0, 0.0]]), np.zeros(3))
-    kappa_1 = (np.eye(3), np.zeros(3))
-    assert [cohen_kappa(ydev, predict(W, b, Xdev, labels)) for W, b in (kappa_0, kappa_half, kappa_1)] == [0, 0.5, 1]
+    # Three embedding columns, then the two scalars. The training rows' embedding columns have mean 0 and std 2, so
+    # "all" halves them and "scalars" leaves them: a fit's first value, 2 or 1, gives its kind.
+    raw_tr = np.array([[2.0, 2.0, 2.0, 0.0, 1.0], [-2.0, -2.0, -2.0, 1.0, 0.0]] * 2)
+    # One dev row per label, high on a column of its own under either kind.
+    raw_dev, ydev = np.hstack([10 * np.eye(3), np.zeros((3, 2))]), labels
+    # Heads whose dev predictions have kappa 0 (all asking), 0.5 (asking, doing, asking) and 1, under either kind.
+    pad = np.zeros((3, 2))
+    kappa_0 = (np.zeros((3, 5)), np.array([1.0, 0.0, 0.0]))
+    kappa_half = (np.hstack([[[1.0, 0.0, 1.0], [0.0, 1.0, 0.0], [0.0, 0.0, 0.0]], pad]), np.zeros(3))
+    kappa_1 = (np.hstack([np.eye(3), pad]), np.zeros(3))
+    for kind in train_model.SCALINGS:
+        Xdev = train_model.scaling_of(raw_tr, kind).apply(raw_dev)
+        heads = (kappa_0, kappa_half, kappa_1)
+        assert [cohen_kappa(ydev, predict(W, b, Xdev, labels)) for W, b in heads] == [0, 0.5, 1]
     tried = []
 
-    def fit(by_C):
+    def choose(by_kind_and_C):
+        """_best_config with each (kind, C)'s head from by_kind_and_C, kappa_half where it has none."""
         def fake(X, y, labels, C):
-            tried.append(C)
-            return by_C[C]
-        return fake
+            tried.append(({2.0: "scalars", 1.0: "all"}[float(X[0, 0])], C))
+            return by_kind_and_C.get(tried[-1], kappa_half)
 
-    # 3 and 30 both reach kappa 1: 3 wins.
-    monkeypatch.setattr(train_model, "fit_head", fit(dict(zip(train_model.C_GRID, (kappa_0, kappa_half, kappa_half,
-                                                                                    kappa_1, kappa_half, kappa_1)))))
-    assert train_model.choose_C(np.zeros((3, 3)), labels, Xdev, ydev, labels) == 3.0
-    assert sorted(tried) == list(train_model.C_GRID)
-    monkeypatch.setattr(train_model, "fit_head", fit({C: kappa_half for C in train_model.C_GRID}))
-    assert train_model.choose_C(np.zeros((3, 3)), labels, Xdev, ydev, labels) == 0.1
+        tried.clear()
+        monkeypatch.setattr(train_model, "fit_head", fake)
+        config = train_model._best_config(raw_tr, ["asking", "doing", "expressing", "asking"], raw_dev, ydev, labels)
+        assert tried == [(kind, C) for kind in train_model.SCALINGS for C in train_model.C_GRID]
+        return config
+
+    # All tie: "scalars" at the smallest C.
+    config = choose({})
+    assert (config.kind, config.C, config.kappa) == ("scalars", 0.01, 0.5)
+    # "all" strictly better at C 0.1. It ties at 10 after that, which does not move to the larger C.
+    config = choose({("all", 0.1): kappa_1, ("all", 10.0): kappa_1, ("scalars", 0.3): kappa_0})
+    assert (config.kind, config.C, config.kappa) == ("all", 0.1, 1.0)
+    assert config.W is kappa_1[0] and config.b is kappa_1[1] and config.scaling.kind == "all"
+    np.testing.assert_array_equal(config.scaling.apply(raw_tr)[:, :3], raw_tr[:, :3] / 2)   # the training rows' scaling
+    # A tie between the kinds keeps "scalars", even where "all" reaches it at a smaller C.
+    config = choose({("scalars", 3.0): kappa_1, ("all", 0.01): kappa_1})
+    assert (config.kind, config.C) == ("scalars", 3.0)
 
 
 # The learning curve
@@ -278,11 +361,13 @@ def blobs(n, seed, rare_from=None):
 
 
 def curve_and_fits(monkeypatch, Xtr, ytr, Xdev, ydev):
-    """learning_curve's points, and each fit_head call it made as (rows of X, rows of y, labels, C), in order."""
+    """learning_curve's points, and each fit_head call it made as (rows of X, rows of y, labels, C, kind), in order.
+    The kind is "all" when every column of the fit's rows has mean 0; under "scalars" only the two scalars do."""
     fits, fit_head = [], train_model.fit_head
 
     def recording(X, y, labels, C):
-        fits.append((len(X), len(y), list(labels), C))
+        kind = "all" if np.allclose(X.mean(axis=0), 0, atol=1e-9) else "scalars"
+        fits.append((len(X), len(y), list(labels), C, kind))
         return fit_head(X, y, labels, C)
 
     monkeypatch.setattr(train_model, "fit_head", recording)
@@ -292,8 +377,9 @@ def curve_and_fits(monkeypatch, Xtr, ytr, Xdev, ydev):
 
 
 def on_its_rows(curve):
-    """The fits a curve takes: at each point, both heads at every C, each on exactly the point's n rows."""
-    return [(point["n"], point["n"], labels, C) for point in curve for labels in HEADS.values() for C in train_model.C_GRID]
+    """The fits a curve takes: at each point, both heads at every kind and C, each on exactly the point's n rows."""
+    return [(point["n"], point["n"], labels, C, kind) for point in curve for labels in HEADS.values()
+            for kind in train_model.SCALINGS for C in train_model.C_GRID]
 
 
 def test_the_learning_curve_reports_each_size_and_the_last_doubling_gain(monkeypatch):
@@ -308,10 +394,12 @@ def test_the_learning_curve_reports_each_size_and_the_last_doubling_gain(monkeyp
     assert all(set(point) == {"n", "kappa_intent", "kappa_topic_group"} for point in curve)
     # Each point is fitted on its n rows alone; a curve fitted on all the rows at every point would gain nothing.
     assert fits == on_its_rows(curve)
-    # The last point is all the training rows, each head at its chosen C.
+    # The last point is all the training rows, each head at its chosen kind and C.
     for head, labels in HEADS.items():
-        W, b = train_model.fit_head(Xtr, ytr[head], labels, train_model.choose_C(Xtr, ytr[head], Xdev, ydev[head], labels))
-        assert curve[-1][f"kappa_{head}"] == cohen_kappa(ydev[head], predict(W, b, Xdev, labels))
+        config = train_model._best_config(Xtr, ytr[head], Xdev, ydev[head], labels)
+        scaling = train_model.scaling_of(Xtr, config.kind)
+        W, b = train_model.fit_head(scaling.apply(Xtr), ytr[head], labels, config.C)
+        assert curve[-1][f"kappa_{head}"] == cohen_kappa(ydev[head], predict(W, b, scaling.apply(Xdev), labels))
     # The last doubling ends at all the training rows: 1,000 to 2,000, not 800 to 1,600.
     assert train_model.last_doubling(curve) == {
         "from": 1000, "to": 2000, "gain_intent": curve[4]["kappa_intent"] - curve[2]["kappa_intent"],
@@ -347,6 +435,7 @@ def test_a_smaller_base_within_a_hundredth_wins(monkeypatch):
         def score(name, train, dev, first):
             (intent, topic_group), size = table[name]
             return train_model.Candidate(name, {"intent": 1.0, "topic_group": 3.0},
+                                         {"intent": "scalars", "topic_group": "all"},
                                          {"intent": intent, "topic_group": topic_group}, size)
         monkeypatch.setattr(train_model, "score_base", score)
         return train_model.choose_base([], [], {}, list(table))
@@ -378,16 +467,21 @@ def test_each_candidate_is_scored_on_the_dev_items_at_its_chosen_C(monkeypatch, 
     assert list(out["candidates"]) == list(BASES) and out["dropped"] == {}
     for name, candidate in out["candidates"].items():
         p = candidate.prepared
-        assert p.base is BASES[name] and p.Xtr.shape == (len(train), 2 * BASES[name].vectors.shape[1] + 2)
+        assert p.base is BASES[name] and p.raw_train.shape == (len(train), 2 * BASES[name].vectors.shape[1] + 2)
+        assert (ids(p.train_items), ids(p.dev_items), len(p.raw_dev)) == (ids(train), ids(dev), len(dev))
         assert p.ytr == train_model.targets(train, first) and p.ydev == train_model.targets(dev, first)
-        # The dev rows' scalars are standardized with the training rows' mean and std.
+        # "scalars" standardizes the dev rows' scalars with the training rows' mean and std, and leaves the rest raw.
         mean, std = p.raw_train[:, -2:].mean(axis=0), p.raw_train[:, -2:].std(axis=0)
-        np.testing.assert_allclose(p.Xdev[:, -2:], (p.raw_dev[:, -2:] - mean) / std, rtol=0, atol=1e-12)
-        np.testing.assert_array_equal(p.Xdev[:, :-2], p.raw_dev[:, :-2])
+        Xdev = train_model.scaling_of(p.raw_train, "scalars").apply(p.raw_dev)
+        np.testing.assert_allclose(Xdev[:, -2:], (p.raw_dev[:, -2:] - mean) / std, rtol=0, atol=1e-12)
+        np.testing.assert_array_equal(Xdev[:, :-2], p.raw_dev[:, :-2])
         for head, labels in HEADS.items():
-            assert candidate.C[head] == train_model.choose_C(p.Xtr, p.ytr[head], p.Xdev, p.ydev[head], labels)
-            W, b = train_model.fit_head(p.Xtr, p.ytr[head], labels, candidate.C[head])
-            assert candidate.kappa[head] == cohen_kappa(p.ydev[head], predict(W, b, p.Xdev, labels))
+            config = train_model._best_config(p.raw_train, p.ytr[head], p.raw_dev, p.ydev[head], labels)
+            assert (candidate.C[head], candidate.scaling[head]) == (config.C, config.kind)
+            # Fitted on the training rows and scored on the dev rows, both scaled with the training rows' scaling.
+            scaling = train_model.scaling_of(p.raw_train, config.kind)
+            W, b = train_model.fit_head(scaling.apply(p.raw_train), p.ytr[head], labels, config.C)
+            assert candidate.kappa[head] == cohen_kappa(p.ydev[head], predict(W, b, scaling.apply(p.raw_dev), labels))
     sizes = [candidate.bytes for candidate in out["candidates"].values()]
     assert sizes == sorted(sizes) and len(set(sizes)) == 3
     # A limit between the two largest files drops the largest.
@@ -408,7 +502,7 @@ def test_build_refits_each_head_on_train_plus_dev_at_its_C_and_no_test_item_reac
     fit_head, featurize = train_model.fit_head, features.featurize
 
     def recording_fit(X, y, labels, C):
-        fits.append((len(X), list(y), C, fit_head(X, y, labels, C)))
+        fits.append((X, list(y), C, fit_head(X, y, labels, C)))
         return fits[-1][-1]
 
     monkeypatch.setattr(train_model, "fit_head", recording_fit)
@@ -417,21 +511,43 @@ def test_build_refits_each_head_on_train_plus_dev_at_its_C_and_no_test_item_reac
     assert path == store.data_dir() / "models" / "v1-toy-4.bin"
     assert set(featurized) == set(ids(train + dev))
     assert not set(featurized) & set(ids(pools["real-test"] + pools["synthetic-test"]))
-    # The last two fits are the file's heads: every training and dev item, at the C chosen on dev.
-    targets = train_model.targets(train + dev, first)
-    assert [fit[:3] for fit in fits[-2:]] == [(len(train) + len(dev), targets[head], chosen.C[head]) for head in HEADS]
-    model = model_file.read_model(path)
-    assert (model.header["classifier_version"], model.header["base"]) == (1, "org/toy-4")
+    # The last two fits are the file's heads: every training and dev item, scaled with the head's kind over those rows,
+    # at the C chosen on dev.
     embedder = features.Embedder(BASES["org/toy-4"].tokenizer_json, *features.quantize(BASES["org/toy-4"].vectors))
     raw = features.featurize(train + dev, embedder)
+    targets = train_model.targets(train + dev, first)
+    for (X, y, C, _), head in zip(fits[-2:], HEADS):
+        assert np.array_equal(X, train_model.scaling_of(raw, chosen.scaling[head]).apply(raw))
+        assert (y, C) == (targets[head], chosen.C[head])
+    model = model_file.read_model(path)
+    assert (model.header["classifier_version"], model.header["base"]) == (1, "org/toy-4")
     assert model.header["scalar_mean"] == raw[:, -2:].mean(axis=0).tolist()
     assert model.header["scalar_std"] == raw[:, -2:].std(axis=0).tolist()
     assert model.header["scalar_mean"] != features.featurize(train, embedder)[:, -2:].mean(axis=0).tolist()
-    for (_, _, _, (W, b)), head in zip(fits[-2:], HEADS):
-        for item in train + dev:
-            z = W @ model.features(item) + b
-            np.testing.assert_allclose(model.predict(item)[head][1], np.exp(z - z.max()) / np.exp(z - z.max()).sum(),
-                                       rtol=0, atol=1e-5)
+    # The file's probabilities are the fitted head's on the rows it was fitted on, whatever the kind.
+    for (X, _, _, (W, b)), head in zip(fits[-2:], HEADS):
+        for item, x in zip(train + dev, X):
+            np.testing.assert_allclose(model.predict(item)[head][1], softmax(W @ x + b), rtol=0, atol=1e-5)
+
+
+def test_a_file_with_the_all_kind_gives_the_scaled_space_probabilities(monkeypatch, toy_bases):
+    # The heads are fitted with every column standardized and folded into W and b, and the reader standardizes only
+    # the scalars: a wrong fold changes the probabilities, with no error.
+    Faked(monkeypatch, *toy_pools())
+    monkeypatch.setattr(train_model, "SCALINGS", ("all",))
+    train, dev, _ = train_model.split()
+    fits, fit_head = [], train_model.fit_head
+    monkeypatch.setattr(train_model, "fit_head", lambda X, y, labels, C: fits.append((X, fit_head(X, y, labels, C)))
+                        or fits[-1][1])
+    model = model_file.read_model(train_model.build(1, "org/toy-4"))
+    embedder = features.Embedder(BASES["org/toy-4"].tokenizer_json, *features.quantize(BASES["org/toy-4"].vectors))
+    raw = features.featurize(train + dev, embedder)
+    for (X, (W, b)), head in zip(fits[-2:], HEADS):
+        # The file's heads: train plus dev, every column standardized over those rows.
+        np.testing.assert_array_equal(X, train_model.scaling_of(raw, "all").apply(raw))
+        np.testing.assert_allclose(X.mean(axis=0), 0, rtol=0, atol=1e-12)
+        for item, x in zip(train + dev, X):
+            np.testing.assert_allclose(model.predict(item)[head][1], softmax(W @ x + b), rtol=0, atol=1e-5)
 
 
 def test_a_scalar_constant_in_training_is_divided_by_1(monkeypatch, toy_bases):
@@ -516,16 +632,19 @@ def test_model_train_prints_the_bases_the_pick_the_curve_and_the_file(monkeypatc
     train, dev, first = train_model.split()
     choice = train_model.choose_base(train, dev, first)
     picked = choice["candidates"][choice["pick"]]
-    curve = train_model.learning_curve(picked.prepared.Xtr, picked.prepared.ytr, picked.prepared.Xdev, picked.prepared.ydev)
+    p = picked.prepared
+    curve = train_model.learning_curve(p.raw_train, p.ytr, p.raw_dev, p.ydev)
     path = store.data_dir() / "models" / f"v3-{choice['pick'].split('/')[1]}.bin"
     assert out.startswith(f"Split: {len(train)} training and {len(dev)} dev items (dev: 20% of real-train's users "
                           "and of synthetic-train's cells).\n")
     for name, candidate in choice["candidates"].items():
         assert (f"  {name} at revision {BASES[name].revision}: intent {candidate.kappa['intent']:.3f} "
-                f"(C {candidate.C['intent']:g}), topic group {candidate.kappa['topic_group']:.3f} "
-                f"(C {candidate.C['topic_group']:g}), mean {candidate.mean_kappa:.3f}; {candidate.bytes:,} bytes\n") in out
+                f"(C {candidate.C['intent']:g}, {candidate.scaling['intent']}), topic group "
+                f"{candidate.kappa['topic_group']:.3f} (C {candidate.C['topic_group']:g}, "
+                f"{candidate.scaling['topic_group']}), mean {candidate.mean_kappa:.3f}; {candidate.bytes:,} bytes\n") in out
     assert f"Picked {choice['pick']}" in out
-    assert f"C: intent {picked.C['intent']:g}, topic group {picked.C['topic_group']:g}.\n" in out
+    assert (f"C and scaling: intent {picked.C['intent']:g} {picked.scaling['intent']}, topic group "
+            f"{picked.C['topic_group']:g} {picked.scaling['topic_group']}.\n") in out
     assert [point["n"] for point in curve] == [20, 40, len(train)]
     for point in curve:
         assert f"{point['n']:,}" in out and f"intent {point['kappa_intent']:.3f}, topic group {point['kappa_topic_group']:.3f}" in out

@@ -8,9 +8,11 @@ wildchat.split_pools lets a user give two items) with all their items, and DEV_S
 all their platform versions. So neither a user nor a need written four ways sits on both sides.
 
 A head is scikit-learn's multinomial LogisticRegression on the frozen features, with unweighted classes, since class
-weights would bias the shares. Its C is the one in C_GRID with the best dev kappa. Every candidate base is scored that
-way, the choice follows choose_base's rule, and build refits the chosen base's heads on train plus dev and writes the
-model file.
+weights would bias the shares. Its scaling and its C are the pair of SCALINGS and C_GRID with the best dev kappa. v1
+standardized only the two scalars, so the L2 penalty treated the small embedding columns (sd about 0.06) differently
+from them; "all" standardizes every column. A head is fitted on its scaled rows and its scaling is folded into W and b
+(Scaling.fold), so the model file and its reader stay as they are. Every candidate base is scored that way, the choice
+follows choose_base's rule, and build refits the chosen base's heads on train plus dev and writes the model file.
 """
 
 import hashlib
@@ -33,7 +35,11 @@ from chatcls.store import LabelRecord
 TRAIN_POOLS = ("real-train", "synthetic-train")
 SEED = 20261201
 DEV_SHARE = 0.2              # of real-train's users and of synthetic-train's cells
-C_GRID = (0.1, 0.3, 1.0, 3.0, 10.0, 30.0)
+# Scaled embedding columns are about 16 times larger than raw ones (sd about 0.06), so the best C for them is likely
+# smaller.
+C_GRID = (0.01, 0.03, 0.1, 0.3, 1.0, 3.0, 10.0, 30.0)
+# v1's scaling (only the two scalars standardized) and every column standardized.
+SCALINGS = ("scalars", "all")
 # The learning curve's subset sizes; it adds half the training items and all of them.
 CURVE_SIZES = (400, 800, 1600)
 # The spec's stopping rule: more labels while doubling them raises dev kappa by this much or more.
@@ -41,7 +47,7 @@ STOP_GAIN = 0.01
 # A smaller base whose mean dev kappa is within this much of the best one wins.
 BASE_MARGIN = 0.01
 MAX_BYTES = 10_000_000       # the spec's budget for the model file
-MIN_STD = 1e-9               # a scalar whose training std is below this is only centred
+MIN_STD = 1e-9               # a column whose training std is below this is only centred
 HEADS = model_file.CLASSIFIERS
 
 
@@ -127,44 +133,113 @@ def _predict(W: np.ndarray, b: np.ndarray, X: np.ndarray, labels: Sequence[str])
     return [labels[k] for k in np.argmax(X @ W.T + b, axis=1)]
 
 
-def _best_C(Xtr: np.ndarray, ytr: Sequence[str], Xdev: np.ndarray, ydev: Sequence[str],
-            labels: Sequence[str]) -> tuple[float, float, tuple[np.ndarray, np.ndarray]]:
-    """The C of C_GRID whose head has the best dev kappa, the smaller on a tie; that kappa; and that head's W and b."""
+# The scaling
+
+@dataclass(frozen=True, eq=False)
+class Scaling:
+    """How a head's feature rows are scaled before it is fitted: (raw - mean) / divisor, column by column, with kind
+    one of SCALINGS. The scalar columns' mean and divisor are _scalar_stats' in every kind, the ones the model file's
+    header holds. The file's reader takes the embedding columns raw, so fold moves their scaling into W and b."""
+    kind: str
+    mean: np.ndarray
+    divisor: np.ndarray
+
+    def apply(self, raw: np.ndarray) -> np.ndarray:
+        """raw's rows, scaled."""
+        return (raw - self.mean) / self.divisor
+
+    def header(self) -> tuple[np.ndarray, np.ndarray]:
+        """The scalar columns' mean and divisor: write_model's scalar_mean and scalar_std."""
+        return self.mean[-len(SCALARS):], self.divisor[-len(SCALARS):]
+
+    def fold(self, W: np.ndarray, b: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """The W and b that give, on the reader's features (model_file.ModelFile.features, which standardizes only the
+        scalars, with header()), the logits W @ apply(raw) + b: the embedding columns of W divided by their divisor,
+        and b less those columns of W times mean / divisor. The scalar columns stay as they are. For "scalars" this
+        is W and b to the last bit, since dividing by 1 and subtracting W @ 0 are exact, so v1's file would not
+        change."""
+        e = len(self.mean) - len(SCALARS)            # the embedding columns come first
+        folded = W.copy()
+        folded[:, :e] = W[:, :e] / self.divisor[:e]
+        return folded, b - W[:, :e] @ (self.mean[:e] / self.divisor[:e])
+
+
+def scaling_of(raw: np.ndarray, kind: str) -> Scaling:
+    """The scaling of kind over raw's rows. The scalar columns take _scalar_stats(raw) in both kinds, so both write the
+    same header. The embedding columns get mean 0 and divisor 1 for "scalars", v1's scaling; for "all", their mean and
+    std over raw's rows, with divisor 1 where the std is below MIN_STD. Raises ValueError for another kind."""
+    e = raw.shape[1] - len(SCALARS)
+    mean, divisor = np.zeros(raw.shape[1]), np.ones(raw.shape[1])
+    if kind == "all":
+        std = raw[:, :e].std(axis=0)
+        mean[:e], divisor[:e] = raw[:, :e].mean(axis=0), np.where(std < MIN_STD, 1.0, std)
+    elif kind != "scalars":
+        raise ValueError(f"scaling {kind!r}: a scaling is 'scalars' (the two scalars standardized) or 'all' (every "
+                         "column)")
+    mean[e:], divisor[e:] = _scalar_stats(raw)
+    return Scaling(kind, mean, divisor)
+
+
+def _scalar_stats(raw: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Each scalar's mean over raw's rows, and its divisor: its std, or 1 where that is below MIN_STD."""
+    scalars = raw[:, -len(SCALARS):]
+    std = scalars.std(axis=0)
+    # np.std of a constant column can come out near 1e-16 instead of 0, and dividing by that would blow the scalar up.
+    return scalars.mean(axis=0), np.where(std < MIN_STD, 1.0, std)
+
+
+# A head's scaling and C
+
+@dataclass(frozen=True, eq=False)
+class Config:
+    """A head's choice on dev: its scaling's kind, its C, its dev kappa, its W and b as fitted on the scaled training
+    rows (scaling.fold gives the file's), and the scaling of those rows."""
+    kind: str
+    C: float
+    kappa: float
+    W: np.ndarray
+    b: np.ndarray
+    scaling: Scaling
+
+
+def _best_config(raw_tr: np.ndarray, ytr: Sequence[str], raw_dev: np.ndarray, ydev: Sequence[str],
+                 labels: Sequence[str]) -> Config:
+    """The kind of SCALINGS and the C of C_GRID whose head, fitted on the training rows, has the best kappa on the dev
+    rows, both rows scaled with scaling_of(raw_tr, kind). Each kind in SCALINGS order, each C ascending, and only a
+    strictly better kappa moves, so a tie keeps "scalars" and the smaller C."""
     best = None
-    for C in sorted(C_GRID):
-        W, b = fit_head(Xtr, ytr, labels, C)
-        kappa = cohen_kappa(ydev, _predict(W, b, Xdev, labels))
-        if best is None or kappa > best[1]:          # only a better kappa moves to a larger C
-            best = (C, kappa, (W, b))
+    for kind in SCALINGS:
+        scaling = scaling_of(raw_tr, kind)
+        Xtr, Xdev = scaling.apply(raw_tr), scaling.apply(raw_dev)
+        for C in sorted(C_GRID):
+            W, b = fit_head(Xtr, ytr, labels, C)
+            kappa = cohen_kappa(ydev, _predict(W, b, Xdev, labels))
+            if best is None or kappa > best.kappa:   # only a better kappa moves to a larger C or the next kind
+                best = Config(kind, C, kappa, W, b, scaling)
     return best
-
-
-def choose_C(Xtr: np.ndarray, ytr: Sequence[str], Xdev: np.ndarray, ydev: Sequence[str], labels: Sequence[str]) -> float:
-    """The C of C_GRID whose head, fitted on the training rows, has the best kappa on the dev rows; the smaller C on a
-    tie."""
-    return _best_C(Xtr, ytr, Xdev, ydev, labels)[0]
 
 
 # The learning curve
 
-def learning_curve(Xtr: np.ndarray, ytr: dict[str, list[str]], Xdev: np.ndarray, ydev: dict[str, list[str]],
+def learning_curve(raw_train: np.ndarray, ytr: dict[str, list[str]], raw_dev: np.ndarray, ydev: dict[str, list[str]],
                    seed: int = SEED) -> list[dict]:
     """Each head's dev kappa when trained on n of the training rows: [{"n", "kappa_intent", "kappa_topic_group"}],
     smallest n first. The sizes are the CURVE_SIZES below the number of rows N, N // 2 and N, each once, so that the
     last doubling ends at all the labels there are.
 
-    ytr and ydev map each head to its labels, as targets gives them. A subset is the first n rows of one seeded
-    shuffle, so each subset holds the smaller ones. Each head takes its best C at each size, as it does on all the
-    rows, so that the gain is the gain from more labels alone. The rows keep the standardization of all the training
-    rows.
+    The rows are raw feature rows. ytr and ydev map each head to its labels, as targets gives them. A subset is the
+    first n rows of one seeded shuffle, so each subset holds the smaller ones. Each head takes its best scaling and C
+    at each size, scaled over the subset's rows (_best_config), as it does on all the rows, so that the gain is the
+    gain from more labels alone.
     """
-    order = np.random.default_rng(seed).permutation(len(Xtr))
+    order = np.random.default_rng(seed).permutation(len(raw_train))
     curve = []
-    for n in sorted({size for size in CURVE_SIZES if size < len(Xtr)} | {len(Xtr) // 2, len(Xtr)}):
+    for n in sorted({size for size in CURVE_SIZES if size < len(raw_train)} | {len(raw_train) // 2, len(raw_train)}):
         rows = np.sort(order[:n])
         point = {"n": n}
         for head, labels in HEADS.items():
-            point[f"kappa_{head}"] = _best_C(Xtr[rows], [ytr[head][k] for k in rows], Xdev, ydev[head], labels)[1]
+            point[f"kappa_{head}"] = _best_config(raw_train[rows], [ytr[head][k] for k in rows], raw_dev, ydev[head],
+                                                  labels).kappa
         curve.append(point)
     return curve
 
@@ -188,26 +263,27 @@ def last_doubling(curve: list[dict]) -> dict | None:
 
 @dataclass(eq=False)
 class Prepared:
-    """A base ready to fit: its 8-bit vectors, the split's reference labels (as targets gives them), and its feature
-    rows, raw and with the scalars standardized by the training rows' mean and std."""
+    """A base ready to fit: its 8-bit vectors, the split's items with their reference labels (as targets gives them),
+    and their raw feature rows. Each head scales the rows with its own kind (scaling_of)."""
     base: Base
     q: np.ndarray
     scale: np.ndarray
+    train_items: list[Item]
+    dev_items: list[Item]
     ytr: dict[str, list[str]]
     ydev: dict[str, list[str]]
     raw_train: np.ndarray
     raw_dev: np.ndarray
-    Xtr: np.ndarray
-    Xdev: np.ndarray
 
 
 @dataclass
 class Candidate:
-    """A base scored on the split: each head's C and its dev kappa at that C, and the size of its model file with heads
-    fitted on the training items. build's file, refitted on train plus dev, can differ from it by a few header bytes
-    (the scalars' means and stds are written as JSON numbers)."""
+    """A base scored on the split: each head's C, its scaling's kind and its dev kappa at those, and the size of its
+    model file with heads fitted on the training items. build's file, refitted on train plus dev, can differ from it by
+    a few header bytes (the scalars' means and stds are written as JSON numbers)."""
     name: str
     C: dict[str, float]
+    scaling: dict[str, str]
     kappa: dict[str, float]
     bytes: int
     prepared: Prepared | None = None
@@ -218,25 +294,25 @@ class Candidate:
 
 
 def score_base(name: str, train: list[Item], dev: list[Item], first: dict[str, LabelRecord]) -> Candidate:
-    """The base called name, scored on the split: its features from its 8-bit vectors, each head's C and dev kappa, and
-    the size of its model file."""
+    """The base called name, scored on the split: its features from its 8-bit vectors, each head's C, scaling and dev
+    kappa, and the size of its model file."""
     base = embed.fetch_base(name)
     q, scale = features.quantize(base.vectors)
     embedder = features.Embedder(base.tokenizer_json, q, scale)
     raw_train, raw_dev = features.featurize(train, embedder), features.featurize(dev, embedder)
-    mean, std = _scalar_stats(raw_train)
-    p = Prepared(base, q, scale, targets(train, first), targets(dev, first), raw_train, raw_dev,
-                 _standardized(raw_train, mean, std), _standardized(raw_dev, mean, std))
-    C, kappa, heads = {}, {}, {}
+    p = Prepared(base, q, scale, train, dev, targets(train, first), targets(dev, first), raw_train, raw_dev)
+    C, kinds, kappa, heads = {}, {}, {}, {}
     for head, labels in HEADS.items():
-        C[head], kappa[head], (W, b) = _best_C(p.Xtr, p.ytr[head], p.Xdev, p.ydev[head], labels)
-        heads[head] = (list(labels), W, b)
+        config = _best_config(raw_train, p.ytr[head], raw_dev, p.ydev[head], labels)
+        C[head], kinds[head], kappa[head] = config.C, config.kind, config.kappa
+        heads[head] = (list(labels), *config.scaling.fold(config.W, config.b))
+    mean, std = scaling_of(raw_train, "scalars").header()
     with tempfile.TemporaryDirectory() as folder:
         path = model_file.write_model(Path(folder) / "size.bin", version=1, base_name=base.name,
                                       tokenizer_json=base.tokenizer_json, q=q, scale=scale, scalar_mean=mean,
                                       scalar_std=std, heads=heads)
         size = path.stat().st_size
-    return Candidate(base.name, C, kappa, size, p)
+    return Candidate(base.name, C, kinds, kappa, size, p)
 
 
 def choose_base(train: list[Item], dev: list[Item], first: dict[str, LabelRecord],
@@ -260,21 +336,6 @@ def choose_base(train: list[Item], dev: list[Item], first: dict[str, LabelRecord
     # 1e-9 so that a gap of exactly BASE_MARGIN counts as within it: 0.71 - 0.70 is 0.010000000000000009 in floats.
     close = [c for c in fits if best.mean_kappa - c.mean_kappa <= BASE_MARGIN + 1e-9]
     return {"candidates": scored, "dropped": dropped, "best": best.name, "pick": min(close, key=lambda c: c.bytes).name}
-
-
-def _scalar_stats(raw: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Each scalar's mean over raw's rows, and its divisor: its std, or 1 where that is below MIN_STD."""
-    scalars = raw[:, -len(SCALARS):]
-    std = scalars.std(axis=0)
-    # np.std of a constant column can come out near 1e-16 instead of 0, and dividing by that would blow the scalar up.
-    return scalars.mean(axis=0), np.where(std < MIN_STD, 1.0, std)
-
-
-def _standardized(raw: np.ndarray, mean: np.ndarray, std: np.ndarray) -> np.ndarray:
-    """raw with its scalars as (x - mean) / std, as the model file's reader computes them."""
-    X = raw.copy()
-    X[:, -len(SCALARS):] = (X[:, -len(SCALARS):] - mean) / std
-    return X
 
 
 # The model file
@@ -312,21 +373,24 @@ def write_version(version: int, base_name: str, **model) -> Path:
 
 
 def _refit_and_write(version: int, candidate: Candidate) -> Path:
-    """Refit each head on train plus dev at its chosen C, with the scalars standardized over those rows, and write the
-    file through write_version."""
+    """Refit each head on train plus dev at its chosen C, with those rows scaled by its chosen kind, fold the scaling
+    into W and b, and write the file through write_version. The header holds those rows' scalar stats, which every
+    kind shares."""
     p = candidate.prepared
     raw = np.vstack([p.raw_train, p.raw_dev])
-    mean, std = _scalar_stats(raw)
-    X = _standardized(raw, mean, std)
-    heads = {head: (list(labels), *fit_head(X, p.ytr[head] + p.ydev[head], labels, candidate.C[head]))
-             for head, labels in HEADS.items()}
+    heads = {}
+    for head, labels in HEADS.items():
+        scaling = scaling_of(raw, candidate.scaling[head])
+        W, b = fit_head(scaling.apply(raw), p.ytr[head] + p.ydev[head], labels, candidate.C[head])
+        heads[head] = (list(labels), *scaling.fold(W, b))
+    mean, std = scaling_of(raw, "scalars").header()
     return write_version(version, p.base.name, tokenizer_json=p.base.tokenizer_json, q=p.q, scale=p.scale,
                          scalar_mean=mean, scalar_std=std, heads=heads)
 
 
 def build(version: int, base_name: str | None = None) -> Path:
     """Split, choose the base among embed.CANDIDATES (or take base_name), refit each head on train plus dev at its
-    chosen C, and write data/models/v<version>-<base short name>.bin through write_version."""
+    chosen scaling and C, and write data/models/v<version>-<base short name>.bin through write_version."""
     train, dev, first = split()
     choice = choose_base(train, dev, first, None if base_name is None else [base_name])
     return _refit_and_write(version, choice["candidates"][choice["pick"]])
@@ -340,7 +404,7 @@ def run(version: int, base_name: str | None = None) -> dict:
     choice = choose_base(train, dev, first, None if base_name is None else [base_name])
     picked = choice["candidates"][choice["pick"]]
     p = picked.prepared
-    curve = learning_curve(p.Xtr, p.ytr, p.Xdev, p.ydev)
+    curve = learning_curve(p.raw_train, p.ytr, p.raw_dev, p.ydev)
     path = _refit_and_write(version, picked)
     return {"train": len(train), "dev": len(dev), "choice": choice, "curve": curve, "doubling": last_doubling(curve),
             "path": path, "bytes": path.stat().st_size}

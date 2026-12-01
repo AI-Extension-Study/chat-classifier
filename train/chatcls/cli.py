@@ -283,11 +283,12 @@ def _model_train(args: argparse.Namespace) -> None:
     choice = out["choice"]
     print(f"Split: {out['train']:,} training and {out['dev']:,} dev items (dev: {train_model.DEV_SHARE:.0%} of "
           "real-train's users and of synthetic-train's cells).")
-    print("Each base's dev kappa at its heads' C, and its model file:")
+    print("Each base's dev kappa at its heads' C and scaling (scalars: only the two scalars standardized; all: every "
+          "column), and its model file:")
     for name, c in choice["candidates"].items():
-        line = (f"  {name} at revision {c.prepared.base.revision}: intent {c.kappa['intent']:.3f} (C {c.C['intent']:g}), "
-                f"topic group {c.kappa['topic_group']:.3f} (C {c.C['topic_group']:g}), mean {c.mean_kappa:.3f}; "
-                f"{c.bytes:,} bytes")
+        line = (f"  {name} at revision {c.prepared.base.revision}: intent {c.kappa['intent']:.3f} "
+                f"(C {c.C['intent']:g}, {c.scaling['intent']}), topic group {c.kappa['topic_group']:.3f} "
+                f"(C {c.C['topic_group']:g}, {c.scaling['topic_group']}), mean {c.mean_kappa:.3f}; {c.bytes:,} bytes")
         print(line + (f"; dropped: {choice['dropped'][name]}" if name in choice["dropped"] else ""))
     pick, best = choice["pick"], choice["best"]
     if len(choice["candidates"]) == 1:
@@ -298,8 +299,10 @@ def _model_train(args: argparse.Namespace) -> None:
         why = f"a smaller file within {train_model.BASE_MARGIN} of the best mean kappa, {best}'s."
     print(f"Picked {pick}: {why}")
     picked = choice["candidates"][pick]
-    print(f"C: intent {picked.C['intent']:g}, topic group {picked.C['topic_group']:g}.")
-    print(f"Learning curve of {pick} (dev kappa, trained on a seeded random subset, each head at its best C there):")
+    print(f"C and scaling: intent {picked.C['intent']:g} {picked.scaling['intent']}, "
+          f"topic group {picked.C['topic_group']:g} {picked.scaling['topic_group']}.")
+    print(f"Learning curve of {pick} (dev kappa, trained on a seeded random subset, each head at its best C and "
+          "scaling there):")
     for point in out["curve"]:
         size = f"{point['n']:,}" + (" (all)" if point is out["curve"][-1] else "")
         print(f"  {size}: intent {point['kappa_intent']:.3f}, topic group {point['kappa_topic_group']:.3f}")
