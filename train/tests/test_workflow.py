@@ -167,8 +167,12 @@ def test_abandoned_batch_comes_back_and_its_reply_is_refused(three_items, tmp_pa
 def test_refused_reply_leaves_the_batch_open_for_a_new_paste(three_items, tmp_path):
     workflow.next_batch()
     short = "BATCH,L0001\n1,0,asking,specific_info\n2,0,asking,specific_info\nEND,2"
-    with pytest.raises(ValueError, match="rows stop at 2 of 3"):
+    with pytest.raises(ValueError) as refused:
         workflow.ingest(short)
+    assert str(refused.value) == (
+        "L0001: rows stop at 2 of 3: ChatGPT may have skipped an item and renumbered the rest, so no row can be "
+        f"trusted. No label or chat from it is stored, and the batch stays open: paste it again from "
+        f"{store.paste_path('L0001')} into a new temporary chat, or abandon it.")
     assert store.read_labels() == [] and store.open_batches() == ["L0001"]
     assert workflow.ingest(REPLY_L0001)["accepted"] == 3 and store.open_batches() == []
     replies = tmp_path / "replies"

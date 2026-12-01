@@ -18,7 +18,6 @@ MAX_PASTE_CHARS = 60_000
 
 _NUMBER = re.compile("[0-9]+")    # not int() alone, which also takes "+1", "1_0" and non-ASCII digits
 _BACKTICKS = re.compile("`+")
-_PASTE_AGAIN = "so no row can be trusted; paste this batch again in a new chat"
 
 
 def build_label_batch(batch_id: str, items: Sequence[Item], template: str, max_items: int = MAX_LABEL_ITEMS,
@@ -85,9 +84,10 @@ def parse_label_reply(text: str, expected_batch_id: str, n_items: int) -> LabelR
     """Read the rows between the first BATCH, line and the first END, line after it.
 
     Values match after trimming and lowercasing; anything else is an error for its line, never
-    coerced. The first valid row for an item wins. A fatal problem (empty text, the prompt itself,
-    no BATCH, line, another batch's reply, rows that stop before the last item or run one past it)
-    returns no rows at all.
+    coerced. The first valid row for an item wins. A fatal problem returns no rows at all: empty
+    text, the prompt itself, no BATCH, line, another batch's reply, no row-shaped line at all, or
+    numbering that cannot be trusted (a row numbered 0, rows that stop before the last item or run
+    one past it).
     """
     if not text.strip():
         return LabelReply(None, {}, [], "the reply is empty")
@@ -103,10 +103,13 @@ def parse_label_reply(text: str, expected_batch_id: str, n_items: int) -> LabelR
 
     rows: dict[int, LabelRow] = {}
     errors: list[str] = []
-    numbers: set[int] = set()    # the item number of every row-shaped line, valid or not
+    numbered: dict[int, int] = {}            # item number of each row-shaped line, valid or not -> its first line
+    other: tuple[int, str] | None = None     # the first line that is not row-shaped
+    ended = False
     # line_no is the line's 1-based number in the text, so the user can find it in the reply.
     for line_no, line in enumerate(lines[start + 1:], start + 2):
         if line.startswith("END,"):
+            ended = True
             count = line[len("END,"):].strip()
             if not _NUMBER.fullmatch(count):
                 errors.append(f"line {line_no}: the END line has no item count: {line}")
@@ -116,8 +119,10 @@ def parse_label_reply(text: str, expected_batch_id: str, n_items: int) -> LabelR
         if not line or _BACKTICKS.fullmatch(line):
             continue
         item_no = _row_number(line)
-        if item_no is not None:
-            numbers.add(item_no)
+        if item_no is None:
+            other = other or (line_no, line)
+        else:
+            numbered.setdefault(item_no, line_no)
         row, problem = _parse_row(line)
         if problem:
             errors.append(f"line {line_no}: {problem}: {line}")
@@ -127,26 +132,48 @@ def parse_label_reply(text: str, expected_batch_id: str, n_items: int) -> LabelR
             errors.append(f"line {line_no}: duplicate {row.n}, the first row for it is kept: {line}")
         else:
             rows[row.n] = row
-    else:
+    if not ended:
         errors.append("no END, line after the BATCH, line, so the reply may have been cut off")
 
-    # A shifted numbering puts each label after the shift on the wrong item, and the rows cannot show
-    # where the shift began. A row one past the end suggests an item labelled twice. Rows that stop
-    # before the last item suggest a skipped item, though ChatGPT may also have left out the last rows.
-    # A gap in the middle keeps the numbering (its items are reported missing), and a stray number
-    # further out is an error for its own line.
-    if n_items + 1 in numbers:
-        why = f"rows run past {n_items}: ChatGPT may have labelled an item twice and renumbered the rest"
-        return LabelReply(batch_id, {}, [], f"{why}, {_PASTE_AGAIN}")
-    last = max((k for k in numbers if 1 <= k <= n_items), default=0)
-    if last < n_items:
-        why = f"rows stop at {last} of {n_items}: ChatGPT may have skipped an item and renumbered the rest"
-        return LabelReply(batch_id, {}, [], f"{why}, {_PASTE_AGAIN}")
-
+    fatal = _numbering_problem(numbered, other, ended, n_items)
+    if fatal:
+        return LabelReply(batch_id, {}, [], fatal)
     missing = [n for n in range(1, n_items + 1) if n not in rows]
     if missing:
         errors.append("missing: " + ", ".join(str(n) for n in missing))
     return LabelReply(batch_id, rows, errors, None)
+
+
+def _numbering_problem(numbered: dict[int, int], other: tuple[int, str] | None, ended: bool,
+                       n_items: int) -> str | None:
+    """Why the rows' numbering cannot be trusted, or None.
+
+    A shifted numbering puts each label after the shift on the wrong item, and the rows cannot show
+    where the shift began. A row numbered 0 suggests numbering from 0; a row one past the end, an item
+    labelled twice. Rows that stop before the last item suggest a skipped item, unless the reply has
+    no END line: then it was more likely cut off, or split over several code blocks of which only the
+    first was copied. A gap in the middle keeps the numbering (its items are reported missing), and a
+    stray number further out is an error for its own line.
+    """
+    if 0 in numbered:
+        return (f"line {numbered[0]} is numbered 0, but the items start at 1: ChatGPT may have numbered them "
+                "from 0, so a label may sit on the wrong item and no row can be trusted")
+    if n_items + 1 in numbered:
+        return (f"rows run past {n_items} (line {numbered[n_items + 1]} is numbered {n_items + 1}): ChatGPT may "
+                "have labelled an item twice and renumbered the rest, so no row can be trusted")
+    if not numbered and other is not None:
+        return ("no line is a row of the form n,work,intent,topic, so ChatGPT did not answer in the asked "
+                f"format; the first line after the BATCH line is line {other[0]}: {other[1]}")
+    if not numbered and ended:
+        return "the reply has no rows between its BATCH and END lines"
+    last = max((k for k in numbered if 1 <= k <= n_items), default=0)
+    if last < n_items and not ended:
+        return (f"rows stop at {last} of {n_items} and there is no END line, so the reply looks cut off or split "
+                "over several code blocks; if it has several code blocks, copy the whole reply and ingest that")
+    if last < n_items:
+        return (f"rows stop at {last} of {n_items}: ChatGPT may have skipped an item and renumbered the rest, "
+                "so no row can be trusted")
+    return None
 
 
 def _row_number(line: str) -> int | None:

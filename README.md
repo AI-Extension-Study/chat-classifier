@@ -42,8 +42,15 @@ A refusal is one line and exit code 1, and no label or chat is stored. `conda ru
 | `unknown batch` | The reply names a batch this `data/` never made, such as a smoke test. | Check the batch id. |
 | `batch L0007 was abandoned` | A late reply to an abandoned batch. | Nothing: its items are in a later batch. |
 | `batch L0007 was ingested` | This reply is stored already. | Nothing. |
-| `L0007: rows stop at 12 of 20`, `rows run past 20` | ChatGPT skipped or doubled an item and renumbered the rest, so no row can be trusted. | The batch stays open. Paste it again into a new temporary chat (`LANG=en_US.UTF-8 pbcopy < data/batches/L0007.txt`) and ingest the new reply, or abandon it. |
+| `L0007: rows stop at 12 of 20: ChatGPT may have skipped an item` | ChatGPT skipped an item and renumbered the rest, or left out the last rows, so no row can be trusted. | Paste the batch again, or abandon it. |
+| `L0007: rows stop at 12 of 20 and there is no END line` | The reply was cut off, or ChatGPT split it over several code blocks and only one was copied. | If the reply has several code blocks, copy the whole reply and ingest that. Otherwise paste the batch again, or abandon it. |
+| `L0007: rows run past 20` | ChatGPT labelled an item twice and renumbered the rest. | Paste the batch again, or abandon it. |
+| `L0007: line 3 is numbered 0` | ChatGPT numbered the items from 0, so a label may sit on the wrong item. | Paste the batch again, or abandon it. |
+| `L0007: no line is a row of the form n,work,intent,topic` | ChatGPT answered in another format (a table, tabs, semicolons, `1.` numbering) or not at all. The message quotes the first line after the `BATCH,` line. | Paste the batch again, or abandon it. |
+| `L0007: the reply has no rows between its BATCH and END lines` | ChatGPT wrote no rows. | Paste the batch again, or abandon it. |
 | `every phase is complete` | All four phases are done. | |
+
+A refused reply leaves its batch open. To paste the batch again, put it on the clipboard (`LANG=en_US.UTF-8 pbcopy < data/batches/L0007.txt`), paste it into a new temporary chat and ingest the new reply.
 
 `./bin/paste abandon L0007` gives up an open batch, for example when ChatGPT refused it or cut the paste. Its items or cells go back in the queue, its id is never used again, and a later reply to it is refused.
 

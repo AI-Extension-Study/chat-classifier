@@ -121,13 +121,66 @@ def test_reply_cut_before_end_keeps_its_rows():
     r = parse_label_reply(SMOKE_REPLY.replace("END,5\n", ""), "smoke-test-1", 5)
     assert r.fatal is None and len(r.rows) == 5 and any("END" in e for e in r.errors)
 
+STOP_AT_4 = "rows stop at 4 of 5: ChatGPT may have skipped an item and renumbered the rest, so no row can be trusted"
+
 def test_rows_that_stop_short_are_fatal():
     # Rows 1 to 4 of 5 look the same whether ChatGPT left out row 5 or skipped an item and renumbered.
     short = SMOKE_REPLY.replace("5,0,expressing,greetings_and_chitchat\n", "").replace("END,5", "END,4")
     r = parse_label_reply(short, "smoke-test-1", 5)
-    assert r.rows == {} and "4 of 5" in r.fatal
+    assert r.rows == {} and r.fatal == STOP_AT_4
     r = parse_label_reply(short.replace("END,4", "9,0,asking,specific_info\nEND,4"), "smoke-test-1", 5)
-    assert r.rows == {} and "4 of 5" in r.fatal      # a number past the last item does not count
+    assert r.rows == {} and r.fatal == STOP_AT_4      # a number past the last item does not count
+
+def test_rows_that_stop_short_with_no_end_line_look_cut_off():
+    # A reply cut off after row 3, or the first of several code blocks: the advice is to copy the whole reply.
+    r = parse_label_reply("\n".join(SMOKE_REPLY.splitlines()[:4]), "smoke-test-1", 5)
+    assert r.rows == {} and r.fatal == (
+        "rows stop at 3 of 5 and there is no END line, so the reply looks cut off or split over several code "
+        "blocks; if it has several code blocks, copy the whole reply and ingest that")
+    r = parse_label_reply("BATCH,smoke-test-1\n```\n", "smoke-test-1", 5)
+    assert r.rows == {} and r.fatal.startswith("rows stop at 0 of 5 and there is no END line, so the reply looks cut off")
+
+ROWS = SMOKE_REPLY.splitlines()[1:6]    # rows 1 to 5
+
+@pytest.mark.parametrize("lines, first", [
+    (["| n | work | intent | topic |", "|---|---|---|---|"] + ["| " + r.replace(",", " | ") + " |" for r in ROWS],
+     "| n | work | intent | topic |"),                                       # a markdown table
+    ([r.replace(",", "\t") for r in ROWS], "1\t0\tdoing\tcreative_ideation"),  # tabs
+    ([r.replace(",", ". ", 1) for r in ROWS], "1. 0,doing,creative_ideation"),  # "1." numbering
+    ([r.replace(",", ";") for r in ROWS], "1;0;doing;creative_ideation"),     # semicolons
+    (["`" + r + "`" for r in ROWS], "`1,0,doing,creative_ideation`"),         # rows in inline backticks
+    (["", "I can't label these conversations."], "I can't label these conversations."),   # a refusal
+])
+def test_a_reply_in_another_format_quotes_its_first_line(lines, first):
+    r = parse_label_reply("\n".join(["BATCH,smoke-test-1", *lines, "END,5"]), "smoke-test-1", 5)
+    line_no = 3 if lines[0] == "" else 2
+    assert r.rows == {} and r.fatal == (
+        "no line is a row of the form n,work,intent,topic, so ChatGPT did not answer in the asked format; the "
+        f"first line after the BATCH line is line {line_no}: {first}")
+
+def test_prose_among_rows_is_an_error_for_its_line_only():
+    lines = ["BATCH,smoke-test-1", *ROWS[:2], "I can't label item 3.", *ROWS[3:], "END,5"]
+    r = parse_label_reply("\n".join(lines), "smoke-test-1", 5)
+    assert r.fatal is None and sorted(r.rows) == [1, 2, 4, 5]
+    assert r.errors == ["line 4: expected n,work,intent,topic: I can't label item 3.", "missing: 3"]
+
+def test_a_reply_with_no_line_between_batch_and_end_is_fatal():
+    r = parse_label_reply("BATCH,smoke-test-1\n```\n\n```\nEND,5", "smoke-test-1", 5)
+    assert r.rows == {} and r.fatal == "the reply has no rows between its BATCH and END lines"
+
+def test_a_row_numbered_0_is_fatal():
+    # ChatGPT numbers from 0 and labels item 3 twice, so its numbering comes back to 5: every other row is
+    # in range, and without this rule items 1 and 2 would each get the next item's label.
+    shifted = ["0,0,doing,creative_ideation", "1,0,doing,edit_or_critique_provided_text",
+               "2,0,asking,purchasable_products", "3,0,asking,purchasable_products",
+               "4,1,asking,computer_programming", "5,0,expressing,greetings_and_chitchat"]
+    r = parse_label_reply("\n".join(["BATCH,smoke-test-1", *shifted, "END,6"]), "smoke-test-1", 5)
+    assert r.rows == {} and r.fatal == (
+        "line 2 is numbered 0, but the items start at 1: ChatGPT may have numbered them from 0, so a label "
+        "may sit on the wrong item and no row can be trusted")
+    # An invalid row numbered 0 counts too, and so does one further down.
+    text = SMOKE_REPLY.replace("END,5", "00,0,asking,cooking\nEND,5")
+    assert parse_label_reply(text, "smoke-test-1", 5).fatal.startswith("line 7 is numbered 0, but the items start at 1")
 
 def test_gap_in_the_middle_keeps_the_other_rows():
     r = parse_label_reply(SMOKE_REPLY.replace("3,0,asking,purchasable_products\n", ""), "smoke-test-1", 5)
@@ -139,11 +192,14 @@ def test_invalid_last_row_still_keeps_the_numbering():
     assert r.fatal is None and sorted(r.rows) == [1, 2, 3, 4]
     assert any("small_talk" in e for e in r.errors) and "missing: 5" in r.errors
 
+RUN_PAST_5 = ("rows run past 5 (line 7 is numbered 6): ChatGPT may have labelled an item twice and renumbered "
+              "the rest, so no row can be trusted")
+
 def test_rows_that_run_past_the_end_are_fatal():
     r = parse_label_reply(SMOKE_REPLY.replace("END,5", "6,0,asking,specific_info\nEND,5"), "smoke-test-1", 5)
-    assert r.rows == {} and "run past 5" in r.fatal
+    assert r.rows == {} and r.fatal == RUN_PAST_5
     r = parse_label_reply(SMOKE_REPLY.replace("END,5", "6,0,asking,cooking\nEND,5"), "smoke-test-1", 5)
-    assert r.rows == {} and "run past 5" in r.fatal      # an invalid row still carries its number
+    assert r.rows == {} and r.fatal == RUN_PAST_5      # an invalid row still carries its number
 
 def test_item_labelled_twice_and_renumbered_is_fatal():
     rows = SMOKE_REPLY.splitlines()[:4]                  # BATCH, then rows 1 to 3
@@ -152,7 +208,7 @@ def test_item_labelled_twice_and_renumbered_is_fatal():
              "6,0,expressing,greetings_and_chitchat",    # item 5
              "END,6"]
     r = parse_label_reply("\n".join(rows), "smoke-test-1", 5)
-    assert r.rows == {} and "run past 5" in r.fatal
+    assert r.rows == {} and r.fatal == RUN_PAST_5
 
 def test_whole_paste_refused_as_the_prompt():
     # The paste's reply-format example has a BATCH,example line, so it would otherwise read as a
