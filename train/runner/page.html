@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Round {{ROUND}} runner: {{N_BATCHES}} batches for ChatGPT</title>
+<style>
+  body { font: 16px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; margin: 0; background: #f5f5f2; color: #1c1c1a; }
+  main { max-width: 900px; margin: 0 auto; padding: 20px 24px 40px; }
+  h1 { font-size: 21px; margin: 0 0 12px; }
+  #status { font-size: 17px; font-weight: 600; padding: 14px 16px; margin: 0; border-radius: 8px; background: #fff;
+    border: 3px solid #9a9a94; white-space: pre-wrap; min-height: 1.4em; }
+  #status[data-code="STORED"], #status[data-code="COPIED"], #status[data-code="OK"], #status[data-code="DONE"],
+  #status[data-code="MODEL"], #status[data-code="SAVED"], #status[data-code="READY"], #status[data-code="RESUMED"],
+  #status[data-code="RELEASED"], #status[data-code="DROPPED"], #status[data-code="REFUSED"] { border-color: #2e7d32; }
+  #status[data-code="PARTIAL"], #status[data-code="WAIT"], #status[data-code="FULL"], #status[data-code="WHICH"] { border-color: #b7791f; }
+  #progress { color: #55554f; margin: 8px 0 0; }
+  section { margin: 14px 0; padding: 12px 16px; background: #fff; border-radius: 8px; border: 1px solid #deded8; }
+  section h2 { font-size: 15px; margin: 0 0 8px; }
+  button { font: inherit; padding: 7px 14px; border-radius: 6px; border: 1px solid #85857f; background: #fafaf7; cursor: pointer; margin: 2px 4px 2px 0; }
+  button.primary { background: #1c1c1a; color: #fff; border-color: #1c1c1a; }
+  button:disabled { opacity: 0.45; cursor: default; }
+  input { font: inherit; padding: 6px 8px; }
+  textarea.paste { display: block; width: 100%; box-sizing: border-box; height: 54px; margin-top: 8px; font: inherit; padding: 12px;
+    border: 2px dashed #85857f; border-radius: 6px; resize: none; background: #fbfbf9; }
+  table { border-collapse: collapse; width: 100%; }
+  td { padding: 6px 8px 6px 0; border-top: 1px solid #ecece7; vertical-align: middle; }
+  #log-list { font: 13px ui-monospace, Menlo, monospace; max-height: 260px; overflow: auto; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Round {{ROUND}}: {{N_BATCHES}} batches for ChatGPT</h1>
+  <p id="status" role="status" aria-live="polite">LOADING</p>
+  <p id="progress"></p>
+
+  <section>
+    <h2>Model</h2>
+    <input id="model" size="44" aria-label="Model" placeholder="chatgpt.com and the name in ChatGPT's model menu">
+    <button id="set-model">Set model</button>
+  </section>
+
+  <section>
+    <h2>Clipboard test</h2>
+    <button id="copy-probe">Copy test question</button> <span id="probe-result"></span>
+    <textarea id="probe-paste" class="paste" aria-label="Test answer box" placeholder="Click here and press Cmd+V to paste ChatGPT's answer to the test question"></textarea>
+  </section>
+
+  <section>
+    <h2>Batches</h2>
+    <button id="next" class="primary">Copy next batch</button>
+    <textarea id="reply-paste" class="paste" aria-label="Reply box" placeholder="Click here and press Cmd+V to paste ChatGPT's reply"></textarea>
+    <div id="choices"></div>
+  </section>
+
+  <section>
+    <h2>In flight</h2>
+    <table><tbody id="flight"></tbody></table>
+    <button id="release-all">Release all in flight</button>
+  </section>
+
+  <section>
+    <button id="download" class="primary">Download replies</button> <span id="saved"></span>
+  </section>
+
+  <details><summary>Log</summary><ol id="log-list"></ol></details>
+</main>
+<script type="application/json" id="round-meta">{{META}}</script>
+<script type="application/json" id="round-data">{{DATA}}</script>
+<script>
+{{CORE}}
+{{UI}}
+</script>
+</body>
+</html>

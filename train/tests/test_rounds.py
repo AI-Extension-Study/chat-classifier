@@ -1,11 +1,11 @@
 # test_rounds.py  (conftest.py points CHATCLS_DATA at tmp_path and CHATCLS_BATCHING at helpers.BATCHING;
 # each test writes its own phases file)
-import dataclasses, hashlib, json, os, re
+import dataclasses, hashlib, json, re, shutil, subprocess
 import pytest
 from chatcls import cli, rounds, store, taxonomy as t, workflow
 from chatcls.cells import cell_to_dict
 from chatcls.items import Item, Turn
-from helpers import RUN_SH, SMOKE_CELLS, SMOKE_GEN_REPLY, Runner, use_batching
+from helpers import SMOKE_CELLS, SMOKE_GEN_REPLY, use_batching
 
 GEN_TRAIN = {"name": "gen-train", "kind": "gen", "cells": "cells-train", "pool": "synthetic-train",
              "template": "generate-batch-prompt.txt"}
@@ -87,16 +87,26 @@ def test_export_of_a_fresh_setup_writes_every_batch_it_can_make(small, tmp_path)
     assert sorted(p.name for p in (folder / "batches").iterdir()) == [f"{b}.txt" for b in order]
     assert all((folder / "batches" / f"{b}.txt").read_bytes() == pastes[b] for b in order)
     filled = (TEMPLATE.replace("{{ROUND}}", "1").replace("{{N_BATCHES}}", "5").replace("{{N_GEN}}", "2")
-              .replace("{{N_LABEL}}", "3").replace("{{FOLDER}}", str(folder)))
+              .replace("{{N_LABEL}}", "3").replace("{{RUN_URL}}", (folder / "RUN.html").as_uri()))
     assert (folder / "INSTRUCTIONS.md").read_text(encoding="utf-8") == filled and "{{" not in filled
-    assert filled.startswith("# Round 1: 5 batches for ChatGPT\n\nYou are a Claude Code session with Claude in Chrome.")
-    assert f"read this file again (`{folder}/INSTRUCTIONS.md`)" in filled and "2 ask ChatGPT to write example chats" in filled
-    assert (folder / "run.sh").read_bytes() == RUN_SH.read_bytes() and os.access(folder / "run.sh", os.X_OK)
+    assert filled.startswith("# Round 1: 5 batches for ChatGPT\n\nYou are Claude in Chrome.")
+    assert f"- The runner page: file://{folder}/RUN.html. It holds the 5 batches: 2 ask ChatGPT" in filled
+    assert "The file is round-1-replies-5-of-5.md in the Downloads folder." in filled
+    page = (folder / "RUN.html").read_text(encoding="utf-8")
+    raw = re.search(r'<script type="application/json" id="round-data">(.*?)</script>', page, re.S).group(1)
+    assert "<" not in raw and ">" not in raw and "&" not in raw          # no batch text can end the element early
+    assert json.loads(raw) == [{"id": b, "kind": made[b]["kind"], "n": len(made[b].get("cell_ids", made[b].get("item_ids"))),
+                                "text": pastes[b].decode("utf-8")} for b in order]
+    meta_raw = re.search(r'<script type="application/json" id="round-meta">(.*?)</script>', page, re.S).group(1)
+    assert json.loads(meta_raw) == {"round": 1, "created_at": events("export")[0]["created_at"]}
+    runner = t.REPO_ROOT / "train" / "runner"
+    assert (runner / "ui.js").read_text(encoding="utf-8") in page and "const core = (() => {" in page
+    assert "<title>Round 1 runner: 5 batches for ChatGPT</title>" in page and "{{" not in page.replace(raw, "")
     meta = json.loads((folder / "round.json").read_text(encoding="utf-8"))
     assert meta.pop("created_at") and meta == {
         "round": 1, "batch_ids": {"gen": ["G0001", "G0002"], "label": ["L0001", "L0002", "L0003"]},
         "batch_sizes": {"max_label_items": 2, "max_paste_chars": 60000, "gen_cells_per_batch": 2}}
-    assert sorted(p.name for p in folder.iterdir()) == ["ALL.md", "INSTRUCTIONS.md", "batches", "round.json", "run.sh"]
+    assert sorted(p.name for p in folder.iterdir()) == ["ALL.md", "INSTRUCTIONS.md", "RUN.html", "batches", "round.json"]
     (export,) = events("export")
     assert (export["round"], export["folder"], export["batch_ids"]) == (1, str(folder), meta["batch_ids"])
     assert out["chars"] == sum(len(p.decode("utf-8")) for p in pastes.values())
@@ -529,8 +539,8 @@ def test_cli_export_prints_the_batches_by_phase_and_kind(small, tmp_path, capsys
         f"Round 1: 5 batches, {chars:,} characters, in {tmp_path / 'exports' / 'round-1'}\n"
         "  gen-train: 2 generator batches\n"
         "  label-train: 3 label batches\n"
-        "Paste that folder's INSTRUCTIONS.md into a Claude Code session with Claude in Chrome. It writes replies.md "
-        f"there; then run ./bin/paste import {tmp_path / 'exports' / 'round-1' / 'replies.md'}\n")
+        "Open RUN.html from that folder in Chrome, and paste INSTRUCTIONS.md into Claude in Chrome. At the end the page "
+        "downloads round-1-replies-5-of-5.md; read it with ./bin/paste import FILE.\n")
     # G0002, L0002 and L0003 go again; G0001's 8 chats give 4 new label batches, one version of each cell a batch.
     rounds.import_file(write_file(tmp_path, "r1.txt", gen_reply("G0001"), label_reply("L0001")))
     assert cli.main(["export", "--out", str(tmp_path / "r2")]) == 0
@@ -580,20 +590,35 @@ def test_rounds_run_from_a_fresh_setup_to_all_done(tmp_path, monkeypatch):
         assert {l.item_id for l in labels if l.is_repeat} & ids == store.repeat_set(store.read_pool(name)) & first_labels
 
 
-def test_a_round_run_through_run_sh_comes_back_whole(small, tmp_path):
-    """run.sh's replies.md, from a round where every reply is good, imports with nothing refused or absent."""
+# The runner page (train/runner/): its logic has node tests, and its file imports whole.
+
+NODE = shutil.which("node")
+needs_node = pytest.mark.skipif(NODE is None, reason="node is not installed")
+
+
+@needs_node
+def test_the_runner_core_passes_its_node_tests():
+    done = subprocess.run([NODE, "--test", str(t.REPO_ROOT / "train" / "runner")], capture_output=True, text=True)
+    assert done.returncode == 0, done.stdout + done.stderr
+
+
+@needs_node
+def test_a_round_run_through_the_runner_page_comes_back_whole(small, tmp_path):
+    """The batches inside an exported RUN.html, each given a good reply through the page's own logic, make a file that
+    imports with nothing refused, absent or unknown, and the page's script parses."""
     folder = rounds.export()["folder"]
-    run = Runner(folder, tmp_path)
-    assert run("model", MODEL).returncode == 0
-    sent = []
-    while (batch_id := run("next").stdout.strip()) != "DONE":
-        assert run("copy", batch_id).returncode == 0 and run.held() == store.paste_path(batch_id).read_bytes()
-        run.put(reply(batch_id))
-        saved = run("save", batch_id)
-        assert saved.returncode == 0 and saved.stdout.startswith(f"STORED {batch_id}:") and "queue" not in saved.stdout
-        sent.append(batch_id)
-    assert sent == round_ids(folder)
-    out = rounds.import_file(folder / "replies.md")
-    assert out["labeller"] == MODEL
+    out = tmp_path / "replies.md"
+    done = subprocess.run([NODE, str(t.REPO_ROOT / "train" / "tests" / "runner_e2e.mjs"), str(folder / "RUN.html"), str(out),
+                           MODEL], capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.split() == ["L0001", "G0001", "G0002", "L0002", "L0003"]     # a largest label batch first
+    imported = rounds.import_file(out)
+    assert imported["labeller"] == MODEL
     (event,) = events("import")
-    assert (event["stored"], event["refused"], event["absent"], event["unknown"]) == (sent, {}, [], [])
+    assert sorted(event["stored"]) == sorted(round_ids(folder))
+    assert (event["refused"], event["chatbot_refused"], event["absent"], event["unknown"]) == ({}, [], [], [])
+    page = (folder / "RUN.html").read_text(encoding="utf-8")
+    script = tmp_path / "page.js"
+    script.write_text(page.rsplit("<script>", 1)[1].split("</script>")[0], encoding="utf-8")
+    check = subprocess.run([NODE, "--check", str(script)], capture_output=True, text=True)
+    assert check.returncode == 0, check.stderr

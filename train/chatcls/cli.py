@@ -181,8 +181,9 @@ def _export(args: argparse.Namespace) -> None:
         else:
             earlier = ", all from earlier rounds" if again == count else f", {again} of them from earlier rounds"
         print(f"  {phase}: {_plural(count, f'{noun} batch', f'{noun} batches')}{earlier}")
-    print("Paste that folder's INSTRUCTIONS.md into a Claude Code session with Claude in Chrome. It writes replies.md "
-          f"there; then run ./bin/paste import {out['folder'] / 'replies.md'}")
+    k = out["round"]
+    print(f"Open RUN.html from that folder in Chrome, and paste INSTRUCTIONS.md into Claude in Chrome. At the end the page "
+          f"downloads round-{k}-replies-{n}-of-{n}.md; read it with ./bin/paste import FILE.")
 
 
 def _nothing_to_export(out: dict) -> str:

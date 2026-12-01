@@ -2,10 +2,11 @@
 
 `export` writes a folder that holds every batch it can make now: the open batches, unchanged, and a new
 batch for every piece of free work whose inputs exist, across all phases (the phase order does not gate
-an export, and max_open_batches does not apply). A Claude Code session with Claude in Chrome runs those
-batches through ChatGPT's Instant model, each in a new temporary chat, as the folder's INSTRUCTIONS.md says,
-and the folder's run.sh collects every reply in one file, replies.md. `import` splits that file at its
-BATCH, lines and ingests each reply with workflow.ingest and all its checks.
+an export, and max_open_batches does not apply). The user opens the folder's RUN.html in Chrome and pastes
+its INSTRUCTIONS.md into Claude in Chrome, which runs each batch through ChatGPT's Instant model in a new
+temporary chat, moving text between the page and ChatGPT by the clipboard. The page checks every reply and
+downloads them all as one file. `import` splits that file at its BATCH, lines and ingests each reply with
+workflow.ingest and all its checks.
 
 data/rounds.jsonl logs both, in order: an "export" line per round and an "import" line per file, with
 the file's sha256, so the same file is never imported twice. From it come the next round's number; the
@@ -31,7 +32,9 @@ from chatcls import store, workflow
 from chatcls.taxonomy import REPO_ROOT
 
 INSTRUCTIONS_FILE = REPO_ROOT / "train" / "config" / "export-instructions.md"
-RUNNER_FILE = REPO_ROOT / "train" / "config" / "round-run.sh"   # copied into each round folder as run.sh
+RUNNER_DIR = REPO_ROOT / "train" / "runner"    # page.html, core.mjs and ui.js, which make each folder's RUN.html
+_PAGE_SLOT = re.compile(r"\{\{(ROUND|N_BATCHES|META|DATA|CORE|UI)\}\}")
+_EXPORTED = re.compile(r"^export (?:const|function) (\w+)", re.MULTILINE)
 REFUSALS_TO_ABANDON = 2     # imports that refused a batch's reply before the next export abandons it
 _SIZES = ("max_label_items", "max_paste_chars", "gen_cells_per_batch")
 # A BATCH, REFUSED or MODEL line counts once spaces and backticks are stripped from both ends, so one
@@ -54,8 +57,8 @@ def export(out: Path | None = None) -> dict:
     First the open batches refused at two imports are abandoned, so that their work can go in a new
     batch of this round. Then every phase, in phases.json order, makes batches until it has nothing more
     to hand out now. The folder gets every open batch except those still out with the user, generator
-    batches first: INSTRUCTIONS.md (train/config/export-instructions.md, filled), run.sh (a copy of
-    train/config/round-run.sh, executable), ALL.md (each paste between ===== BEGIN <id> ===== and
+    batches first: INSTRUCTIONS.md (train/config/export-instructions.md, filled), RUN.html (the runner
+    page, with every batch in it; see _runner_page), ALL.md (each paste between ===== BEGIN <id> ===== and
     ===== END <id> ===== lines), batches/<id>.txt (byte copies of data/batches/<id>.txt) and round.json.
     Each batch's record gets "round", the round that first exported it.
 
@@ -69,8 +72,8 @@ def export(out: Path | None = None) -> dict:
     phases = workflow.load_phases()
     limits = workflow.load_batching()
     template = INSTRUCTIONS_FILE.read_text(encoding="utf-8")
-    runner = RUNNER_FILE.read_bytes()
-    _instructions(template, 0, 0, 0, Path("/"))     # a bad template is refused before anything is written
+    sources = _runner_sources()
+    _instructions(template, 0, 0, 0, "")     # a bad template is refused before anything is written
     events = store.read_round_events()
     k = 1 + max((event["round"] for event in events if event["event"] == "export"), default=0)
     folder = Path(out).absolute() if out is not None else store.data_dir() / "exports" / f"round-{k}"
@@ -98,9 +101,10 @@ def export(out: Path | None = None) -> dict:
     batch_ids = {kind: [b for b in ids if records[b]["kind"] == kind] for kind in ("gen", "label")}
     meta = {"round": k, "created_at": _now(), "batch_ids": batch_ids,
             "batch_sizes": {key: limits[key] for key in _SIZES}}
-    filled = _instructions(template, k, len(batch_ids["gen"]), len(batch_ids["label"]), folder)
+    filled = _instructions(template, k, len(batch_ids["gen"]), len(batch_ids["label"]), (folder / "RUN.html").as_uri())
     # store.open_batches() lists G before L, oldest first, so ids is in ALL.md's order already.
-    chars = _write_folder(folder, ids, filled, runner, meta)
+    page = _runner_page(sources, k, meta["created_at"], ids, records)
+    chars = _write_folder(folder, ids, filled, page, meta)
     for batch_id in ids:
         store.note_round(batch_id, k)
     # Logged last: an export that stops before this line leaves a folder that the next export refuses to
@@ -110,16 +114,53 @@ def export(out: Path | None = None) -> dict:
             "abandoned": abandoned, "waiting": {}, "complete": False, "current": None}
 
 
-def _instructions(template: str, k: int, n_gen: int, n_label: int, folder: Path) -> str:
-    """INSTRUCTIONS.md: the template with its five placeholders filled, FOLDER with the round folder's
-    absolute path (the runner is handed the file's text, not its place). Raises ValueError if any other
+def _instructions(template: str, k: int, n_gen: int, n_label: int, run_url: str) -> str:
+    """INSTRUCTIONS.md: the template with its five placeholders filled, RUN_URL with the file:// address of
+    the folder's RUN.html (Claude in Chrome gets the text, not the file). Raises ValueError if any other
     {{...}} is left, such as a misspelt placeholder."""
     filled = (template.replace("{{ROUND}}", str(k)).replace("{{N_BATCHES}}", str(n_gen + n_label))
-              .replace("{{N_GEN}}", str(n_gen)).replace("{{N_LABEL}}", str(n_label)).replace("{{FOLDER}}", str(folder)))
+              .replace("{{N_GEN}}", str(n_gen)).replace("{{N_LABEL}}", str(n_label)).replace("{{RUN_URL}}", run_url))
     if "{{" in filled:
         raise ValueError(f"{INSTRUCTIONS_FILE} has a placeholder other than {{{{ROUND}}}}, {{{{N_BATCHES}}}}, "
-                         "{{N_GEN}}, {{N_LABEL}} and {{FOLDER}}")
+                         "{{N_GEN}}, {{N_LABEL}} and {{RUN_URL}}")
     return filled
+
+
+def _runner_sources() -> dict[str, str]:
+    """The runner page's template and scripts, checked before an export writes anything: META, DATA, CORE and
+    UI each once, ROUND and N_BATCHES at least once, and no script that could end its <script> element early."""
+    sources = {name: (RUNNER_DIR / name).read_text(encoding="utf-8") for name in ("page.html", "core.mjs", "ui.js")}
+    slots = _PAGE_SLOT.findall(sources["page.html"])
+    if any(slots.count(name) != 1 for name in ("META", "DATA", "CORE", "UI")) or not {"ROUND", "N_BATCHES"} <= set(slots):
+        raise ValueError(f"{RUNNER_DIR / 'page.html'} must hold META, DATA, CORE and UI once each, and ROUND and N_BATCHES")
+    for name in ("core.mjs", "ui.js"):
+        if "</script" in sources[name].lower() or "<!--" in sources[name]:
+            raise ValueError(f"{RUNNER_DIR / name} holds </script or <!--, which would end the page's script early")
+    return sources
+
+
+def _runner_page(sources: dict[str, str], k: int, created_at: str, ids: list[str], records: dict[str, dict]) -> str:
+    """RUN.html: page.html with the round's batches in it, as JSON, and core.mjs and ui.js inlined as one
+    classic script, core.mjs's exports gathered in an object `core` (a file:// page cannot import a module).
+    Each batch is {id, kind, n, text}: n is a label batch's items or a generator batch's cells, which the
+    page checks a reply's rows or versions against."""
+    names = _EXPORTED.findall(sources["core.mjs"])
+    core = ("const core = (() => {\n" + re.sub(r"^export ", "", sources["core.mjs"], flags=re.MULTILINE)
+            + f"\nreturn {{ {', '.join(names)} }};\n}})();\n")
+    batches = [{"id": b, "kind": records[b]["kind"],
+                "n": len(records[b]["item_ids"] if records[b]["kind"] == "label" else records[b]["cell_ids"]),
+                "text": store.paste_path(b).read_text(encoding="utf-8")} for b in ids]
+    values = {"ROUND": str(k), "N_BATCHES": str(len(ids)), "META": _script_json({"round": k, "created_at": created_at}),
+              "DATA": _script_json(batches), "CORE": core, "UI": sources["ui.js"]}
+    # One pass, so no text put in a slot is read again as a slot.
+    return _PAGE_SLOT.sub(lambda m: values[m.group(1)], sources["page.html"])
+
+
+def _script_json(value) -> str:
+    """JSON for a <script type="application/json"> element, with <, > and & written as \\u escapes, so that
+    no text in it can end the element or open a comment."""
+    return (json.dumps(value, ensure_ascii=False).replace("<", "\\u003c").replace(">", "\\u003e")
+            .replace("&", "\\u0026"))
 
 
 def _abandon_refused(events: list[dict]) -> list[str]:
@@ -162,7 +203,7 @@ def _sent(events: list[dict]) -> dict[str, int]:
     return sent
 
 
-def _write_folder(folder: Path, ids: list[str], instructions: str, runner: bytes, meta: dict) -> int:
+def _write_folder(folder: Path, ids: list[str], instructions: str, page: str, meta: dict) -> int:
     """Write the round's folder beside it under a temporary name, then rename it into place, so a folder
     under the round's name is always whole. Returns the pastes' total characters."""
     folder.parent.mkdir(parents=True, exist_ok=True)
@@ -181,8 +222,7 @@ def _write_folder(folder: Path, ids: list[str], instructions: str, runner: bytes
                          + f"===== END {batch_id} =====\n\n".encode("utf-8"))
         (tmp / "ALL.md").write_bytes(b"".join(parts))
         (tmp / "INSTRUCTIONS.md").write_bytes(instructions.encode("utf-8"))
-        (tmp / "run.sh").write_bytes(runner)
-        (tmp / "run.sh").chmod(0o755)
+        (tmp / "RUN.html").write_bytes(page.encode("utf-8"))
         (tmp / "round.json").write_bytes((json.dumps(meta, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
         os.rename(tmp, folder)
     finally:
@@ -208,7 +248,7 @@ def _counts(phases: list[dict], records: dict[str, dict]) -> list[tuple[str, str
 def import_file(path: Path, labeller: str | None = None) -> dict:
     """Store the replies in one file from a round, and log the import in data/rounds.jsonl.
 
-    The labeller is <name> from the file's first non-blank line, MODEL: <name> (run.sh writes
+    The labeller is <name> from the file's first non-blank line, MODEL: <name> (the runner page writes
     "chatgpt.com <the model menu's name>"), or labeller when given; a file with neither is refused. The file is split at every line that is exactly
     BATCH,<id> once spaces and backticks are stripped from both ends: each piece runs from its BATCH
     line to the next one or to the end of the file, and text before the first is ignored. Each piece
