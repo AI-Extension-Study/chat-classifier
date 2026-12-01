@@ -46,7 +46,6 @@ JSON files hold null, never NaN.
 """
 
 import copy
-import hashlib
 import itertools
 import json
 from dataclasses import dataclass
@@ -58,7 +57,7 @@ from chatcls import model_file, store, train_model, wildchat, workflow
 from chatcls.gen_replies import cell_id_of
 from chatcls.stats import cohen_kappa
 from chatcls.store import LabelRecord
-from chatcls.taxonomy import PLATFORMS, REPO_ROOT
+from chatcls.taxonomy import PLATFORMS
 
 BAR = {"real_share_error": 0.03, "platform_gap": 0.05, "kappa": {"intent": 0.60, "topic_group": 0.47},
        "max_bytes": train_model.MAX_BYTES}
@@ -71,7 +70,6 @@ PAIRS = tuple(itertools.combinations(range(len(PLATFORMS)), 2))      # as indexe
 LOW, HIGH = 5, 95                  # the percentiles that bound a 90% interval
 SIM_RUNS, SIM_BOOT = 200, 500      # the unbiased model's simulated runs, and the resamples in each
 PASS_TARGET = 0.8                  # the spec sizes the test sets so that an unbiased model passes this often
-REPORTS = REPO_ROOT / "reports"    # model-eval writes reports/v<version>/
 # A value at the bar counts as at it whatever its float rounding: a share error of exactly 3 points can come out as
 # 0.030000000000000002.
 _TOL = 1e-9
@@ -86,10 +84,14 @@ def evaluate(model_path: Path, n_boot: int = 2000, seed: int = 0) -> dict:
     Returns {"model", "n_boot", "seed", "bar", "pools", "rules", "passes", "unbiased", "confusion"}. Each pool holds
     its counts and its metrics overall; synthetic-test also by platform, and its platform gaps. "confusion" holds the
     confusion matrices (rows the reference labels, columns the model's, in HEADS order), which write_report puts in a
-    file of their own. Deterministic given the file, the pools, the labels, n_boot and seed.
+    file of their own. The file is read once, so the sha256 and size in "model" are those of the bytes read_model
+    checked. Deterministic given the file, the pools, the labels, n_boot and seed.
 
-    Raises ValueError for a file that read_model refuses, before any pool is read; for a classifier_version that is
-    not a whole number from 1, which could not name the report's folder; for an n_boot below 1 or a negative seed.
+    Raises, before any pool is read: FileNotFoundError for a missing file; ValueError for a file that read_model
+    refuses, for a classifier_version that is not a whole number from 1, which could not name the report's folder, and
+    for a version that reports/v<N>/ records with another sha256 (store.recorded_sha256), since a model changes only
+    with its version and model-eval would put this file's report in place of that record. Also ValueError for an
+    n_boot below 1 or a negative seed.
     """
     if type(n_boot) is not int or n_boot < 1:
         raise ValueError(f"n_boot {n_boot!r}: the bootstrap needs a whole number of resamples, at least 1")
@@ -100,19 +102,23 @@ def evaluate(model_path: Path, n_boot: int = 2000, seed: int = 0) -> dict:
     version = model.header["classifier_version"]
     if type(version) is not int or version < 1:
         raise ValueError(f"{path}: classifier_version {version!r} is not a whole number from 1")
-    data = path.read_bytes()
+    recorded = store.recorded_sha256(version)
+    if recorded is not None and recorded != model.sha256:
+        raise ValueError(f"{path}: version {version} is recorded in {store.reports_dir() / f'v{version}'} with model "
+                         f"sha256 {recorded}, and this file's is {model.sha256}. A model changes only with its version, "
+                         "so this one needs a new version number; its report is not written.")
     records = store.read_labels()
     first, second = store.first_labels(records), _second_labels(records)
     aside, phases = workflow.set_aside(), workflow.load_phases()
     pools = {name: _load(name, model, first, second, aside, phases) for name in TEST_POOLS}
-    result = {"model": {"file": path.name, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(),
-                        "classifier_version": version, "base": model.header["base"]},
+    result = {"model": {"file": path.name, "bytes": model.size, "sha256": model.sha256, "classifier_version": version,
+                        "base": model.header["base"]},
               "n_boot": n_boot, "seed": seed, "bar": copy.deepcopy(BAR), "pools": {}}
     confusion = {}
     # A stream per pool, so that one pool's draws do not move when the other pool changes.
     for stream, (name, pool) in enumerate(pools.items()):
         result["pools"][name], confusion[name] = _score(pool, n_boot, np.random.default_rng([seed, stream]))
-    result["rules"] = _rules(result["pools"], len(data))
+    result["rules"] = _rules(result["pools"], model.size)
     result["passes"] = all(rule["holds"] for rule in result["rules"])
     result["unbiased"] = _unbiased_pass(pools, np.random.default_rng([seed, len(pools)]))
     result["confusion"] = confusion

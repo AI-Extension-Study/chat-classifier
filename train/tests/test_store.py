@@ -50,6 +50,24 @@ def test_data_dir_defaults_to_the_repo(tmp_path, monkeypatch):
     monkeypatch.delenv("CHATCLS_DATA")
     assert store.data_dir() == REPO_ROOT / "data"
 
+def test_reports_dir_defaults_to_the_repo(monkeypatch):
+    # conftest.py points it at a folder of its own in every test, so no test reads or writes the committed reports/.
+    assert store.reports_dir() != REPO_ROOT / "reports" and store.reports_dir().is_dir()
+    monkeypatch.delenv("CHATCLS_REPORTS")
+    assert store.reports_dir() == REPO_ROOT / "reports"
+
+def test_a_versions_record_is_the_model_sha256_in_its_metrics():
+    assert store.recorded_sha256(1) is None                      # no reports/v1/metrics.json
+    metrics = store.reports_dir() / "v1" / "metrics.json"
+    metrics.parent.mkdir()
+    metrics.write_text(json.dumps({"model": {"file": "v1-x.bin", "sha256": "ab" * 32}, "passes": False}))
+    assert store.recorded_sha256(1) == "ab" * 32 and store.recorded_sha256(2) is None
+    # A record that names no sha256 is refused, never read as no record.
+    for broken in ("{", json.dumps({"model": {"file": "v1-x.bin"}}), json.dumps([1])):
+        metrics.write_text(broken)
+        with pytest.raises(ValueError, match="names no model sha256"):
+            store.recorded_sha256(1)
+
 def test_frozen_pool_reads_back_and_its_hash_is_the_file(tmp_path):
     p = store.freeze_pool("real-test", items(3))
     assert p == tmp_path / "pools" / "real-test.jsonl" and store.read_pool("real-test") == items(3)

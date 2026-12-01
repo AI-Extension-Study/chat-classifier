@@ -1,5 +1,5 @@
 """The data directory: pools, labels, batches, raw replies, set-aside records, the rounds log, imported
-files and MANIFEST.json.
+files and MANIFEST.json. Also the reports folder, and each version's record in it.
 
 Every file is written to a temporary file beside it and then renamed over it with os.replace, so a
 crash or an encoding error leaves the old file or the new one, never part of one. An append writes
@@ -53,6 +53,33 @@ def data_dir() -> Path:
     """$CHATCLS_DATA if set and not empty (the tests point it at a temporary directory), else <repo>/data."""
     env = os.environ.get("CHATCLS_DATA")
     return Path(env) if env else REPO_ROOT / "data"
+
+
+def reports_dir() -> Path:
+    """$CHATCLS_REPORTS if set and not empty (the tests point it at a temporary directory), else <repo>/reports, where
+    model-eval writes reports/v<N>/."""
+    env = os.environ.get("CHATCLS_REPORTS")
+    return Path(env) if env else REPO_ROOT / "reports"
+
+
+def recorded_sha256(version: int) -> str | None:
+    """Version N's record: the model sha256 in reports/v<N>/metrics.json, which model-eval wrote for the file it
+    evaluated as version N and which git keeps (data/models/ it ignores). None when there is no such file.
+
+    A model changes only with its version, so training refuses other bytes for a recorded version and model-eval
+    refuses another file's report. Raises ValueError for a metrics.json that names no model sha256, so that a broken
+    record never reads as no record.
+    """
+    path = reports_dir() / f"v{version}" / "metrics.json"
+    if not path.exists():
+        return None
+    try:
+        sha256 = json.loads(path.read_text(encoding="utf-8"))["model"]["sha256"]
+    except (ValueError, KeyError, TypeError):
+        sha256 = None
+    if not isinstance(sha256, str):
+        raise ValueError(f"{path} names no model sha256, so version {version}'s record cannot be read")
+    return sha256
 
 
 # Writing

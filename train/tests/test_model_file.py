@@ -73,7 +73,10 @@ def softmax(z: np.ndarray) -> np.ndarray:
 
 def test_a_written_model_reads_back_and_predicts_as_computed_in_memory(tmp_path):
     heads = toy_heads()
-    model = model_file.read_model(write(tmp_path / "m.bin", heads=heads))
+    path = write(tmp_path / "m.bin", heads=heads)
+    model = model_file.read_model(path)
+    # The sha256 and size of the bytes read, which evaluation reports.
+    assert (model.sha256, model.size) == (hashlib.sha256(path.read_bytes()).hexdigest(), path.stat().st_size)
     embedder = features.Embedder(TOKENIZER_JSON, Q, SCALE)
     for item in ITEMS:
         x = features.raw_features(item, embedder)

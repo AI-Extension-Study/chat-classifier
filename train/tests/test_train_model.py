@@ -3,6 +3,8 @@ and set-asides are faked as in test_relabel.py, the bases are toy ones over help
 downloads."""
 
 import dataclasses
+import hashlib
+import json
 
 import numpy as np
 import pytest
@@ -396,6 +398,28 @@ def test_a_version_is_written_once_and_again_only_with_the_same_bytes(monkeypatc
         train_model.build(1, "org/toy-8")
     assert train_model.build(2, "org/toy-8").name == "v2-toy-8.bin"
     assert sorted(p.name for p in path.parent.iterdir()) == ["v1-toy-4.bin", "v2-toy-8.bin"]     # no temporary files
+
+
+def test_a_version_recorded_in_its_report_takes_only_the_recorded_bytes(monkeypatch, toy_bases):
+    faked = Faked(monkeypatch, *toy_pools())
+    path = train_model.build(1, "org/toy-4")
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    # model-eval records version 1 as the model sha256 in reports/v1/metrics.json, which git keeps, while git ignores
+    # data/models/. With the file gone, only the record still knows version 1.
+    record = store.reports_dir() / "v1" / "metrics.json"
+    record.parent.mkdir()
+    record.write_text(json.dumps({"model": {"file": path.name, "sha256": digest}}), encoding="utf-8")
+    path.unlink()
+    first = faked.labels[0]
+    faked.labels[0] = label(first.item_id, "expressing", "multimedia")
+    for base in ("org/toy-4", "org/toy-8"):
+        with pytest.raises(ValueError, match="version 1 is recorded in") as refused:
+            train_model.build(1, base)
+        assert "new version number" in str(refused.value) and "delete" not in str(refused.value)
+    assert list(path.parent.iterdir()) == []
+    # The recorded bytes are written again.
+    faked.labels[0] = first
+    assert hashlib.sha256(train_model.build(1, "org/toy-4").read_bytes()).hexdigest() == digest
 
 
 def test_a_file_over_10_MB_or_below_version_1_is_not_written(monkeypatch):

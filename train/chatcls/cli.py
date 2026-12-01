@@ -315,7 +315,7 @@ def _model_train(args: argparse.Namespace) -> None:
 
 def _model_eval(args: argparse.Namespace) -> None:
     result = evaluate.evaluate(args.model_file, n_boot=args.boot)
-    path = evaluate.write_report(result, evaluate.REPORTS / f"v{result['model']['classifier_version']}")
+    path = evaluate.write_report(result, store.reports_dir() / f"v{result['model']['classifier_version']}")
     print(evaluate.verdict(result))
     for what, needs, found, holds in evaluate.bar_rows(result):
         print(f"  {what}: {found}; needs {needs}. {'Holds' if holds else 'Fails'}.")

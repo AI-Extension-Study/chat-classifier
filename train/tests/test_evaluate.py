@@ -6,6 +6,7 @@ writes into the repo's reports/."""
 import hashlib
 import itertools
 import json
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -502,6 +503,30 @@ def test_evaluate_reads_the_file_and_refuses_a_changed_one(monkeypatch, tmp_path
         evaluate.evaluate(lookup_model(tmp_path / "v5.bin", version=5), n_boot=0)
 
 
+def test_the_sha256_and_size_reported_are_of_the_bytes_read_model_verified(monkeypatch, tmp_path, quick):
+    case = Case()
+    perfect(case)
+    Faked(monkeypatch, case)
+    path = lookup_model(tmp_path / "v3-lookup.bin", version=3)
+    data = path.read_bytes()
+    replacement = lookup_model(tmp_path / "v4-lookup.bin", version=4).read_bytes()
+    reads, read_bytes = [], Path.read_bytes
+
+    def reading(self):
+        """Path.read_bytes, which puts another model file in place of this one right after reading it."""
+        found = read_bytes(self)
+        if self == path:
+            reads.append(found)
+            path.write_bytes(replacement)
+        return found
+
+    monkeypatch.setattr(Path, "read_bytes", reading)
+    result = evaluate.evaluate(path, n_boot=50)
+    assert len(reads) == 1
+    assert result["model"] == {"file": "v3-lookup.bin", "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(),
+                               "classifier_version": 3, "base": "org/lookup"}
+
+
 def test_a_file_over_the_size_budget_fails_the_bar(monkeypatch, tmp_path, quick):
     case = Case()
     perfect(case)
@@ -727,12 +752,11 @@ def test_model_eval_prints_the_verdict_and_writes_the_report_under_its_version(m
     case = Case()
     perfect(case)
     Faked(monkeypatch, case)
-    monkeypatch.setattr(evaluate, "REPORTS", tmp_path / "reports")
-    assert evaluate.REPORTS != REPO_ROOT / "reports"
+    assert store.reports_dir() != REPO_ROOT / "reports"                 # conftest.py's folder
     path = lookup_model(tmp_path / "v7-lookup.bin", version=7)
     assert cli.main(["model-eval", str(path), "--boot", "100"]) == 0
     out = capsys.readouterr().out
-    folder = tmp_path / "reports" / "v7"
+    folder = store.reports_dir() / "v7"
     assert sorted(p.name for p in folder.iterdir()) == ["confusion.json", "metrics.json", "report.md"]
     metrics = json.loads((folder / "metrics.json").read_text(encoding="utf-8"))
     assert (metrics["n_boot"], metrics["seed"], metrics["model"]["classifier_version"]) == (100, 0, 7)
@@ -759,4 +783,26 @@ def test_model_eval_prints_the_verdict_and_writes_the_report_under_its_version(m
         assert cli.main(argv) == 1
         err = capsys.readouterr().err
         assert err.count("\n") == 1 and match in err
-    assert sorted(p.name for p in (tmp_path / "reports").iterdir()) == ["v7"]
+    assert sorted(p.name for p in store.reports_dir().iterdir()) == ["v7"]
+
+
+def test_model_eval_refuses_another_files_report_and_rewrites_its_own(monkeypatch, tmp_path, capsys, quick):
+    case = Case()
+    perfect(case)
+    faked = Faked(monkeypatch, case)
+    path = lookup_model(tmp_path / "v7-lookup.bin", version=7)
+    assert cli.main(["model-eval", str(path), "--boot", "100"]) == 0
+    folder = store.reports_dir() / "v7"
+    assert store.recorded_sha256(7) == hashlib.sha256(path.read_bytes()).hexdigest()
+    # The same file rewrites its own report, here at another --boot.
+    assert cli.main(["model-eval", str(path), "--boot", "50"]) == 0
+    assert json.loads((folder / "metrics.json").read_text(encoding="utf-8"))["n_boot"] == 50
+    written = {p.name: p.read_bytes() for p in folder.iterdir()}
+    capsys.readouterr()
+    # Another file of version 7 is refused before any pool is read, and version 7's report stays as it was.
+    other = lookup_model(tmp_path / "v7-other.bin", version=7, intent_order=(1, 2, 0))
+    faked.read.clear()
+    assert cli.main(["model-eval", str(other), "--boot", "100"]) == 1
+    err = capsys.readouterr().err
+    assert err.count("\n") == 1 and "version 7 is recorded in" in err and "new version number" in err
+    assert faked.read == [] and {p.name: p.read_bytes() for p in folder.iterdir()} == written

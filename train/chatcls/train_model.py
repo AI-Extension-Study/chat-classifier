@@ -13,6 +13,7 @@ way, the choice follows choose_base's rule, and build refits the chosen base's h
 model file.
 """
 
+import hashlib
 import random
 import tempfile
 from dataclasses import dataclass
@@ -271,9 +272,11 @@ def _standardized(raw: np.ndarray, mean: np.ndarray, std: np.ndarray) -> np.ndar
 def write_version(version: int, base_name: str, **model) -> Path:
     """write_model to data/models/v<version>-<base short name>.bin, with model as its other arguments.
 
-    A model's content changes only with its version, so the file is not written when another file of that version,
-    for this base or another, holds other bytes; writing the same bytes again is fine. Nor is it written when it would
-    pass MAX_BYTES. Either refusal raises ValueError and leaves data/models/ as it was.
+    A model's content changes only with its version, so the file is not written when reports/v<N>/metrics.json, which
+    git keeps, names another model sha256 (store.recorded_sha256): version N is recorded even when data/models/ no
+    longer holds its file. Nor is it written when another file of that version in data/models/, for this base or
+    another, holds other bytes; writing the same bytes again is fine. Nor when it would pass MAX_BYTES. Each refusal
+    raises ValueError and leaves data/models/ as it was.
     """
     if type(version) is not int or version < 1:
         raise ValueError(f"version {version!r}: a classifier version is a whole number from 1")
@@ -284,6 +287,11 @@ def write_version(version: int, base_name: str, **model) -> Path:
         data = tmp.read_bytes()
         if len(data) > MAX_BYTES:
             raise ValueError(f"{path.name} would be {len(data):,} bytes, over the {MAX_BYTES:,}-byte budget")
+        recorded, digest = store.recorded_sha256(version), hashlib.sha256(data).hexdigest()
+        if recorded is not None and recorded != digest:
+            raise ValueError(f"version {version} is recorded in {store.reports_dir() / f'v{version}'} with model sha256 "
+                             f"{recorded}, and this model's is {digest}. A model changes only with its version, so "
+                             "this one needs a new version number.")
         for other in sorted(folder.glob(f"v{version}-*.bin")):
             if other.read_bytes() != data:
                 raise ValueError(f"{other} holds version {version} with other bytes, and a model changes only with its "

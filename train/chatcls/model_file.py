@@ -54,10 +54,12 @@ _F32 = np.dtype("<f4")
 
 
 class ModelFile:
-    """A model file as read: its header, an item's features, and each classifier's prediction."""
+    """A model file as read: its header, the sha256 and size of the bytes read, an item's features, and each
+    classifier's prediction."""
 
-    def __init__(self, header: dict, embedder: Embedder, mean: np.ndarray, std: np.ndarray, heads: dict):
-        self.header = header
+    def __init__(self, header: dict, embedder: Embedder, mean: np.ndarray, std: np.ndarray, heads: dict, sha256: str,
+                 size: int):
+        self.header, self.sha256, self.size = header, sha256, size
         self._embedder, self._mean, self._std, self._heads = embedder, mean, std, heads
 
     def features(self, item: Item) -> np.ndarray:
@@ -126,7 +128,7 @@ def write_model(path: Path, *, version: int, base_name: str, tokenizer_json: str
 
 
 def read_model(path: Path) -> ModelFile:
-    """The model file at path.
+    """The model file at path, read once: its sha256 and size are those of the bytes checked here.
 
     Raises ValueError for another magic, a file too short for a trailer, a trailer that is not the sha256 of the
     bytes before it, another format, and a header that does not fit the payload, the features raw_features
@@ -172,7 +174,8 @@ def read_model(path: Path) -> ModelFile:
     scale = scale.astype(np.float32)
     mean, std = np.asarray(header["scalar_mean"], np.float64), np.asarray(header["scalar_std"], np.float64)
     _check(path, scale, mean, std, heads, width)
-    return ModelFile(header, Embedder(header["tokenizer"], q, scale), mean, std, heads)
+    return ModelFile(header, Embedder(header["tokenizer"], q, scale), mean, std, heads, hashlib.sha256(data).hexdigest(),
+                     len(data))
 
 
 def _check(path: Path, scale: np.ndarray, mean: np.ndarray, std: np.ndarray, heads: dict, width: int) -> None:
