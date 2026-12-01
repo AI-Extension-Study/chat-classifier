@@ -1,6 +1,6 @@
 """Training v1: the split, the heads, C, the learning curve, the choice of base and the model file. The pools, labels
-and set-asides are faked as in test_relabel.py, the bases are toy ones over helpers.py's tokenizer, and nothing
-downloads."""
+and set-asides are faked as in test_relabel.py, and the phases as in test_evaluate.py; the bases are toy ones over
+helpers.py's tokenizer, and nothing downloads."""
 
 import dataclasses
 import hashlib
@@ -72,15 +72,26 @@ def toy_pools(n_real=40, n_cells=15, words=None):
     return pools, labels
 
 
+# train/config/phases.json's phases: gen-train writes synthetic-train from the cells of cells-train.
+PHASES = [
+    {"name": "gen-train", "kind": "gen", "cells": "cells-train", "pool": "synthetic-train",
+     "template": "generate-batch-prompt.txt"},
+    {"name": "label-train", "kind": "label", "pools": {"real-train": 1500, "synthetic-train": "all"}},
+    {"name": "gen-test", "kind": "gen", "cells": "cells-test", "pool": "synthetic-test",
+     "template": "generate-batch-prompt.test.txt"},
+    {"name": "label-test", "kind": "label", "pools": {"real-test": 2500, "synthetic-test": "all"}}]
+
+
 class Faked:
-    """store.read_pool, store.read_labels and workflow.set_aside, answered from these values, with every pool read
-    recorded."""
+    """store.read_pool, store.read_labels, workflow.set_aside and workflow.load_phases (PHASES), answered from these
+    values, with every pool read recorded."""
 
     def __init__(self, monkeypatch, pools, labels, aside=None):
         self.pools, self.labels, self.aside, self.read = pools, labels, aside or {}, []
         monkeypatch.setattr(train_model.store, "read_pool", self.read_pool)
         monkeypatch.setattr(train_model.store, "read_labels", lambda: list(self.labels))
         monkeypatch.setattr(train_model.workflow, "set_aside", lambda: self.aside)
+        monkeypatch.setattr(train_model.workflow, "load_phases", lambda: PHASES)
 
     def read_pool(self, name, missing_ok=False):
         self.read.append(name)
@@ -162,6 +173,33 @@ def test_a_wildchat_users_items_stay_on_one_side_of_the_split(monkeypatch):
     # A user and a cell are never one unit, even when a hashed_ip reads like a cell id.
     user = Item("wc-x-0", "wildchat", "chatgpt", (Turn("user", "a dog"),), meta={"hashed_ip": "tr00001"})
     assert train_model._unit(user) != train_model._unit(pools["synthetic-train"][0])      # syn-tr00001-chatgpt
+
+
+def test_a_cell_set_aside_in_cells_train_drops_its_items_from_the_split(monkeypatch):
+    pools, labels = toy_pools()
+    # cells-train is the cells pool behind synthetic-train (phases.json's gen-train). A set-aside in cells-test leaves
+    # synthetic-train alone, even under a training cell's id.
+    aside = {"cells-train": {"tr00003": "failed in G0004, G0009"}, "cells-test": {"tr00005": "skipped in G0012"}}
+    Faked(monkeypatch, pools, labels, aside)
+    train, dev, _ = train_model.split()
+    found = set(ids(train + dev))
+    assert not found & {f"syn-tr00003-{p}" for p in PLATFORMS}
+    assert {f"syn-tr00005-{p}" for p in PLATFORMS} <= found
+    assert len(found) == len(pools["real-train"]) + len(pools["synthetic-train"]) - len(PLATFORMS)
+
+
+@pytest.mark.parametrize("change", [{"platform": "claude"}, {"item_id": "syn--gemini"}],
+                         ids=["an id that does not end with its platform", "no cell between syn- and the platform"])
+def test_a_synthetic_item_with_no_cell_in_its_id_is_refused(monkeypatch, change):
+    # Drawn alone, such an item could put its cell's versions on both sides of the split.
+    pools, labels = toy_pools()
+    old = pools["synthetic-train"][5]                                     # syn-tr00002-gemini
+    new = pools["synthetic-train"][5] = dataclasses.replace(old, **change)
+    labels = [dataclasses.replace(record, item_id=new.item_id) if record.item_id == old.item_id else record
+              for record in labels]
+    Faked(monkeypatch, pools, labels)
+    with pytest.raises(ValueError, match=f"{new.item_id} has no cell"):
+        train_model.split()
 
 
 @pytest.mark.parametrize("meta", [None, {"conversation_hash": "0003"}, {"hashed_ip": ""}],

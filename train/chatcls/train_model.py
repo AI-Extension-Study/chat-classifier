@@ -2,10 +2,10 @@
 choice of base, and the model file.
 
 The items are the training pools' items with a first label (the reference labels, not is_repeat), less the ids that
-workflow.set_aside() lists for their pool. The test pools are never read here. The dev split holds DEV_SHARE of
-real-train's users (a WildChat item's hashed_ip; wildchat.split_pools lets a user give two items) with all their
-items, and DEV_SHARE of synthetic-train's cells with all their platform versions. So neither a user nor a need written
-four ways sits on both sides.
+workflow.set_aside() lists for their pool and the items of the cells it lists for cells-train. The test pools are
+never read here. The dev split holds DEV_SHARE of real-train's users (a WildChat item's hashed_ip;
+wildchat.split_pools lets a user give two items) with all their items, and DEV_SHARE of synthetic-train's cells with
+all their platform versions. So neither a user nor a need written four ways sits on both sides.
 
 A head is scikit-learn's multinomial LogisticRegression on the frozen features, with unweighted classes, since class
 weights would bias the shares. Its C is the one in C_GRID with the best dev kappa. Every candidate base is scored that
@@ -51,17 +51,21 @@ def split(seed: int = SEED) -> tuple[list[Item], list[Item], dict[str, LabelReco
     """The training items, the dev items, and each one's first label by item id.
 
     Items: TRAIN_POOLS' items with a first label (the first one not is_repeat, in the order written), less the ids
-    workflow.set_aside() lists for their pool. Dev: in each pool, DEV_SHARE of the units at random, with all their
-    items, where a unit is a WildChat item's user (its hashed_ip) and a synthetic item's cell (cell_id_of). Both lists
-    keep pool order. Raises ValueError for a WildChat item without a hashed_ip.
+    workflow.set_aside() lists for their pool, and less the items of a cell it lists for the cells pool behind their
+    pool (the gen phase in phases.json that writes it: cells-train for synthetic-train). Dev: in each pool, DEV_SHARE
+    of the units at random, with all their items, where a unit is a WildChat item's user (its hashed_ip) and a
+    synthetic item's cell (cell_id_of). Both lists keep pool order. Raises ValueError for a WildChat item without a
+    hashed_ip, and for a synthetic item whose id names no cell.
     """
     first = store.first_labels(store.read_labels())
-    aside = workflow.set_aside()
+    aside, phases = workflow.set_aside(), workflow.load_phases()
     train: list[Item] = []
     dev: list[Item] = []
     for pool in TRAIN_POOLS:
+        cells = next((phase["cells"] for phase in phases if phase["kind"] == "gen" and phase["pool"] == pool), None)
+        own, own_cells = aside.get(pool, {}), (aside.get(cells, {}) if cells else {})
         items = [item for item in store.read_pool(pool)
-                 if item.item_id in first and item.item_id not in aside.get(pool, {})]
+                 if item.item_id in first and item.item_id not in own and cell_id_of(item) not in own_cells]
         units = sorted({_unit(item) for item in items})
         # One seed per pool, so that one pool's draw does not move when the other pool grows.
         random.Random(f"{seed}:{pool}").shuffle(units)
@@ -74,11 +78,17 @@ def split(seed: int = SEED) -> tuple[list[Item], list[Item], dict[str, LabelReco
 def _unit(item: Item) -> tuple[str, str]:
     """What the dev split draws: a WildChat item's user, so that a user's items stay together, and a synthetic item's
     cell, so that its platform versions do. Any other item is drawn alone. The kind comes first, so a hashed_ip that
-    reads like a cell id is still another unit."""
+    reads like a cell id is still another unit. Raises ValueError for a synthetic item whose id names no cell, which
+    drawn alone could put its cell's versions on both sides."""
     if item.source == "wildchat":
         return ("user", wildchat.user_of(item))
     cell = cell_id_of(item)
-    return ("cell", cell) if cell else ("item", item.item_id)
+    if cell is not None:
+        return ("cell", cell)
+    if item.source == "synthetic":
+        raise ValueError(f"synthetic item {item.item_id} has no cell in its id (syn-<cell>-<platform>), so the dev split "
+                         "could not keep its cell's versions together")
+    return ("item", item.item_id)
 
 
 def targets(items: Sequence[Item], first: dict[str, LabelRecord]) -> dict[str, list[str]]:
@@ -276,7 +286,8 @@ def write_version(version: int, base_name: str, **model) -> Path:
     git keeps, names another model sha256 (store.recorded_sha256): version N is recorded even when data/models/ no
     longer holds its file. Nor is it written when another file of that version in data/models/, for this base or
     another, holds other bytes; writing the same bytes again is fine. Nor when it would pass MAX_BYTES. Each refusal
-    raises ValueError and leaves data/models/ as it was.
+    raises ValueError and changes no file in data/models/, though the folder itself may have been made
+    (store._replacing makes it first).
     """
     if type(version) is not int or version < 1:
         raise ValueError(f"version {version!r}: a classifier version is a whole number from 1")
