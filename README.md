@@ -8,7 +8,7 @@ Credits: real chats come from WildChat-1M (Zhao et al. 2024, `allenai/WildChat-1
 
 ## Labelling
 
-Every label and every synthetic chat comes from ChatGPT's Instant model on chatgpt.com, each batch in a new temporary chat (user, 2026-12-01). Claude in Chrome runs the batches from the round folder's runner page, `RUN.html`; Claude only moves text between the page and ChatGPT by the clipboard, and never labels or writes a chat. Never an API. `./bin/paste` runs everything below.
+Every label and every synthetic chat comes from DeepSeek's API, model `deepseek-flash` with thinking off, each batch in a request of its own (user, 2026-12-01). The fallback is ChatGPT's Instant model on chatgpt.com, driven by Claude in Chrome from the round folder's runner page, `RUN.html`. Only WildChat chats and synthetic chats leave the machine. `./bin/paste` runs everything below.
 
 ### One-time setup
 
@@ -24,8 +24,8 @@ A frozen pool is never rewritten; `data/MANIFEST.json` records its sha256, and e
 The work goes in rounds of three steps:
 
 1. `./bin/paste export` writes a folder, `data/exports/round-<k>/`, with every batch that can be made now. `--out DIR` writes it to DIR instead. A folder that exists is refused, never overwritten.
-2. Open the folder's `RUN.html` in Chrome (signed in to ChatGPT), and paste the folder's `INSTRUCTIONS.md` into Claude in Chrome. Claude sends each batch to ChatGPT's Instant model in a new temporary chat and pastes each reply back into the page, which checks it. At the end the page downloads `round-<k>-replies-<n>-of-<n>.md` to the Downloads folder: first line `MODEL: chatgpt.com <the model menu's name>`, then the replies, and a line `REFUSED,<id>` for a batch ChatGPT refused, or `REFUSED,<id>,<n>` when ChatGPT names the item or cell it will not do.
-3. `./bin/paste import ~/Downloads/round-<k>-replies-<n>-of-<n>.md` stores every reply in that file and prints one summary. Any file in that format works: `import FILE`.
+2. `./bin/paste api-run --budget 2.50` sends every batch of the latest round to DeepSeek and writes `round-<k>-replies-api.md` in the round's folder (below). The fallback: open the folder's `RUN.html` in Chrome and paste its `INSTRUCTIONS.md` into Claude in Chrome, which runs each batch through ChatGPT's Instant model; the page downloads `round-<k>-replies-<n>-of-<n>.md`. Either file starts `MODEL: <name>`, then the replies, and a line `REFUSED,<id>` (or `REFUSED,<id>,<n>`) for a batch the chatbot refused.
+3. `./bin/paste import FILE` stores every reply in that file and prints one summary.
 
 It takes two or three rounds. At the sizes in `batching.json`, with every reply good, they hold 314, 147 and 9 batches (measured on copies of the frozen pools, 2026-12-01):
 
@@ -53,7 +53,13 @@ An import counts as its round coming back only if it names a batch that is out. 
 
 `data/imports/` keeps a byte copy of every imported file, and `data/rounds.jsonl` logs every export and import.
 
-### The runner page
+### api-run
+
+`./bin/paste api-run --budget USD [--round K] [--workers N] [--only ID,ID]` sends each batch's paste, unchanged, as the one user message of its own request to `https://api.deepseek.com/chat/completions`: model `deepseek-flash`, `"thinking": {"type": "disabled"}`, temperature left at its default (1), `max_tokens` 4,096 for a label batch and 16,384 for a generator batch, 16 requests at a time. Each reply is checked with the import's own parsers; one the import would not store whole is sent once more in a fresh request, and both go in the file, so the import tries the last first. A batch with no reply text after two tries gets a `REFUSED` line. Every reply is kept in the round's `api/` folder as it arrives, with its tokens and cost in `api/log.jsonl`, so a run that stops goes on where it left off without paying twice; `round-<k>-replies-api.md` is written once every batch is finished. `--only` sends just the named batches and writes no file (a smoke test).
+
+Money: before each request the run reserves its worst case (every paste character a token, `max_tokens` out) and never lets spending plus reservations pass `--budget`. Prices are DeepSeek's (2026-12-01): per million tokens, $0.30 in (cache miss) and $1.20 out at peak, 01:00-04:00 and 06:00-10:00 UTC on weekdays, and half that at all other times. A whole run of three rounds costs about $1.15 off-peak. The key comes from `$DEEPSEEK_API_KEY` or the macOS Keychain item `chat-classifier-deepseek` (`security add-generic-password -a chat-classifier -s chat-classifier-deepseek -w KEY`), never a file. A fatal API error (bad key, no balance) stops the run and keeps what came back.
+
+### The runner page (fallback)
 
 `RUN.html` is one self-contained page: the round's batches as JSON, and `train/runner/core.mjs` (the logic) and `ui.js` (buttons, paste boxes, storage) inlined. It never shows a batch or a reply. "Copy next batch" puts the next batch on the clipboard and says how long it is and the line ChatGPT's message box should end with; the largest label batch goes first, to find out at once whether ChatGPT takes a paste that long. A reply pasted into the reply box is read the way the import reads it, and stored only under a batch in flight whose `BATCH,<id>` line it has; an empty paste, the batch itself, an old reply and a reply to two batches at once are refused. A reply with no `END,<n>` line yet is kept as a part, so a reply in several code blocks, or continued after `continue`, is joined, without its repeated BATCH line; code fence lines and text before the BATCH line are dropped. Two batches can be in flight, and each reply is filed under the batch it names; a part that names no batch goes to the one batch waiting for more, or the page asks which. A reply whose rows (or chats and SKIP lines, four versions a cell) do not match the batch, or its END count, goes back in the queue for one more try in a new chat, and both copies go in the file for the import to choose from. Drop throws away a cut-off reply, and after a batch's second try records `REFUSED,<id>` instead; Refused records `REFUSED,<id>` or `REFUSED,<id>,<n>`; Release frees a batch without using up a try. After a stored reply, a Drop or a Refused, the page puts the next batch on the clipboard itself. The state is kept in the browser's IndexedDB, so a reload or a closed tab loses nothing. "Download replies" saves the file as `round-<k>-replies-<done>-of-<total>.md`.
 
