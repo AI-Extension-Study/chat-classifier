@@ -3,8 +3,9 @@ choice of base, and the model file.
 
 The items are the training pools' items with a first label (the reference labels, not is_repeat), less the ids that
 workflow.set_aside() lists for their pool. The test pools are never read here. The dev split holds DEV_SHARE of
-real-train's items and of synthetic-train's cells, each cell with all its platform versions, so a need written four
-ways never sits on both sides.
+real-train's users (a WildChat item's hashed_ip; wildchat.split_pools lets a user give two items) with all their
+items, and DEV_SHARE of synthetic-train's cells with all their platform versions. So neither a user nor a need written
+four ways sits on both sides.
 
 A head is scikit-learn's multinomial LogisticRegression on the frozen features, with unweighted classes, since class
 weights would bias the shares. Its C is the one in C_GRID with the best dev kappa. Every candidate base is scored that
@@ -30,9 +31,9 @@ from chatcls.store import LabelRecord
 
 TRAIN_POOLS = ("real-train", "synthetic-train")
 SEED = 20261201
-DEV_SHARE = 0.2
+DEV_SHARE = 0.2              # of real-train's users and of synthetic-train's cells
 C_GRID = (0.1, 0.3, 1.0, 3.0, 10.0, 30.0)
-# The learning curve's subset sizes; it ends with all the training items.
+# The learning curve's subset sizes; it adds half the training items and all of them.
 CURVE_SIZES = (400, 800, 1600)
 # The spec's stopping rule: more labels while doubling them raises dev kappa by this much or more.
 STOP_GAIN = 0.01
@@ -49,8 +50,9 @@ def split(seed: int = SEED) -> tuple[list[Item], list[Item], dict[str, LabelReco
     """The training items, the dev items, and each one's first label by item id.
 
     Items: TRAIN_POOLS' items with a first label (the first one not is_repeat, in the order written), less the ids
-    workflow.set_aside() lists for their pool. Dev: in each pool, DEV_SHARE of the units at random, where a unit is a
-    synthetic item's cell (cell_id_of) and any other item on its own. Both lists keep pool order.
+    workflow.set_aside() lists for their pool. Dev: in each pool, DEV_SHARE of the units at random, with all their
+    items, where a unit is a WildChat item's user (its hashed_ip) and a synthetic item's cell (cell_id_of). Both lists
+    keep pool order. Raises ValueError for a WildChat item without a hashed_ip.
     """
     first: dict[str, LabelRecord] = {}
     for record in store.read_labels():
@@ -71,9 +73,18 @@ def split(seed: int = SEED) -> tuple[list[Item], list[Item], dict[str, LabelReco
     return train, dev, {item.item_id: first[item.item_id] for item in train + dev}
 
 
-def _unit(item: Item) -> str:
-    """What the dev split draws: a synthetic item's cell, so its platform versions stay together, else the item."""
-    return cell_id_of(item) or item.item_id
+def _unit(item: Item) -> tuple[str, str]:
+    """What the dev split draws: a WildChat item's user, so that a user's items stay together, and a synthetic item's
+    cell, so that its platform versions do. Any other item is drawn alone. The kind comes first, so a hashed_ip that
+    reads like a cell id is still another unit."""
+    if item.source == "wildchat":
+        ip = item.meta.get("hashed_ip") if isinstance(item.meta, dict) else None
+        if not isinstance(ip, str) or not ip:
+            raise ValueError(f"WildChat item {item.item_id} has no hashed_ip, so the dev split cannot keep its user's "
+                             "items together; wildchat.sample_items always sets one, so the pool is broken")
+        return ("user", ip)
+    cell = cell_id_of(item)
+    return ("cell", cell) if cell else ("item", item.item_id)
 
 
 def targets(items: Sequence[Item], first: dict[str, LabelRecord]) -> dict[str, list[str]]:
@@ -134,8 +145,9 @@ def choose_C(Xtr: np.ndarray, ytr: Sequence[str], Xdev: np.ndarray, ydev: Sequen
 
 def learning_curve(Xtr: np.ndarray, ytr: dict[str, list[str]], Xdev: np.ndarray, ydev: dict[str, list[str]],
                    seed: int = SEED) -> list[dict]:
-    """Each head's dev kappa when trained on n of the training rows, for each n of CURVE_SIZES below the number of
-    rows and then for all of them: [{"n", "kappa_intent", "kappa_topic_group"}], smallest first.
+    """Each head's dev kappa when trained on n of the training rows: [{"n", "kappa_intent", "kappa_topic_group"}],
+    smallest n first. The sizes are the CURVE_SIZES below the number of rows N, N // 2 and N, each once, so that the
+    last doubling ends at all the labels there are.
 
     ytr and ydev map each head to its labels, as targets gives them. A subset is the first n rows of one seeded
     shuffle, so each subset holds the smaller ones. Each head takes its best C at each size, as it does on all the
@@ -144,7 +156,7 @@ def learning_curve(Xtr: np.ndarray, ytr: dict[str, list[str]], Xdev: np.ndarray,
     """
     order = np.random.default_rng(seed).permutation(len(Xtr))
     curve = []
-    for n in [size for size in CURVE_SIZES if size < len(Xtr)] + [len(Xtr)]:
+    for n in sorted({size for size in CURVE_SIZES if size < len(Xtr)} | {len(Xtr) // 2, len(Xtr)}):
         rows = np.sort(order[:n])
         point = {"n": n}
         for head, labels in HEADS.items():
@@ -154,13 +166,13 @@ def learning_curve(Xtr: np.ndarray, ytr: dict[str, list[str]], Xdev: np.ndarray,
 
 
 def last_doubling(curve: list[dict]) -> dict | None:
-    """The kappa gain of the curve's last doubling, from n / 2 to the largest size n whose half is also in the curve:
-    {"from", "to", "gain_intent", "gain_topic_group"}. None when no size is twice another.
+    """The kappa gain of the curve's last doubling, from n // 2 to the largest size n whose n // 2 is also in the curve
+    (odd n included): {"from", "to", "gain_intent", "gain_topic_group"}. None when there is no such n.
 
     The spec's stopping rule asks for more labels while a doubling raises kappa by STOP_GAIN or more.
     """
     by_n = {point["n"]: point for point in curve}
-    doubled = [n for n in by_n if n % 2 == 0 and n // 2 in by_n]
+    doubled = [n for n in by_n if n // 2 in by_n]
     if not doubled:
         return None
     n = max(doubled)

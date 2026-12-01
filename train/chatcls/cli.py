@@ -275,7 +275,7 @@ def _model_train(args: argparse.Namespace) -> None:
     out = train_model.run(args.version, args.base)
     choice = out["choice"]
     print(f"Split: {out['train']:,} training and {out['dev']:,} dev items (dev: {train_model.DEV_SHARE:.0%} of "
-          "real-train's items and of synthetic-train's cells).")
+          "real-train's users and of synthetic-train's cells).")
     print("Each base's dev kappa at its heads' C, and its model file:")
     for name, c in choice["candidates"].items():
         line = (f"  {name}: intent {c.kappa['intent']:.3f} (C {c.C['intent']:g}), topic group "

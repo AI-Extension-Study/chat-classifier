@@ -2,6 +2,8 @@
 and set-asides are faked as in test_relabel.py, the bases are toy ones over helpers.py's tokenizer, and nothing
 downloads."""
 
+import dataclasses
+
 import numpy as np
 import pytest
 
@@ -40,25 +42,25 @@ def turns(k, intent, group, words):
 
 
 def toy_pools(n_real=40, n_cells=15, words=None):
-    """real-train: n_real WildChat items. synthetic-train: n_cells cells on the four platforms. The test pools hold
-    labelled items too, so that a split which read them would take them. The labels cycle through the intents and
-    the groups, so every label has training items."""
+    """real-train: n_real WildChat items, two per user (hashed_ip), as wildchat.split_pools allows. synthetic-train:
+    n_cells cells on the four platforms. The test pools hold labelled items too, so that a split which read them would
+    take them. The labels cycle through the intents and the groups, so every label has training items."""
     pools = {"real-train": [], "synthetic-train": [], "real-test": [], "synthetic-test": []}
     labels = []
 
-    def add(pool, item_id, source, platform):
+    def add(pool, item_id, source, platform, meta=None):
         k = len(labels)
         intent, group = INTENTS[k % 3], TOPIC_GROUPS[k % 7]
-        pools[pool].append(Item(item_id, source, platform, turns(k, intent, group, words)))
+        pools[pool].append(Item(item_id, source, platform, turns(k, intent, group, words), meta=meta))
         labels.append(label(item_id, intent, group))
 
     for k in range(n_real):
-        add("real-train", f"wc-{k:04d}-0", "wildchat", "chatgpt")
+        add("real-train", f"wc-{k:04d}-0", "wildchat", "chatgpt", {"hashed_ip": f"ip{k // 2:04d}", "conversation_hash": f"{k:04d}"})
     for cell in range(1, n_cells + 1):
         for platform in PLATFORMS:
             add("synthetic-train", f"syn-tr{cell:05d}-{platform}", "synthetic", platform)
     for k in range(5):
-        add("real-test", f"wc-test{k:04d}-0", "wildchat", "chatgpt")
+        add("real-test", f"wc-test{k:04d}-0", "wildchat", "chatgpt", {"hashed_ip": f"ip-test{k}", "conversation_hash": f"test{k:04d}"})
     for cell in (1, 2):
         for platform in PLATFORMS:
             add("synthetic-test", f"syn-te{cell:05d}-{platform}", "synthetic", platform)
@@ -134,9 +136,37 @@ def test_a_synthetic_cell_stays_on_one_side_of_the_split(monkeypatch):
     dev_cells = {cell_id_of(item) for item in dev if item.source == "synthetic"}
     assert len(dev_cells) == 8                                                # 20% of 40 cells
     assert sum(item.source == "synthetic" for item in dev) == 4 * 8 - ("tr00007" in dev_cells)
-    assert sum(item.source == "wildchat" for item in dev) == 10               # 20% of 50 items
+    assert sum(item.source == "wildchat" for item in dev) == 10               # 20% of 25 users, two items each
     assert [ids(part) for part in train_model.split()[:2]] == [ids(train), ids(dev)]     # seeded
     assert set(ids(train_model.split(seed=7)[1])) != set(ids(dev))
+
+
+def test_a_wildchat_users_items_stay_on_one_side_of_the_split(monkeypatch):
+    # 25 users with two items each. Drawing 10 of the 50 items one by one splits some user's pair (only 5 of 25 pairs
+    # are in dev, so the chance that none is split is under 1e-5); drawing users keeps every pair together.
+    pools, labels = toy_pools(n_real=50)
+    Faked(monkeypatch, pools, labels)
+    train, dev, _ = train_model.split()
+    sides = {}
+    for side, items in (("train", train), ("dev", dev)):
+        for item in items:
+            if item.source == "wildchat":
+                sides.setdefault(item.meta["hashed_ip"], set()).add(side)
+    assert len(sides) == 25 and sorted(ip for ip, found in sides.items() if len(found) > 1) == []
+    assert sum(found == {"dev"} for found in sides.values()) == 5                # 20% of the users
+    # A user and a cell are never one unit, even when a hashed_ip reads like a cell id.
+    user = Item("wc-x-0", "wildchat", "chatgpt", (Turn("user", "a dog"),), meta={"hashed_ip": "tr00001"})
+    assert train_model._unit(user) != train_model._unit(pools["synthetic-train"][0])      # syn-tr00001-chatgpt
+
+
+@pytest.mark.parametrize("meta", [None, {"conversation_hash": "0003"}, {"hashed_ip": ""}],
+                         ids=["no meta", "no hashed_ip", "empty hashed_ip"])
+def test_a_wildchat_item_without_a_hashed_ip_is_refused(monkeypatch, meta):
+    pools, labels = toy_pools()
+    pools["real-train"][3] = dataclasses.replace(pools["real-train"][3], meta=meta)
+    Faked(monkeypatch, pools, labels)
+    with pytest.raises(ValueError, match="wc-0003-0"):
+        train_model.split()
 
 
 # The heads and C
@@ -211,21 +241,37 @@ def test_the_learning_curve_reports_each_size_and_the_last_doubling_gain():
     Xtr, ytr = blobs(2000, 1, rare_from=1600)
     Xdev, ydev = blobs(300, 2)
     curve = train_model.learning_curve(Xtr, ytr, Xdev, ydev)
-    assert [point["n"] for point in curve] == [400, 800, 1600, 2000]
+    # The CURVE_SIZES below 2,000, then half of 2,000, then all of it.
+    assert [point["n"] for point in curve] == [400, 800, 1000, 1600, 2000]
     assert all(set(point) == {"n", "kappa_intent", "kappa_topic_group"} for point in curve)
     # The last point is all the training rows, each head at its chosen C.
     for head, labels in HEADS.items():
         W, b = train_model.fit_head(Xtr, ytr[head], labels, train_model.choose_C(Xtr, ytr[head], Xdev, ydev[head], labels))
         assert curve[-1][f"kappa_{head}"] == cohen_kappa(ydev[head], predict(W, b, Xdev, labels))
+    # The last doubling ends at all the training rows: 1,000 to 2,000, not 800 to 1,600.
     assert train_model.last_doubling(curve) == {
-        "from": 800, "to": 1600, "gain_intent": curve[2]["kappa_intent"] - curve[1]["kappa_intent"],
-        "gain_topic_group": curve[2]["kappa_topic_group"] - curve[1]["kappa_topic_group"]}
+        "from": 1000, "to": 2000, "gain_intent": curve[4]["kappa_intent"] - curve[2]["kappa_intent"],
+        "gain_topic_group": curve[4]["kappa_topic_group"] - curve[2]["kappa_topic_group"]}
     assert train_model.learning_curve(Xtr, ytr, Xdev, ydev) == curve                    # seeded
-    # With 3,200 training items the last doubling is 1,600 to 3,200; a curve of one size has none.
     point = lambda n, kappa: {"n": n, "kappa_intent": kappa, "kappa_topic_group": kappa / 2}
-    assert train_model.last_doubling([point(400, 0.5), point(800, 0.6), point(1600, 0.65), point(3200, 0.68)]) == {
-        "from": 1600, "to": 3200, "gain_intent": pytest.approx(0.03), "gain_topic_group": pytest.approx(0.015)}
-    assert train_model.last_doubling([point(300, 0.5)]) is None
+    assert train_model.last_doubling([point(300, 0.5)]) is None                          # one size: no doubling
+
+
+def test_an_odd_number_of_training_rows_has_its_half_and_its_last_doubling():
+    # 801 rows: the half, 801 // 2 = 400, is a CURVE_SIZES size already and appears once, and the last doubling is
+    # 400 to 801, not 400 to 800.
+    Xtr, ytr = blobs(801, 3)
+    Xdev, ydev = blobs(300, 2)
+    curve = train_model.learning_curve(Xtr, ytr, Xdev, ydev)
+    assert [point["n"] for point in curve] == [400, 800, 801]
+    assert train_model.last_doubling(curve) == {
+        "from": 400, "to": 801, "gain_intent": curve[2]["kappa_intent"] - curve[0]["kappa_intent"],
+        "gain_topic_group": curve[2]["kappa_topic_group"] - curve[0]["kappa_topic_group"]}
+    # On the real split's size: 2,481 // 2 = 1,240, so the doubling is 1,240 to 2,481.
+    point = lambda n, kappa: {"n": n, "kappa_intent": kappa, "kappa_topic_group": kappa / 2}
+    assert train_model.last_doubling([point(400, 0.5), point(800, 0.6), point(1240, 0.64), point(1600, 0.65),
+                                      point(2481, 0.68)]) == {
+        "from": 1240, "to": 2481, "gain_intent": pytest.approx(0.04), "gain_topic_group": pytest.approx(0.02)}
 
 
 # The base
@@ -384,6 +430,8 @@ def test_model_train_prints_the_bases_the_pick_the_curve_and_the_file(monkeypatc
     picked = choice["candidates"][choice["pick"]]
     curve = train_model.learning_curve(picked.prepared.Xtr, picked.prepared.ytr, picked.prepared.Xdev, picked.prepared.ydev)
     path = store.data_dir() / "models" / f"v3-{choice['pick'].split('/')[1]}.bin"
+    assert out.startswith(f"Split: {len(train)} training and {len(dev)} dev items (dev: 20% of real-train's users "
+                          "and of synthetic-train's cells).\n")
     for name, candidate in choice["candidates"].items():
         assert (f"  {name}: intent {candidate.kappa['intent']:.3f} (C {candidate.C['intent']:g}), topic group "
                 f"{candidate.kappa['topic_group']:.3f} (C {candidate.C['topic_group']:g}), mean "
