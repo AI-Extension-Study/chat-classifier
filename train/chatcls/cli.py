@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import importlib.metadata
 import json
+import os
 import platform
 import subprocess
 import sys
@@ -11,7 +12,7 @@ from pathlib import Path
 from typing import Iterable, Iterator
 
 from chatcls import cells, store, wildchat, workflow
-from chatcls.taxonomy import PLATFORMS, REPO_ROOT, PromptChanged
+from chatcls.taxonomy import REPO_ROOT, PromptChanged
 
 # The real pools (plan, Global Constraints). One seed serves the sampling and the split.
 WILDCHAT_SEED = 20261130
@@ -26,9 +27,9 @@ PLATFORM_LENGTHS = REPO_ROOT / "train" / "config" / "platform_lengths.json"
 
 
 # What the paste loop's commands print as one line, with exit code 1. Anything else is a bug and keeps
-# its traceback.
-LOOP_ERRORS = (workflow.OpenBatch, workflow.AllDone, store.AlreadyIngested, store.PoolExists, PromptChanged,
-               ValueError, KeyError, OSError, subprocess.CalledProcessError)
+# its traceback; so does everything with CHATCLS_DEBUG=1 set.
+LOOP_ERRORS = (workflow.OpenBatch, workflow.AllDone, store.AlreadyIngested, store.PoolExists, store.UnknownBatch,
+               PromptChanged, ValueError, OSError, subprocess.CalledProcessError)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -61,6 +62,8 @@ def main(argv: list[str] | None = None) -> int:
         try:
             loop[args.command](args)
         except LOOP_ERRORS as error:
+            if os.environ.get("CHATCLS_DEBUG") == "1":
+                raise
             print(_one_line(error), file=sys.stderr)
             return 1
     return 0
@@ -94,9 +97,8 @@ def _ingest(args: argparse.Namespace) -> None:
     if report["kind"] == "label":
         print(f"{report['batch_id']}: {accepted} of {accepted + len(missing)} items labelled.")
     else:
-        # An accepted cell has one version per platform, each a chat or a SKIP line.
-        chats = len(PLATFORMS) * accepted - len(skipped)
-        print(f"{report['batch_id']}: {accepted} of {accepted + len(missing)} cells accepted, {chats} chats added.")
+        print(f"{report['batch_id']}: {accepted} of {accepted + len(missing)} cells accepted, "
+              f"{report['added']} chats added.")
         if skipped:
             print("SKIP lines: " + ", ".join(f"{cell_id} {platform}" for cell_id, platform in skipped))
     back = [missing_id for missing_id in missing if missing_id not in report["set_aside"]]

@@ -3,7 +3,8 @@
 Every file is written to a temporary file beside it and then renamed over it with os.replace, so a
 crash or an encoding error leaves the old file or the new one, never part of one. An append writes
 the old bytes unchanged plus the new lines the same way. A frozen pool is written once and
-MANIFEST.json records its sha256; the synthetic item pools are append-only and have no hash.
+MANIFEST.json records its sha256, which every read checks; the synthetic item pools are append-only
+and have no hash.
 """
 
 import hashlib
@@ -20,7 +21,7 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Callable, Iterator, Sequence
 
-from chatcls.items import Item, read_items, write_items
+from chatcls.items import Item, items_from_text, write_items
 from chatcls.taxonomy import GROUP_OF, INTENTS, REPO_ROOT, WORK_CODES
 
 _POOL_NAME = re.compile("[a-z0-9]+(-[a-z0-9]+)*")
@@ -36,6 +37,15 @@ class PoolExists(Exception):
 
 class AlreadyIngested(Exception):
     """The batch already has a reply, or was already ingested."""
+
+
+class UnknownBatch(KeyError):
+    """No batch with this id was saved in this data directory. A KeyError, so that callers catching
+    KeyError still see it, while the CLI can catch it by name and leave other KeyErrors as bugs."""
+
+
+class PoolChanged(ValueError):
+    """A frozen pool's file no longer hashes to the sha256 MANIFEST.json records for it."""
 
 
 def data_dir() -> Path:
@@ -172,13 +182,29 @@ def freeze_pool(name: str, items: Sequence[Item]) -> Path:
     return _freeze(name, len(items), lambda tmp: write_items(tmp, items), [item.item_id for item in items])
 
 
+def _pool_bytes(name: str) -> bytes:
+    """The bytes of data/pools/<name>.jsonl. A frozen pool's bytes must hash to the sha256 that
+    MANIFEST.json records, or PoolChanged is raised: an editor or a sync tool may have touched the
+    file. An append-only pool is not frozen and is not checked."""
+    path = _pool_path(name)
+    recorded = _read_manifest().get("pools", {}).get(name)
+    data = path.read_bytes()
+    if recorded is not None:
+        digest = hashlib.sha256(data).hexdigest()
+        if digest != recorded.get("sha256"):
+            raise PoolChanged(f"{path} hashes to {digest}, but MANIFEST.json records {recorded.get('sha256')} for "
+                              f"pool {name}. A frozen pool is never rewritten: restore the file, or find what changed it.")
+    return data
+
+
 def read_pool(name: str, missing_ok: bool = False) -> list[Item]:
     """The pool's items. With missing_ok, a pool that has no file and is not frozen (an append-only
-    pool before its first append) reads as empty; a frozen pool whose file is missing still raises."""
+    pool before its first append) reads as empty; a frozen pool whose file is missing still raises.
+    A frozen pool whose bytes changed raises PoolChanged."""
     path = _pool_path(name)
     if missing_ok and not path.exists() and name not in _read_manifest().get("pools", {}):
         return []
-    return read_items(path)
+    return items_from_text(_pool_bytes(name).decode("utf-8"))
 
 
 def append_pool_items(name: str, items: Sequence[Item]) -> None:
@@ -219,8 +245,9 @@ def freeze_records(name: str, rows: Sequence[dict]) -> Path:
 
 
 def read_records(name: str) -> list[dict]:
+    """The rows freeze_records wrote. A frozen file whose bytes changed raises PoolChanged."""
     # Split on "\n" only, as items.read_items does: ensure_ascii=False leaves U+2028 and the like as is.
-    text = _pool_path(name).read_text(encoding="utf-8")
+    text = _pool_bytes(name).decode("utf-8")
     return [json.loads(line) for line in text.split("\n") if line]
 
 
@@ -349,12 +376,12 @@ def save_batch(batch_id: str, paste_text: str, manifest: dict) -> None:
 
 
 def load_manifest(batch_id: str) -> dict:
-    """The record saved with the batch. Raises KeyError for an unknown batch."""
+    """The record saved with the batch. Raises UnknownBatch, a KeyError, for an unknown batch."""
     if not _BATCH_ID.fullmatch(batch_id):
-        raise KeyError(f"unknown batch {batch_id}")
+        raise UnknownBatch(f"unknown batch {batch_id}")
     path = _batch_path(batch_id, "batches", ".json")
     if not path.exists():
-        raise KeyError(f"unknown batch {batch_id}")
+        raise UnknownBatch(f"unknown batch {batch_id}")
     return json.loads(path.read_text(encoding="utf-8"))
 
 

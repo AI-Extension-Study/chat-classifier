@@ -59,16 +59,18 @@ def test_open_batch_blocks_next_until_abandoned(three_items):
     workflow.abandon("L0001")
     assert workflow.next_batch()["batch_id"] == "L0002"
 
-def test_ingest_twice_refused(three_items):
+def test_ingest_twice_refused(three_items, tmp_path):
     workflow.next_batch(); workflow.ingest(REPLY_L0001)
+    replies = {p.name: p.read_bytes() for p in (tmp_path / "replies").iterdir()}
     with pytest.raises(store.AlreadyIngested):
         workflow.ingest(REPLY_L0001)
     assert len(store.read_labels()) == 3
+    assert {p.name: p.read_bytes() for p in (tmp_path / "replies").iterdir()} == replies
 
-def test_unknown_batch_refused(three_items):
+def test_unknown_batch_refused(three_items, tmp_path):
     with pytest.raises(KeyError):
         workflow.ingest("BATCH,L0042\n1,0,asking,specific_info\nEND,1")
-    assert store.read_labels() == []
+    assert store.read_labels() == [] and not (tmp_path / "replies").exists()
 
 def test_partial_reply_requeues(three_items):
     # Rows 1 and 3 of 3: a gap in the middle keeps the numbering, so item 2 alone comes back. Rows that
@@ -148,7 +150,7 @@ def test_gen_batch_record_and_an_all_skip_cell_is_done(smoke_cells):
     reply = reply.replace("END,8", "".join(f"SKIP c0002 {p}\n" for p in t.PLATFORMS) + "END,4")
     rep = workflow.ingest(reply)
     skips = [["c0002", p] for p in t.PLATFORMS]
-    assert (rep["accepted"], rep["missing"], rep["skipped"], rep["errors"]) == (2, [], skips, [])
+    assert (rep["accepted"], rep["added"], rep["missing"], rep["skipped"], rep["errors"]) == (2, 4, [], skips, [])
     closed = store.load_manifest("G0001")
     assert closed["accepted_cell_ids"] == ["c0001", "c0002"] and closed["skips"] == skips and closed["ingested_at"]
     assert len(store.read_pool("synthetic-train")) == 4
@@ -551,3 +553,95 @@ def test_two_due_repeats_of_one_cell_go_in_separate_batches(tmp_path, monkeypatc
     assert [len(store.load_manifest(b)["repeat_ids"]) for b in made] == [0, 0, 1, 1]
     assert all(len({cell_of(i) for i in store.load_manifest(b)["item_ids"]}) == len(store.load_manifest(b)["item_ids"])
                for b in made)
+
+# Loop robustness: crashes between storing and closing, ruling T7-f, abandoned generator batches, the CLI.
+
+def crash_on_first_close(monkeypatch):
+    """Make the next store.close_batch raise, as a crash or Ctrl-C after the reply's data is stored."""
+    real, crashed = store.close_batch, []
+    def close(*args, **kwargs):
+        if not crashed:
+            crashed.append(args[0])
+            raise RuntimeError("crash between storing the reply and closing its batch")
+        return real(*args, **kwargs)
+    monkeypatch.setattr(store, "close_batch", close)
+
+def test_a_generator_reply_ingested_again_after_a_crash_closes_its_batch(smoke_cells, tmp_path, monkeypatch, capsys):
+    workflow.next_batch()
+    reply = SMOKE_GEN_REPLY.replace("gen-smoke-test-1", "G0001")
+    crash_on_first_close(monkeypatch)
+    with pytest.raises(RuntimeError):
+        workflow.ingest(reply)
+    pool = (tmp_path / "pools" / "synthetic-train.jsonl").read_bytes()
+    assert store.open_batches() == ["G0001"] and len(store.read_pool("synthetic-train")) == 8
+    (tmp_path / "reply.txt").write_text(reply)
+    assert cli.main(["ingest", "--file", str(tmp_path / "reply.txt")]) == 0
+    assert capsys.readouterr().out == "G0001: 2 of 2 cells accepted, 0 chats added.\n"
+    assert (tmp_path / "pools" / "synthetic-train.jsonl").read_bytes() == pool and store.open_batches() == []
+    assert store.load_manifest("G0001")["accepted_cell_ids"] == ["c0001", "c0002"]
+    with pytest.raises(workflow.AllDone):
+        workflow.next_batch()
+
+def test_after_a_crash_an_abandoned_generator_batch_does_not_stall_its_cells(smoke_cells, tmp_path, monkeypatch):
+    workflow.next_batch()
+    crash_on_first_close(monkeypatch)
+    with pytest.raises(RuntimeError):
+        workflow.ingest(SMOKE_GEN_REPLY.replace("gen-smoke-test-1", "G0001"))
+    pool = (tmp_path / "pools" / "synthetic-train.jsonl").read_bytes()
+    workflow.abandon("G0001")
+    workflow.next_batch()
+    assert store.load_manifest("G0002")["cell_ids"] == ["c0001", "c0002"]
+    # A new paste gets new chats: here c0001 chatgpt's last message differs, and c0002 comes back as it was.
+    reply = SMOKE_GEN_REPLY.replace("gen-smoke-test-1", "G0002").replace("Can you make it a little", "Could you make it")
+    rep = workflow.ingest(reply)
+    assert (rep["accepted"], rep["added"], rep["missing"]) == (2, 0, [])
+    assert rep["errors"] == ["c0001: its chats are in synthetic-train already, from an earlier reply, and differ "
+                             "from this reply's; the pool keeps the earlier ones"]
+    assert (tmp_path / "pools" / "synthetic-train.jsonl").read_bytes() == pool
+    with pytest.raises(workflow.AllDone):
+        workflow.next_batch()
+
+def test_after_a_crash_an_abandoned_label_batch_keeps_its_labels(three_items, monkeypatch):
+    workflow.next_batch()
+    crash_on_first_close(monkeypatch)
+    with pytest.raises(RuntimeError):
+        workflow.ingest(REPLY_L0001)
+    with pytest.raises(ValueError, match="wc00 already has a label from batch L0001"):
+        workflow.ingest(REPLY_L0001)
+    workflow.abandon("L0001")
+    made = run_label_loop()                  # at most the repeat: every item kept its label
+    assert [store.load_manifest(b)["item_ids"] == store.load_manifest(b)["repeat_ids"] for b in made] == [True] * len(made)
+    assert sorted(l.item_id for l in store.read_labels() if not l.is_repeat) == ["wc00", "wc01", "wc02"]
+
+def test_a_repeat_waiting_in_a_pool_whose_numeric_target_is_met_is_taken(tmp_path, monkeypatch):
+    # Ruling T7-f: once real-train has met its target, its waiting repeats are due at once, though unlabelled
+    # items remain. The repeat id is put first in the pool, so that it is labelled within the target.
+    use_phases(tmp_path, monkeypatch, {"name": "label-train", "kind": "label", "pools": {"real-train": 3}})
+    pool = items(10)
+    (rid,) = store.repeat_set(pool)
+    store.freeze_pool("real-train", sorted(pool, key=lambda item: item.item_id != rid))
+    made = run_label_loop()
+    assert [store.load_manifest(b)["repeat_ids"] for b in made] == [[], [rid]]
+    assert [(l.item_id, l.is_repeat) for l in store.read_labels() if l.item_id == rid] == [(rid, False), (rid, True)]
+
+def test_an_abandoned_generator_batchs_cells_come_back(smoke_cells):
+    workflow.next_batch()
+    workflow.abandon("G0001")
+    workflow.next_batch()
+    assert store.load_manifest("G0002")["cell_ids"] == store.load_manifest("G0001")["cell_ids"] == ["c0001", "c0002"]
+
+def test_cli_prints_unknown_batches_in_one_line_and_bugs_with_a_traceback(three_items, monkeypatch, capsys):
+    assert issubclass(store.UnknownBatch, KeyError)
+    assert cli.main(["abandon", "L0042"]) == 1 and capsys.readouterr().err == "unknown batch L0042\n"
+    smoke_reply = (t.REPO_ROOT / "taxonomy" / "label-batch-smoke-test.reply.txt").read_text(encoding="utf-8")
+    monkeypatch.setattr(workflow, "read_clipboard", lambda: smoke_reply)     # a batch id no data/ ever makes
+    assert cli.main(["ingest"]) == 1 and capsys.readouterr().err == "unknown batch smoke-test-1\n"
+    monkeypatch.setattr(workflow, "status", lambda: {}["a bug"])    # a KeyError that is no unknown batch
+    with pytest.raises(KeyError):
+        cli.main(["status"])
+    monkeypatch.setenv("CHATCLS_DEBUG", "1")                         # and every refusal keeps its traceback
+    with pytest.raises(store.UnknownBatch):
+        cli.main(["abandon", "L0042"])
+    workflow.next_batch()
+    with pytest.raises(workflow.OpenBatch):
+        cli.main(["next"])

@@ -180,7 +180,7 @@ def test_names_cannot_leave_the_data_dir():
     for bad in ("../L0001", "L0001/../L0002", "L1", "gen-smoke-test-1"):
         with pytest.raises(ValueError):
             store.save_reply(bad, "x")
-        with pytest.raises(KeyError):
+        with pytest.raises(store.UnknownBatch):
             store.load_manifest(bad)
     with pytest.raises(ValueError):
         store.freeze_pool("../real-test", items(1))
@@ -224,3 +224,21 @@ def test_set_aside_records_append_and_read_back(tmp_path):
         with pytest.raises(ValueError):
             store.append_set_aside([rec, bad])       # one bad record means none is written
     assert (tmp_path / "set_aside.jsonl").read_bytes() == before
+
+def test_a_frozen_pool_whose_bytes_changed_is_refused(tmp_path):
+    p = store.freeze_pool("real-test", items(3))
+    recorded = hashlib.sha256(p.read_bytes()).hexdigest()
+    p.write_bytes(p.read_bytes().replace(b'"q1"', b'"q9"'))
+    with pytest.raises(store.PoolChanged) as changed:
+        store.read_pool("real-test")
+    assert recorded in str(changed.value) and hashlib.sha256(p.read_bytes()).hexdigest() in str(changed.value)
+    r = store.freeze_records("cells-train", [{"cell_id": "tr00001"}])
+    r.write_bytes(b'{"cell_id": "tr00002"}\n')
+    with pytest.raises(store.PoolChanged):
+        store.read_records("cells-train")
+    assert issubclass(store.PoolChanged, ValueError)       # the paste loop prints it in one line
+    # An append-only pool has no recorded hash, and is read as it is.
+    store.append_pool_items("synthetic-train", items(1, "j"))
+    s = tmp_path / "pools" / "synthetic-train.jsonl"
+    s.write_bytes(s.read_bytes().replace(b'"q0"', b'"q5"'))
+    assert store.read_pool("synthetic-train")[0].turns[0].text == "q5"

@@ -56,9 +56,13 @@ def write_items(path: Path, items: Iterable[Item]) -> None:
 
 
 def read_items(path: Path) -> list[Item]:
+    return items_from_text(Path(path).read_text(encoding="utf-8"))
+
+
+def items_from_text(text: str) -> list[Item]:
+    """The items of a JSONL text as write_items writes it."""
     # Split on "\n" only: str.splitlines() also splits on U+2028, U+0085 and other characters that
     # ensure_ascii=False leaves unescaped inside a chat's text.
-    text = Path(path).read_text(encoding="utf-8")
     return [item_from_dict(json.loads(line)) for line in text.split("\n") if line]
 
 

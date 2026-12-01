@@ -17,16 +17,18 @@ Every label and every synthetic chat comes from ChatGPT in its "medium" mode, pa
 3. The length quantiles: `train/config/platform_lengths.json` is committed. It comes from the home's `scripts/classifier/length_quantiles.py`, run from the AI-Extension home over the nightly exports: `conda run -n claude-tools python -I scripts/classifier/length_quantiles.py --out classifier/chat-classifier/train/config/platform_lengths.json`. It only matters before step 4.
 4. The cells: `cd train && conda run -n chat-classifier python -m chatcls cells` freezes `cells-train` (400) and `cells-test` (1,000).
 
-A frozen pool is never rewritten; `data/MANIFEST.json` records its sha256.
+A frozen pool is never rewritten; `data/MANIFEST.json` records its sha256, and every read checks it.
 
 ### The loop
 
 1. `./bin/paste next --copy` makes the next batch and puts it on the clipboard.
 2. In ChatGPT, open a new temporary chat in "medium" mode (custom instructions off), paste and send.
-3. When the reply is finished, press the copy button on its code block.
+3. When the reply is finished, press the copy button on its code block. If ChatGPT split the reply over several code blocks, copy the whole reply instead, with the copy button under it.
 4. `./bin/paste ingest` reads the clipboard, checks the reply and stores it.
 
 Then again from 1. `./bin/paste status` shows each phase's progress, the open batch, what is set aside and the labeller's agreement with itself. `next` without `--copy` only saves the paste (`data/batches/<id>.txt`), `ingest --file PATH` reads a saved reply instead of the clipboard, and `next --phase NAME` makes a batch of another phase than the current one.
+
+Every label is recorded as `chatgpt-medium`. If ChatGPT's model menu changes, note the date: `labelled_at` then tells which labels came before it.
 
 After an ingest, `Back in the queue` lists the items that got no valid row and the cells missing a version; they come back in a later batch by themselves. An item or cell that fails twice on its own is set aside instead (`Set aside, not back in the queue`), so it cannot block its phase (below). `Errors in the reply` lists the lines that were not stored, and why. `Length warnings` flag generated chats whose length is off the cell's; those chats are kept.
 
@@ -50,11 +52,16 @@ A refusal is one line and exit code 1, and no label or chat is stored. `conda ru
 | `L0007: the reply has no rows between its BATCH and END lines` | ChatGPT wrote no rows. | Paste the batch again, or abandon it. |
 | `L0007: no row in the reply is valid` | Every row has an error; the message names the first. No item takes a strike. | Paste the batch again, or abandon it. |
 | `G0007: no cell in the reply is complete` | No cell came back with all four versions; the message names the first error. No cell takes a strike. | Paste the batch again, or abandon it. |
+| `.../data/pools/real-test.jsonl hashes to` | A frozen pool's file changed after it was frozen: an editor or a sync tool touched it. | Find what changed it. To rebuild, delete both pools of the command that froze it (`real-*` for `wildchat`, `cells-*` for `cells`) and rerun that command; MANIFEST.json refuses a rebuild whose bytes differ. |
 | `every phase is complete` | All four phases are done. | |
 
 A refused reply leaves its batch open. To paste the batch again, put it on the clipboard (`LANG=en_US.UTF-8 pbcopy < data/batches/L0007.txt`), paste it into a new temporary chat and ingest the new reply.
 
 `./bin/paste abandon L0007` gives up an open batch, for example when ChatGPT refused it or cut the paste. Its items or cells go back in the queue, its id is never used again, and a later reply to it is refused.
+
+If `ingest` stops halfway (Ctrl-C, a crash) after storing a reply but before closing its batch, the batch stays open. For a label batch, abandon it: its stored labels stay, and a second ingest of the reply would be refused. For a generator batch, ingest the same reply again: that closes the batch without adding its chats twice. Abandoning it works too, but the next batch then asks for the same cells again, and the pool keeps the chats that reached it first.
+
+`CHATCLS_DEBUG=1 ./bin/paste ...` shows a refusal's full traceback instead of one line.
 
 ### Items that keep failing
 

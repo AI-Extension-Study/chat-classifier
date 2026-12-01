@@ -293,8 +293,10 @@ def _gen_batch(state: _GenPhase) -> tuple[str, str, dict]:
 def ingest(text: str, labeller: str = LABELLER) -> dict:
     """Store ChatGPT's reply to the open batch it names, and close the batch.
 
-    Returns {"batch_id", "kind", "accepted", "missing", "set_aside", "skipped", "errors", "warnings"}.
-    accepted counts the labels stored (a label batch) or the cells accepted (a generator batch);
+    Returns {"batch_id", "kind", "accepted", "missing", "set_aside", "skipped", "errors", "warnings"},
+    and for a generator batch "added". accepted counts the labels stored (a label batch) or the cells
+    accepted (a generator batch); added the chats appended to the pool, which leaves out the chats of
+    accepted cells that were in the pool already, after a crash between storing and closing a batch;
     missing lists the item or cell ids the reply left without a valid row or chat, in batch order;
     set_aside those of them that are set aside now (by this reply's strike, or before), while the rest
     go back into the queue; skipped the [cell_id, platform] SKIP lines.
@@ -369,7 +371,8 @@ def _ingest_label(batch_id: str, record: dict, text: str, labeller: str) -> dict
                           labeller, now, item_ids[n - 1] in repeats)
         for n, row in sorted(reply.rows.items())])
     # Stored, then closed: a failure between the two leaves an open batch whose next ingest is refused
-    # by append_labels, never labels stored twice. The strikes go in the write that closes the batch.
+    # by append_labels, never labels stored twice. Abandoning that batch recovers, and its labels stay.
+    # The strikes go in the write that closes the batch.
     store.close_batch(batch_id, now, {"strikes": _strikes_for(missing, reply.ended, len(reply.rows), len(item_ids))})
     return {"batch_id": batch_id, "kind": "label", "accepted": len(reply.rows), "missing": missing,
             "set_aside": _set_aside_among(record["pool"], missing),
@@ -385,13 +388,35 @@ def _ingest_gen(batch_id: str, record: dict, text: str) -> dict:
     accepted = [cell_id for cell_id in record["cell_ids"] if cell_id not in reply.incomplete_cells]
     if not accepted and len(cells) > 1:
         raise _refused(batch_id, f"no cell in the reply is complete; the first error is {_first_error(reply.errors)}")
-    store.append_pool_items(record["pool"], chats_to_items(reply.chats, cells))
+    # A crash between the append and the close leaves the chats in the pool and the batch open. So a
+    # cell whose chats are in the pool already counts as accepted and keeps those chats, whether this
+    # is the same reply ingested again or a reply to a later batch with the same cells, and the four
+    # versions of a cell always come from one reply.
+    pool, errors = record["pool"], list(reply.errors)
+    earlier = _chats_by_cell(store.read_pool(pool, missing_ok=True))
+    mine = _chats_by_cell(chats_to_items(reply.chats, cells))
+    new = []
+    for cell_id in accepted:
+        if cell_id not in earlier:
+            new += mine.get(cell_id, {}).values()
+        elif earlier[cell_id] != mine.get(cell_id, {}):
+            errors.append(f"{cell_id}: its chats are in {pool} already, from an earlier reply, and differ from "
+                          "this reply's; the pool keeps the earlier ones")
+    store.append_pool_items(pool, new)
     skips = [[cell_id, platform] for cell_id, platform in reply.skips]
     strikes = _strikes_for(reply.incomplete_cells, reply.ended, len(accepted), len(cells))
     store.close_batch(batch_id, _now(), {"accepted_cell_ids": accepted, "skips": skips, "strikes": strikes})
-    return {"batch_id": batch_id, "kind": "gen", "accepted": len(accepted), "missing": reply.incomplete_cells,
-            "set_aside": _set_aside_among(record["cells"], reply.incomplete_cells),
-            "skipped": skips, "errors": reply.errors, "warnings": reply.warnings}
+    return {"batch_id": batch_id, "kind": "gen", "accepted": len(accepted), "added": len(new),
+            "missing": reply.incomplete_cells, "set_aside": _set_aside_among(record["cells"], reply.incomplete_cells),
+            "skipped": skips, "errors": errors, "warnings": reply.warnings}
+
+
+def _chats_by_cell(chats: list[Item]) -> dict[str, dict[str, Item]]:
+    """cell id -> {item id: item} for synthetic chats."""
+    found: dict[str, dict[str, Item]] = {}
+    for item in chats:
+        found.setdefault(cell_id_of(item) or item.item_id, {})[item.item_id] = item
+    return found
 
 
 def abandon(batch_id: str) -> None:
