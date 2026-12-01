@@ -76,7 +76,7 @@ def toy_pools(n_real=40, n_cells=15, words=None):
 PHASES = [
     {"name": "gen-train", "kind": "gen", "cells": "cells-train", "pool": "synthetic-train",
      "template": "generate-batch-prompt.txt"},
-    {"name": "label-train", "kind": "label", "pools": {"real-train": 1500, "synthetic-train": "all"}},
+    {"name": "label-train", "kind": "label", "pools": {"real-train": 3000, "synthetic-train": "all"}},
     {"name": "gen-test", "kind": "gen", "cells": "cells-test", "pool": "synthetic-test",
      "template": "generate-batch-prompt.test.txt"},
     {"name": "label-test", "kind": "label", "pools": {"real-test": 2500, "synthetic-test": "all"}}]

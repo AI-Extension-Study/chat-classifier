@@ -27,9 +27,9 @@ The work goes in rounds of three steps:
 2. `./bin/paste api-run --budget 2.50` sends every batch of the latest round to DeepSeek and writes `round-<k>-replies-api.md` in the round's folder (below). The fallback: open the folder's `RUN.html` in Chrome and paste its `INSTRUCTIONS.md` into Claude in Chrome, which runs each batch through ChatGPT's Instant model; the page downloads `round-<k>-replies-<n>-of-<n>.md`. Either file starts `MODEL: <name>`, then the replies, and a line `REFUSED,<id>` (or `REFUSED,<id>,<n>`) for a batch the chatbot refused.
 3. `./bin/paste import FILE` stores every reply in that file and prints one summary.
 
-It takes two or three rounds. At the sizes in `batching.json`, with every reply good, they hold 314, 147 and 9 batches (measured on copies of the frozen pools, 2026-12-01):
+It takes two or three rounds. At the sizes in `batching.json`, with every reply good, they hold 368, 150 and 9 batches (measured on copies of the frozen pools, 2026-12-01):
 
-1. Round 1: every generator batch (175, the training and the test cells) and every WildChat label batch (139), about 9.6 million characters of pastes.
+1. Round 1: every generator batch (175, the training and the test cells) and every WildChat label batch (193), about 12.7 million characters of pastes.
 2. Round 2: the label batches for the chats round 1 wrote, the repeats now due, and round 1's leftovers.
 3. Round 3: whatever is still missing, mostly the synthetic chats' repeats.
 
@@ -148,11 +148,11 @@ Set-aside items are a selection on the frozen test samples, so the evaluation re
 | Phase | What it does | Pastes |
 |---|---|---|
 | `gen-train` | the chatbot writes chats for the 400 training cells, 8 cells a paste, each cell once per platform: up to 1,600 chats in `synthetic-train` | 50 |
-| `label-train` | labels 1,500 `real-train` items and every training chat, plus repeats | 57 |
+| `label-train` | labels all 3,000 `real-train` items and every training chat, plus repeats | 84 |
 | `gen-test` | writes chats for the 1,000 test cells with the test prompt's wording: up to 4,000 chats in `synthetic-test` | 125 |
 | `label-test` | labels 2,500 `real-test` items and every test chat, plus repeats | 118 |
 
-The pastes are counted at the sizes in `batching.json`, in a run on copies of the frozen pools with every reply good: 175 generator pastes and 175 label pastes, where the design's Effort section estimated 275 and 350 at its smaller sizes. Refused and missing replies add pastes, and the first 300 labels may move the label counts either way. The model plan's sizing sets the `label-test` targets. A label paste holds at most 60 items and 120,000 characters: about 57 WildChat items on average, or 60 synthetic ones. A label batch takes the pool with the most items left against its target. A batch over a synthetic pool holds at most one version of any cell, repeats included, with the four platforms mixed, so the labeller never reads one need in several versions side by side; near the end of the pool these batches get smaller. About 5% of the labelled items (the first 5% of each pool by sha256 of the id) get a second label in a later batch, at a random place in the paste. A repeat is due only once its first label is stored, so in rounds it comes in the round after its first label. While its pool's target is not met it also waits 3 batches after the first label; once the target is met, its pool's remaining repeats are fetched without that gap, so a round can hold batches made only of repeats. From 30 repeat pairs on, `status` shows Cohen's kappa of the two labels over all pairs and over the latest 50, where a drop means the labeller drifts.
+The pastes are counted at the sizes in `batching.json`, in a run on copies of the frozen pools with every reply good: 175 generator pastes and 202 label pastes, where the design's Effort section estimated 275 and 350 at its smaller sizes. Refused and missing replies add pastes, and the first 300 labels may move the label counts either way. The model plan's sizing sets the `label-test` targets. A label paste holds at most 60 items and 120,000 characters: about 57 WildChat items on average, or 60 synthetic ones. A label batch takes the pool with the most items left against its target. A batch over a synthetic pool holds at most one version of any cell, repeats included, with the four platforms mixed, so the labeller never reads one need in several versions side by side; near the end of the pool these batches get smaller. About 5% of the labelled items (the first 5% of each pool by sha256 of the id) get a second label in a later batch, at a random place in the paste. A repeat is due only once its first label is stored, so in rounds it comes in the round after its first label. While its pool's target is not met it also waits 3 batches after the first label; once the target is met, its pool's remaining repeats are fetched without that gap, so a round can hold batches made only of repeats. From 30 repeat pairs on, `status` shows Cohen's kappa of the two labels over all pairs and over the latest 50, where a drop means the labeller drifts.
 
 ### Where the data is
 
