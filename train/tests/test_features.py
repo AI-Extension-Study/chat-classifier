@@ -55,6 +55,17 @@ def test_pool_is_the_normalized_mean_of_token_rows_and_zero_for_no_tokens():
         assert pooled.shape == (4,) and not np.isnan(pooled).any() and not pooled.any()
 
 
+def test_an_unknown_words_unk_row_enters_the_pool():
+    # potion-base-8M's [UNK] row is not zero (norm 16.3, against a median row norm of 97.3), so leaving it out would
+    # move every pool that holds an unknown word.
+    embedder = toy_embedder()
+    assert embedder.ids("zebra") == [1] and embedder.ids("the zebra") == [4, 1]          # [UNK] is id 1
+    unk, the = features.dequantize(embedder.q[[1, 4]], embedder.scale[[1, 4]])
+    np.testing.assert_allclose(embedder.pool(["zebra"]), unk / np.linalg.norm(unk), rtol=0, atol=1e-15)
+    mean = (the + unk) / 2
+    np.testing.assert_allclose(embedder.pool(["the zebra"]), mean / np.linalg.norm(mean), rtol=0, atol=1e-15)
+
+
 def test_features_use_the_last_turn_as_target_and_at_most_ten_turns_of_context_cut_as_labelled():
     embedder = toy_embedder()
     long = "on " * 500 + "dog " * 1125           # 6,000 characters

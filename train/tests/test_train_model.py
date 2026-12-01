@@ -277,16 +277,37 @@ def blobs(n, seed, rare_from=None):
     return X, {"intent": [INTENTS[k] for k in intent], "topic_group": [TOPIC_GROUPS[k] for k in group]}
 
 
-def test_the_learning_curve_reports_each_size_and_the_last_doubling_gain():
+def curve_and_fits(monkeypatch, Xtr, ytr, Xdev, ydev):
+    """learning_curve's points, and each fit_head call it made as (rows of X, rows of y, labels, C), in order."""
+    fits, fit_head = [], train_model.fit_head
+
+    def recording(X, y, labels, C):
+        fits.append((len(X), len(y), list(labels), C))
+        return fit_head(X, y, labels, C)
+
+    monkeypatch.setattr(train_model, "fit_head", recording)
+    curve = train_model.learning_curve(Xtr, ytr, Xdev, ydev)
+    monkeypatch.setattr(train_model, "fit_head", fit_head)
+    return curve, fits
+
+
+def on_its_rows(curve):
+    """The fits a curve takes: at each point, both heads at every C, each on exactly the point's n rows."""
+    return [(point["n"], point["n"], labels, C) for point in curve for labels in HEADS.values() for C in train_model.C_GRID]
+
+
+def test_the_learning_curve_reports_each_size_and_the_last_doubling_gain(monkeypatch):
     assert train_model.CURVE_SIZES == (400, 800, 1600)
     # The first 1,600 training rows hold no expressing and no other_unknown, which fit_head refuses, so only random
     # subsets of 400, 800 and 1,600 rows can be fitted.
     Xtr, ytr = blobs(2000, 1, rare_from=1600)
     Xdev, ydev = blobs(300, 2)
-    curve = train_model.learning_curve(Xtr, ytr, Xdev, ydev)
+    curve, fits = curve_and_fits(monkeypatch, Xtr, ytr, Xdev, ydev)
     # The CURVE_SIZES below 2,000, then half of 2,000, then all of it.
     assert [point["n"] for point in curve] == [400, 800, 1000, 1600, 2000]
     assert all(set(point) == {"n", "kappa_intent", "kappa_topic_group"} for point in curve)
+    # Each point is fitted on its n rows alone; a curve fitted on all the rows at every point would gain nothing.
+    assert fits == on_its_rows(curve)
     # The last point is all the training rows, each head at its chosen C.
     for head, labels in HEADS.items():
         W, b = train_model.fit_head(Xtr, ytr[head], labels, train_model.choose_C(Xtr, ytr[head], Xdev, ydev[head], labels))
@@ -300,13 +321,14 @@ def test_the_learning_curve_reports_each_size_and_the_last_doubling_gain():
     assert train_model.last_doubling([point(300, 0.5)]) is None                          # one size: no doubling
 
 
-def test_an_odd_number_of_training_rows_has_its_half_and_its_last_doubling():
+def test_an_odd_number_of_training_rows_has_its_half_and_its_last_doubling(monkeypatch):
     # 801 rows: the half, 801 // 2 = 400, is a CURVE_SIZES size already and appears once, and the last doubling is
     # 400 to 801, not 400 to 800.
     Xtr, ytr = blobs(801, 3)
     Xdev, ydev = blobs(300, 2)
-    curve = train_model.learning_curve(Xtr, ytr, Xdev, ydev)
+    curve, fits = curve_and_fits(monkeypatch, Xtr, ytr, Xdev, ydev)
     assert [point["n"] for point in curve] == [400, 800, 801]
+    assert fits == on_its_rows(curve)
     assert train_model.last_doubling(curve) == {
         "from": 400, "to": 801, "gain_intent": curve[2]["kappa_intent"] - curve[0]["kappa_intent"],
         "gain_topic_group": curve[2]["kappa_topic_group"] - curve[0]["kappa_topic_group"]}
@@ -489,6 +511,7 @@ def test_model_train_prints_the_bases_the_pick_the_curve_and_the_file(monkeypatc
     faked = Faked(monkeypatch, *toy_pools())
     monkeypatch.setattr(train_model, "CURVE_SIZES", (20, 40))
     assert cli.main(["model-train", "--version", "3"]) == 0
+    assert set(faked.read) == {"real-train", "synthetic-train"}
     out = capsys.readouterr().out
     train, dev, first = train_model.split()
     choice = train_model.choose_base(train, dev, first)

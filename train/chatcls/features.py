@@ -55,7 +55,8 @@ class Embedder:
 
     def pool(self, texts: list[str]) -> np.ndarray:
         """The mean of the rows of every token of every text, L2-normalized: float64 [d]. The zero vector
-        when there are no tokens, or when their rows sum to zero."""
+        when there are no tokens, or when their rows sum to zero. An unknown word's [UNK] row counts like
+        any other: potion-base-8M's is not zero (norm 16.3, against a median row norm of 97.3)."""
         ids = [i for text in texts for i in self.ids(text)]
         if not ids:
             return np.zeros(self.q.shape[1])
