@@ -542,6 +542,17 @@ def test_model_train_prints_the_bases_the_pick_the_curve_and_the_file(monkeypatc
     assert err.count("\n") == 1 and "version 4" in err
 
 
+def test_model_train_names_its_file_by_the_path_from_the_repo_root(monkeypatch, toy_bases, tmp_path, capsys):
+    # So that the printout goes into reports/v<N>/train.txt as it is, with no machine path in it.
+    Faked(monkeypatch, *toy_pools())
+    monkeypatch.setattr(train_model, "CURVE_SIZES", (20, 40))
+    monkeypatch.setattr(cli, "REPO_ROOT", tmp_path)
+    monkeypatch.setenv("CHATCLS_DATA", str(tmp_path / "data"))
+    assert cli.main(["model-train", "--version", "2", "--base", "org/toy-4"]) == 0
+    size = (tmp_path / "data" / "models" / "v2-toy-4.bin").stat().st_size
+    assert capsys.readouterr().out.endswith(f"\nWrote data/models/v2-toy-4.bin, {size:,} bytes.\n")
+
+
 def test_a_base_with_no_pin_floats_and_model_train_prints_its_revision(monkeypatch, tmp_path, capsys):
     # The real fetch_base, with the Hub faked: model_info reports the latest revision, c0ffee.
     Faked(monkeypatch, *toy_pools())

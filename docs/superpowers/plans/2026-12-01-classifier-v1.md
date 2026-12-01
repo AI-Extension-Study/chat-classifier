@@ -1,5 +1,7 @@
 # Classifier v1 (Python) Implementation Plan
 
+Rulings during execution amended Tasks 4 and 5; the design doc's Classifier v1 block lists what changed under "Method changes made while the plan ran" (`docs/superpowers/specs/2026-11-30-chat-classifier-design.md`).
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Train v1 of the chat classifier in Python (frozen Model2Vec static embeddings, 8-bit, plus one multinomial logistic regression per classifier, for intent and topic group), export it as one binary model file, and evaluate that file per platform against the design doc's bar.

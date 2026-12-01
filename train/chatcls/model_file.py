@@ -22,6 +22,10 @@ order at the end of the features), scalar_mean, scalar_std, context (max_turns, 
 window and cuts raw_features uses), classifiers (each one's name and labels, in payload order; labels[i] is
 row i of W) and tokenizer (tokenizer.json's text, as one string).
 
+Row i of the int8 vectors q dequantizes as q[i] * scale[i] in float64, with scale the float32 scales
+(features.dequantize). features.Embedder.pool averages those rows into the pooled target and context;
+features.py's port notes list what a port must match there.
+
 An item's features x are raw_features with each scalar standardized as (x - mean) / std. The header's
 scalar_std is the training std with 1 where that is 0, so a reader divides by it as stored. A classifier's
 probabilities are softmax(W @ x + b), and its label is the most probable, the first one on a tie. Everything

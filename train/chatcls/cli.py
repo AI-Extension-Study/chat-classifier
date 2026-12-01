@@ -313,7 +313,9 @@ def _model_train(args: argparse.Namespace) -> None:
         print(f"Last doubling, {gain['from']:,} to {gain['to']:,} items: intent {gain['gain_intent']:+.3f}, topic group "
               f"{gain['gain_topic_group']:+.3f}. By the stopping rule (more labels while a doubling gains "
               f"{train_model.STOP_GAIN} or more), {verdict}.")
-    print(f"Wrote {out['path']}, {out['bytes']:,} bytes.")
+    # From the repo root, so that the printout goes into reports/v<N>/train.txt with no machine path in it.
+    path = out["path"]
+    print(f"Wrote {path.relative_to(REPO_ROOT) if path.is_relative_to(REPO_ROOT) else path}, {out['bytes']:,} bytes.")
 
 
 def _model_eval(args: argparse.Namespace) -> None:

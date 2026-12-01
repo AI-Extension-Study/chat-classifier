@@ -8,6 +8,21 @@ standardized here; the model file does that with the training rows' means and de
 This is the reference the TypeScript port must match. The vectors are int8 with one float32 scale per
 row, and everything after them is float64: an int8 times a float32 is exact in a float64, and
 JavaScript's numbers are float64.
+
+Port notes, each a way a port can look right and compute other features:
+
+- Never add special tokens. The potion bases' post-processor adds [CLS] and [SEP] to every text as ids
+  101 and 102, which are the rows of "×" and "ß" in their vocab.
+- [UNK] rows are pooled like any other row (Embedder.pool).
+- Added tokens that a user types are matched even with special tokens off: in potion-base-8M, "a [CLS] b"
+  is ids 43, 2, 44, where 2 is [CLS]'s own row.
+- The tokenizer is BERT-style WordPiece, but embed.load_base_dir checks only model.type, so the port
+  takes the normalizer, the pre-tokenizer and the rest from tokenizer.json, not from BERT's defaults.
+- items._shown_text cuts a turn by code points, not UTF-16 units (JavaScript's string length), appends
+  " (truncated)" to a cut turn, and collapses any run of three or more "<" to "<<". The cut is common:
+  in real-train, 453 of 3,000 items have a cut context turn and 84 targets are over 5,000 characters.
+- log_position counts the user turns before the target inside the MAX_CONTEXT_TURNS window, not in the
+  whole chat (raw_features).
 """
 
 import numpy as np
@@ -49,8 +64,7 @@ class Embedder:
         self.q, self.scale = q, scale
 
     def ids(self, text: str) -> list[int]:
-        # With special tokens, the potion bases' post-processor adds ids 101 and 102 to every text: BERT's
-        # [CLS] and [SEP] ids, which are the rows of "×" and "ß" in the potion vocab.
+        # No special tokens: see the port notes above.
         return self._tokenizer.encode(text, add_special_tokens=False).ids
 
     def pool(self, texts: list[str]) -> np.ndarray:
@@ -70,7 +84,7 @@ def raw_features(item: Item, embedder: Embedder) -> np.ndarray:
     count and log1p of the number of user turns before it.
 
     Words and user turns are counted as the labeller saw them too: words on the cut target, and user
-    turns in the context window. Training items hold at most MAX_CONTEXT_TURNS turns before the target
+    turns in the context window. WildChat items hold at most MAX_CONTEXT_TURNS turns before the target
     (wildchat.sample_items), so a count over a longer chat would fall outside the training range.
 
     Raises ValueError unless the last turn is a user turn, which is the message classified.

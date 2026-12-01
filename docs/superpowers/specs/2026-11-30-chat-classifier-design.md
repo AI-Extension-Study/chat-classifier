@@ -108,10 +108,12 @@ An unbiased model at the measured disagreement rates passes the real-test rule i
 
 Options for the user to choose; none is started:
 
-- More labels. Labelling the 1,500 unlabelled real-train items costs about $0.15 at deepseek-flash prices and adds less than a doubling. The curve still rises, but real-test intent (0.535) is further below 0.60 than one last-doubling gain (+0.029), and these are all ChatGPT chats, so they add no AI Mode examples.
+- More labels. Labelling the 1,500 unlabelled real-train items costs about $0.15 at deepseek-flash prices and adds less than a doubling. The curve still rises, but real-test intent (0.535) is further below 0.60 than one last-doubling gain (+0.029). These are all ChatGPT chats, so they add no AI Mode examples. That matters for the three intent doing gaps, where AI Mode is the outlier; the six topic group AI Mode gaps come instead from the ChatGPT, Gemini and Claude versions' practical_guidance and seeking_information errors above, against an AI Mode near zero.
 - A larger base. Dev mean kappa rose with each base (0.425, 0.505, 0.548), but 8M is the largest candidate and already uses 8,471,168 of the 10,000,000 bytes, so a base much larger than 8M fits only with a pruned vocabulary. This plan built no pruning, and the TypeScript tokenizer would have to match it.
 - Fine-tuning the embeddings, the spec's fallback. It needs new training code and new dependencies in the env (a deep-learning library such as PyTorch; env changes need the user's yes). If only the vectors change, the file keeps its format and size. The labels leave room: the labeller agrees with itself at kappa 0.736 (intent) and 0.822 (topic group) on real-test's 119 repeat pairs, against the model's 0.535 and 0.481. Whether fine-tuning reaches that is untested.
 - Larger test sets. Intervals narrow with the square root of the number of cells, so more test cells would let an unbiased model pass the gap rule, but they would not by themselves pass v1, whose six AI Mode gap estimates are past 5 points. New cells and their labels go through deepseek-flash; the whole labelling run, which wrote the 1,400 cells' chats and labelled every pool, cost $1.54.
+
+At v1's disagreement an unbiased model passes the gap rule in only 2.5% of runs when a cell's versions err independently (above), and v1's errors are closer to independent than to shared: from the interval widths, their correlation across a cell's versions is about 0.24. So a better model alone is unlikely to pass the gap rule at 1,000 cells unless its disagreement falls well below v1's, which on synthetic-test is 0.20 to 0.22 for intent and 0.35 to 0.38 for topic group, by platform (`unbiased.disagreement` in `reports/v1/metrics.json`, the rates the simulation used). Passing most likely needs a better model and more test cells together.
 
 Method changes made while the plan ran, which change how the Data and Evaluation sections below read:
 
@@ -119,7 +121,7 @@ Method changes made while the plan ran, which change how the Data and Evaluation
 - The learning curve trains on 400, 800 and 1,600 items, half of the training items and all of them, instead of the spec's 1,000, 2,000 and 5,000. The stopping rule reads the last doubling, half to all, and a gain near 0.01 is within the dev noise above.
 - The kappa rule is checked on real-test and on synthetic-test separately, and must hold on both.
 - Real-test intervals resample users (`hashed_ip`), not conversations, since a user can have two items.
-- The unbiased pass probability is reported under two couplings of a cell's platform versions (independent, the lower bound; shared, the upper bound), next to the real model's mean gap-interval width.
+- The unbiased pass probability is reported under two couplings of a cell's platform versions (independent, the lower bound; shared, the upper bound), next to the real model's mean gap-interval width. They bound the pass rate for errors that are not negatively correlated across a cell's versions.
 
 Checks on the labels themselves:
 
@@ -144,7 +146,7 @@ The person's parts fit together: each occupation allows only some educations (mo
 
 Each cell is written once for each platform (ChatGPT, Gemini, Claude, AI Mode): same person and need, typed the way they would type it there. The prompt describes what each platform is (AI Mode is a mode of Google Search, so first messages read like queries; Gemini works with Google's apps and takes dictation on Android), and a need that makes no sense on a platform comes back as a SKIP line. Conversations end at the user's last message, the one that gets labelled; assistant turns stay under about 80 words; images and files appear as `[image attached]` or `[file attached: name.ext]` markers. The person's messages are told to avoid em dashes and other marks of generated text, so the model cannot learn "synthetic" as a feature.
 
-These matched sets let platform gaps be compared on the same tasks. When a task gets the same label whatever the platform, its errors cancel in the gap, so a gap is much less noisy than with independent sets; how much less depends on that agreement and is measured. WildChat is all ChatGPT, so these chats are our only view of the other three platforms. The intended need is stored but never shown to the labeller; agreement between intended and labelled task is reported as a check on the generator.
+These matched sets let platform gaps be compared on the same tasks. When a task gets the same label whatever the platform, its errors cancel in the gap, so a gap is much less noisy than with independent sets; how much less depends on that agreement and is measured (for v1, little: its mean gap width is 4.0 points, against 4.2 for independent errors and 2.4 for shared ones; see Classifier v1 above). WildChat is all ChatGPT, so these chats are our only view of the other three platforms. The intended need is stored but never shown to the labeller; agreement between intended and labelled task is reported as a check on the generator.
 
 Lengths from the exports (user, 2026-11-30): a home script reads the format-2 detail records in `data/raw/` and writes, per platform, quantiles of user messages per chat and of `text_words` per user message. Only that file enters this repo: those quantiles, the participant and chat counts per platform, and the names of the pull folders, all aggregates with no identifiers and no text; nothing else from the exports does.
 
@@ -159,7 +161,7 @@ Their sizes follow from the bar (below). Training data mixes real and synthetic,
 
 Pretrained English static embeddings from the Model2Vec family, or ones distilled with its tool from a sentence-transformer, with the vocabulary pruned and the vectors quantized to 8 bits to fit the size budget. The builder picks the base model by the evaluation, under two constraints: its tokenizer must be portable to plain TypeScript with exact parity (BERT-style WordPiece is the easy case), and its licence must allow shipping it.
 
-Features: the mean-pooled embedding of the target message and the mean-pooled embedding of its context, concatenated, plus a few cheap scalars (message length, position in the chat). Context turns are cut the way the labeller saw them (assistant turns at 1,500 characters), in training and in the browser alike. Heads: one multinomial logistic regression per classifier (2, 3 and 7 classes) on frozen embeddings, with unweighted classes, since class weights would bias the shares. Fine-tuning the embeddings is a fallback if the frozen version misses the bar.
+Features: the mean-pooled embedding of the target message and the mean-pooled embedding of its context, concatenated, plus a few cheap scalars (message length, position in the chat). Context turns are cut the way the labeller saw them (assistant turns at 1,500 characters), in training and in the browser alike. Heads: one multinomial logistic regression per classifier (2, 3 and 7 classes; work, the 2-class one, was dropped on 2026-12-01, see Scope) on frozen embeddings, with unweighted classes, since class weights would bias the shares. Fine-tuning the embeddings is a fallback if the frozen version misses the bar.
 
 Evaluation always runs on the exported, quantized model file, read by a Python reader of the same format, so reported numbers are those of what ships.
 
@@ -176,11 +178,11 @@ Benchmark: time per message, load time and memory, in Node and in a real Chromiu
 
 ### Evaluation and the bar
 
-Reference labels: the pasted-chatbot labels on the frozen test sets. Reported for each classifier, overall and per platform: accuracy, Cohen's κ, the labels' own test-retest κ, per-label precision and recall, the confusion matrix, and each label's share error (its share under the model minus its share under the reference labels) with 90% bootstrap intervals by conversation. Joint shares (topic by intent) are reported the same way.
+Reference labels: the pasted-chatbot labels on the frozen test sets. Reported for each classifier, overall and per platform: accuracy, Cohen's κ, the labels' own test-retest κ, per-label precision and recall, the confusion matrix, and each label's share error (its share under the model minus its share under the reference labels) with 90% bootstrap intervals by conversation (as built, synthetic-test resamples cells and real-test resamples users; see the method changes under Classifier v1 above). Joint shares (topic by intent) are reported the same way.
 
 Items and cells that the labelling loop sets aside (no valid label or chat in two replies, or skipped by hand) are counted per pool and reported with the evaluation, because they are a selection on the frozen test samples. They are read with `workflow.set_aside()`, which joins the manual skips in `data/set_aside.jsonl` with the set-asides by two strikes on the closed batch records; the file alone misses the second kind.
 
-v1 passes when all of these hold:
+v1 passes when all of these hold (work, which they still count, was dropped on 2026-12-01; see Scope):
 
 - real set: for every label of the three classifiers, the 90% interval of the share error lies within ±3 points;
 - synthetic sets: for every label and every pair of platforms, the 90% interval of the difference between the two platforms' share errors lies within ±5 points (user, 2026-11-30);
@@ -189,7 +191,7 @@ v1 passes when all of these hold:
 
 Joint shares are reported, not gated: their cells are small and noisy.
 
-The test sets are sized so that a model with no bias passes all of these comparisons with probability at least 0.8. The builder computes the sizes by simulation from the disagreement rate measured on the first 300 labelled items, and reports that probability with the results. Rough guide, assuming about 15% of items flip a given label between model and reference labels and matched synthetic sets: the 5-point margin needs about 1,000 items per platform (3 points would have needed about 3,000), and the real set about 2,500. A rule written as point estimates (the first draft's "within 3 points" on 500 items per platform, across 72 comparisons) would fail an unbiased model by chance.
+The test sets are sized so that a model with no bias passes all of these comparisons with probability at least 0.8 (at v1's disagreement, the simulation under Classifier v1 above puts it at 1.5% to 80.5% for both interval rules). The builder computes the sizes by simulation from the disagreement rate measured on the first 300 labelled items, and reports that probability with the results. Rough guide, assuming about 15% of items flip a given label between model and reference labels and matched synthetic sets: the 5-point margin needs about 1,000 items per platform (3 points would have needed about 3,000), and the real set about 2,500. A rule written as point estimates (the first draft's "within 3 points" on 500 items per platform, across 72 comparisons) would fail an unbiased model by chance.
 
 Each version ships with its test-set confusion matrices, which later analysis can use to correct shares.
 
