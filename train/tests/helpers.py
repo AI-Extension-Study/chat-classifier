@@ -1,11 +1,44 @@
-"""Test helpers shared by the generator tests and the paste-loop tests."""
+"""Test helpers shared by the generator tests and the paste-loop tests, and the toy base the embedding
+and feature tests build."""
 
 import json
+
+import numpy as np
+from safetensors.numpy import save_file
+from tokenizers import Tokenizer
+from tokenizers.models import WordPiece
+from tokenizers.pre_tokenizers import BertPreTokenizer
+from tokenizers.processors import TemplateProcessing
 
 from chatcls import taxonomy as t
 from chatcls.cells import Cell, Need, Person
 
 FIX = t.REPO_ROOT / "train" / "tests" / "fixtures"
+
+# The toy base: 12 tokens and a [12, 4] float32 matrix.
+TOKENS = ("[PAD]", "[UNK]", "[CLS]", "[SEP]", "the", "cat", "sat", "on", "mat", "##s", "a", "dog")
+VOCAB = {token: i for i, token in enumerate(TOKENS)}
+# Exact in float32, with negatives, so that any change to the values shows.
+VECTORS = (np.arange(48, dtype=np.float32).reshape(12, 4) - 24) / 8
+
+
+def toy_tokenizer(model=None) -> Tokenizer:
+    """model (a WordPiece over the 12 tokens by default) with the potion bases' pre-tokenizer and
+    post-processor: split on whitespace and punctuation, and [CLS] ... [SEP] around a text unless
+    add_special_tokens=False. It has no normalizer, so nothing is lowercased."""
+    tokenizer = Tokenizer(WordPiece(VOCAB, unk_token="[UNK]") if model is None else model)
+    tokenizer.pre_tokenizer = BertPreTokenizer()
+    tokenizer.post_processor = TemplateProcessing(single="[CLS] $A [SEP]",
+                                                  special_tokens=[("[CLS]", VOCAB["[CLS]"]), ("[SEP]", VOCAB["[SEP]"])])
+    return tokenizer
+
+
+def write_base(folder, model=None, tensors=None) -> None:
+    """A base in folder: tokenizer.json from toy_tokenizer(model) and model.safetensors holding
+    tensors (VECTORS as "embeddings" by default)."""
+    folder.mkdir(parents=True, exist_ok=True)
+    toy_tokenizer(model).save(str(folder / "tokenizer.json"))
+    save_file({"embeddings": VECTORS} if tensors is None else tensors, str(folder / "model.safetensors"))
 
 # The two cells of taxonomy/generate-batch-smoke-test.txt. c0002's purpose is the taxonomy value
 # non_work, which the paste shows as "personal".

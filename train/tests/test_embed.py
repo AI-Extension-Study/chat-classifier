@@ -1,29 +1,15 @@
-"""Loading a base embedding model. Every test builds a 12-token base in tmp_path; none downloads."""
+"""Loading a base embedding model. Every test builds the 12-token toy base (helpers.py) in tmp_path;
+none downloads."""
 
 import dataclasses
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from safetensors.numpy import save_file
-from tokenizers import Tokenizer
-from tokenizers.models import BPE, WordPiece
+from tokenizers.models import BPE
 
 from chatcls import embed
-
-TOKENS = ("[PAD]", "[UNK]", "[CLS]", "[SEP]", "the", "cat", "sat", "on", "mat", "##s", "a", "dog")
-VOCAB = {token: i for i, token in enumerate(TOKENS)}
-# Exact in float32, with negatives, so that any change to the values shows.
-VECTORS = (np.arange(48, dtype=np.float32).reshape(12, 4) - 24) / 8
-
-
-def write_base(folder, model=None, tensors=None) -> None:
-    """A base in folder: tokenizer.json from model (a WordPiece over the 12 tokens by default) and
-    model.safetensors holding tensors (VECTORS as "embeddings" by default)."""
-    folder.mkdir(parents=True, exist_ok=True)
-    model = WordPiece(VOCAB, unk_token="[UNK]") if model is None else model
-    Tokenizer(model).save(str(folder / "tokenizer.json"))
-    save_file({"embeddings": VECTORS} if tensors is None else tensors, str(folder / "model.safetensors"))
+from helpers import VECTORS, VOCAB, write_base
 
 
 @pytest.mark.parametrize("licence", ["mit", "apache-2.0"])
