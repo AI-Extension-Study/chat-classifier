@@ -80,7 +80,7 @@ Another chatbot, chosen by the user, applies the three Appendix A prompts verbat
 
 How a batch runs:
 
-1. A script writes a batch file with the items filled in: up to 10 preceding turns per item, user turns cut at 5,000 characters as in the paper, assistant turns cut at 1,500 so a paste holds more items, and the whole paste kept under about 60,000 characters (raised from 40,000 in the build plan so a WildChat paste holds about 20 items; checked on the first real batches).
+1. A script writes a batch file with the items filled in: up to 10 preceding turns per item, user turns cut at 5,000 characters as in the paper, assistant turns cut at 1,500 so a paste holds more items, and the whole paste kept under the character cap in `train/config/batching.json`: 40,000 in the build plan, 60,000 at first, and 120,000 with at most 60 items for round 1, where a WildChat paste holds about 57 items.
 2. The batch is pasted into its own new chat with Sonnet on claude.ai, extended thinking off and memory off, the same model every time (the two dated paragraphs below; the first plan was ChatGPT's "medium" mode).
 3. The reply's code block comes back with the model's name, which every label records.
 4. A parser checks the batch id, that every item has exactly one line, that every value is in its label set, and the END count. Failed or missing items go back into the queue.
@@ -101,7 +101,7 @@ Known departures from the paper: a different labelling model (record which); all
 
 Real: WildChat-1M (the non-toxic release, ODC-BY), English, US conversations where there are enough. One random user message per conversation, as the paper samples, so every split is by conversation.
 
-Synthetic: the same chatbot writes them (user, 2026-11-30) from `taxonomy/generate-batch-prompt.txt`; `taxonomy/generate-batch-smoke-test.txt` is a two-cell test paste. Code builds the cells, five per paste:
+Synthetic: the same chatbot writes them (user, 2026-11-30) from `taxonomy/generate-batch-prompt.txt`; `taxonomy/generate-batch-smoke-test.txt` is a two-cell test paste. Code builds the cells, eight per paste for round 1 (five at first; `train/config/batching.json`):
 
 - person: age band, occupation, education, US region, comfort with technology;
 - need of the last user message: purpose (work or personal), intent, one of the 24 categories (so every fine category is covered), and a life area to keep situations varied;
@@ -181,7 +181,7 @@ Each crawler calls the package on the turns it already holds and puts only label
 
 ## Effort
 
-About 10,000 labelled items: matched synthetic test sets of about 4,000, a real test set of about 2,500, training labels of about 3,000, plus 5% repeats. At about 20 WildChat or 40 synthetic items per paste, that is about 350 labelling pastes, plus about 275 pastes that write some 5,500 synthetic chats (five cells, up to 20 chats, per paste). The test sets, not the training data, are most of the work. The first 300 labels may move these numbers either way.
+About 10,000 labelled items: matched synthetic test sets of about 4,000, a real test set of about 2,500, training labels of about 3,000, plus 5% repeats. At about 20 WildChat or 40 synthetic items per paste, that is about 350 labelling pastes, plus about 275 pastes that write some 5,500 synthetic chats (five cells, up to 20 chats, per paste). The test sets, not the training data, are most of the work. The first 300 labels may move these numbers either way. At round 1's sizes (up to 60 items and 120,000 characters a label paste, 8 cells a generator paste), a run on copies of the frozen pools with every reply good took 175 label pastes and 175 generator pastes, over three rounds of about 245, 100 and 7.
 
 ## Open items
 

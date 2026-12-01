@@ -1,6 +1,6 @@
 {
-  "max_label_items": 40,
-  "max_paste_chars": 60000,
-  "gen_cells_per_batch": 5,
+  "max_label_items": 60,
+  "max_paste_chars": 120000,
+  "gen_cells_per_batch": 8,
   "max_open_batches": 3
 }
