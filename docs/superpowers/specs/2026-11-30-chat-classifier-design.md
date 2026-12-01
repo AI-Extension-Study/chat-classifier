@@ -142,7 +142,7 @@ Evaluation always runs on the exported, quantized model file, read by a Python r
 
 ### TypeScript package
 
-At the repo root, since npm installs a git dependency from the root. Pure functions, no globals, no network: the caller loads the model file and passes its bytes. One binary model file per version, with a header (version, dimensions, label lists, content hash) that the loader checks. An integer `CLASSIFIER_VERSION` changes with any change to weights, tokenizer, features or labels. Weights of released versions are committed under `model/`; intermediate models are not.
+At the repo root, since npm installs a git dependency from the root. Pure functions, no globals, no network: the caller loads the model file and passes its bytes. One binary model file per version, with a header (version, dimensions, label lists) and a SHA-256 trailer over every byte before it, which the loader checks before reading anything (format 1, amended 2026-12-01 so a header edit cannot load silently; `train/chatcls/model_file.py` documents the bytes). An integer `CLASSIFIER_VERSION` changes with any change to weights, tokenizer, features or labels. Weights of released versions are committed under `model/`; intermediate models are not.
 
 Parity tests, the guard against silent failure:
 
