@@ -29,7 +29,8 @@ def cells(n, prefix="c"):
 def label_reply(batch_id, n=None, rows=None):
     """A reply with a valid row for each of the batch's items, or for the first `rows` of them only."""
     n = len(store.load_manifest(batch_id)["item_ids"]) if n is None else n
-    return "\n".join([f"BATCH,{batch_id}"] + [f"{k},0,asking,specific_info" for k in range(1, (rows or n) + 1)] + [f"END,{n}"])
+    lines = [f"{k},0,asking,specific_info" for k in range(1, (rows or n) + 1)]
+    return "\n".join([f"BATCH,{batch_id}", *lines, f"END,{n}"])
 
 def gen_reply(batch_id):
     """A complete reply to a generator batch: one one-turn chat for each of its cells on each platform."""
@@ -147,16 +148,70 @@ def test_open_batches_go_again_unchanged_and_one_refused_at_two_imports_is_aband
     assert store.load_manifest("L0003")["item_ids"] == store.load_manifest("L0002")["item_ids"]
     assert events("export")[-1]["abandoned"] == ["L0002"]
 
-def test_refused_lines_never_abandon_a_batch(tmp_path, monkeypatch):
+def test_a_bare_refused_line_at_two_imports_abandons_the_batch(tmp_path, monkeypatch):
     use_phases(tmp_path, monkeypatch, LABEL_REAL)
     store.freeze_pool("real-train", items(3))
     rounds.export()
-    for k in (1, 2, 3):
+    for k, abandoned, again in ((1, [], ["L0001"]), (2, ["L0001"], ["L0002"])):
         out = rounds.import_file(write_file(tmp_path, f"r{k}.txt", "REFUSED,L0001"))
         assert [(o["batch_id"], o["outcome"]) for o in out["outcomes"]] == [("L0001", "chatbot_refused")]
         out = rounds.export()
+        assert (out["abandoned"], round_ids(out["folder"])) == (abandoned, again)
+    assert store.load_manifest("L0002")["item_ids"] == store.load_manifest("L0001")["item_ids"]
+    assert store.read_labels() == [] and workflow.set_aside() == {}
+
+def test_a_numbered_refused_line_sets_the_item_aside_and_abandons_the_batch(tmp_path, monkeypatch, capsys):
+    use_phases(tmp_path, monkeypatch, LABEL_REAL)
+    store.freeze_pool("real-train", items(6))
+    use_batching(tmp_path / "batching.json", monkeypatch, max_label_items=3)
+    rounds.export()                                                  # L0001: wc00-wc02, L0002: wc03-wc05
+    # L0002's reply is stored, so its REFUSED line changes nothing.
+    path = write_file(tmp_path, "r1.txt", label_reply("L0002"), "REFUSED,L0001,2", "REFUSED,L0002,1")
+    assert cli.main(["import", str(path)]) == 0
+    assert capsys.readouterr().out.splitlines()[2:] == [
+        "L0001: the chatbot refused it over item 2: wc01 is set aside, and L0001 is abandoned, so the next export "
+        "re-batches the rest.",
+        "L0002: 3 of 3 items labelled.",
+        "  REFUSED,L0002,1: a reply in the file was stored, so it changes nothing.",
+        "Totals: 1 stored, 0 refused, 0 refused by the chatbot, 0 exported but absent from the file, 0 unknown ids, "
+        "1 abandoned by a numbered REFUSED line (L0001)."]
+    assert workflow.set_aside() == {"real-train": {"wc01": "skipped in L0001"}}
+    assert store.load_manifest("L0001")["abandoned_at"] and store.open_batches() == []
+    assert events("import")[0]["set_aside"] == {"L0001": [{"n": 2, "id": "wc01"}]}
+    out = rounds.export()
+    assert round_ids(out["folder"]) == ["L0003"] and store.load_manifest("L0003")["item_ids"] == ["wc00", "wc02"]
+
+def test_a_numbered_refused_line_sets_a_generator_cell_aside(tmp_path, monkeypatch, capsys):
+    use_phases(tmp_path, monkeypatch, GEN_TRAIN)
+    store.freeze_records("cells-train", [cell_to_dict(c) for c in cells(3)])
+    use_batching(tmp_path / "batching.json", monkeypatch, gen_cells_per_batch=2)
+    rounds.export()                                                  # G0001: c0001, c0002, G0002: c0003
+    assert cli.main(["import", str(write_file(tmp_path, "r1.txt", gen_reply("G0002"), " `REFUSED, G0001 , 2` "))]) == 0
+    assert capsys.readouterr().out.splitlines()[2] == (
+        "G0001: the chatbot refused it over cell 2: c0002 is set aside, and G0001 is abandoned, so the next export "
+        "re-batches the rest.")
+    assert workflow.set_aside() == {"cells-train": {"c0002": "skipped in G0001"}}
+    out = rounds.export()
+    assert round_ids(out["folder"]) == ["G0003"] and store.load_manifest("G0003")["cell_ids"] == ["c0001"]
+
+def test_a_numbered_refused_line_that_cannot_apply_changes_nothing(tmp_path, monkeypatch, capsys):
+    use_phases(tmp_path, monkeypatch, LABEL_REAL)
+    store.freeze_pool("real-train", items(3))
+    rounds.export()                                                  # L0001: wc00-wc02
+    for k in (1, 2):
+        path = write_file(tmp_path, f"r{k}.txt", "REFUSED,L0001,9", "REFUSED,L0001,item 2", "REFUSED,L0001,0")
+        assert cli.main(["import", str(path)]) == 0
+        assert capsys.readouterr().out.splitlines()[2:] == [
+            "L0001: its REFUSED lines changed nothing; still open, so in the next export.",
+            "  REFUSED,L0001,9: L0001 has 3 items, numbered 1 to 3; there is no 9.",
+            "  REFUSED,L0001,item 2: 'item 2' is not a number.",
+            "  REFUSED,L0001,0: L0001 has 3 items, numbered 1 to 3; there is no 0.",
+            "Totals: 0 stored, 0 refused, 0 refused by the chatbot, 0 exported but absent from the file, 0 unknown ids, "
+            "1 named by REFUSED lines that changed nothing (L0001)."]
+        out = rounds.export()                                        # never counted as a refusal
         assert (out["abandoned"], round_ids(out["folder"])) == ([], ["L0001"])
-    assert store.open_batches() == ["L0001"] and store.read_labels() == []
+    assert workflow.set_aside() == {} and store.read_set_aside() == [] and store.open_batches() == ["L0001"]
+    assert events("import")[-1]["unchanged"] == ["L0001"] and events("import")[-1]["chatbot_refused"] == []
 
 def test_nothing_to_export_once_every_phase_is_complete(tmp_path, monkeypatch, capsys):
     use_phases(tmp_path, monkeypatch, LABEL_REAL)
@@ -226,7 +281,8 @@ def test_import_one_file_with_noise_copies_an_unknown_id_and_a_missing_batch(tmp
     assert event.pop("at") and event == {
         "event": "import", "file": str(path), "copy": str(copy), "labeller": MODEL,
         "stored": ["G0001", "L0001", "L0003"], "refused": {}, "not_stored": {}, "chatbot_refused": ["L0002"],
-        "absent": ["L0004"], "unknown": ["L0042"], "closed": [], "abandoned": []}
+        "set_aside": {}, "unchanged": [], "notes": {}, "absent": ["L0004"], "unknown": ["L0042"], "closed": [],
+        "abandoned": []}
 
 def test_a_batch_whose_every_copy_is_refused_stays_open_and_counts_once(tmp_path, monkeypatch, capsys):
     use_phases(tmp_path, monkeypatch, LABEL_REAL)
@@ -298,14 +354,22 @@ def test_closed_and_abandoned_batches_are_reported_and_left_alone(tmp_path, monk
     workflow.ingest(label_reply("L0001"))
     workflow.abandon("L0002")
     labels = store.read_labels()
-    path = write_file(tmp_path, "late.txt", label_reply("L0001"), label_reply("L0002"), "REFUSED,L0001")
+    # REFUSED lines, bare or numbered, for a closed, an abandoned and an unknown batch change nothing either.
+    path = write_file(tmp_path, "late.txt", label_reply("L0001"), label_reply("L0002"), "REFUSED,L0001",
+                      "REFUSED,L0001,1", "REFUSED,L0002,1", "REFUSED,L0042,1")
     assert cli.main(["import", str(path)]) == 0
     printed = capsys.readouterr().out.splitlines()
-    assert printed[2] == "L0001: its reply was stored before; nothing more is stored."
-    assert printed[3] == "L0002: the batch was abandoned; nothing is stored."
-    assert store.read_labels() == labels
+    assert printed[2:5] == ["L0001: its reply was stored before; nothing more is stored.",
+                            "L0002: the batch was abandoned; nothing is stored.",
+                            "L0042: unknown batch; nothing stored."]
+    assert store.read_labels() == labels and store.read_set_aside() == []
     event = events("import")[0]
     assert (event["closed"], event["abandoned"], event["stored"]) == (["L0001"], ["L0002"], [])
+    # The same with no reply in the file: the lines alone change nothing either.
+    assert cli.main(["import", str(write_file(tmp_path, "late2.txt", "REFUSED,L0001,1", "REFUSED,L0002,2"))]) == 0
+    assert capsys.readouterr().out.splitlines()[2:4] == ["L0001: its reply was stored before; nothing more is stored.",
+                                                         "L0002: the batch was abandoned; nothing is stored."]
+    assert store.read_set_aside() == [] and events("import")[1]["set_aside"] == {}
 
 def test_a_file_of_only_refused_lines(tmp_path, monkeypatch, capsys):
     use_phases(tmp_path, monkeypatch, LABEL_REAL)
@@ -348,7 +412,8 @@ def test_the_labeller_comes_from_the_model_line_or_from_the_option(tmp_path, mon
     path = tmp_path / "r1.txt"
     path.write_bytes(("﻿\n  `model:  Claude Sonnet 4.5 `\n" + label_reply("L0001") + "\n").encode("utf-8"))
     assert rounds.import_file(path)["labeller"] == MODEL
-    assert rounds.import_file(write_file(tmp_path, "r2.txt", label_reply("L0002")), labeller="Sonnet 4.5 ")["labeller"] == "Sonnet 4.5"
+    out = rounds.import_file(write_file(tmp_path, "r2.txt", label_reply("L0002")), labeller="Sonnet 4.5 ")
+    assert out["labeller"] == "Sonnet 4.5"
     assert [l.labeller for l in store.read_labels()] == [MODEL] * 3 + ["Sonnet 4.5"] * 3
     with pytest.raises(ValueError, match="the labeller name is blank"):
         rounds.import_file(write_file(tmp_path, "r3.txt", "REFUSED,L0001"), labeller="  ")
@@ -417,7 +482,8 @@ def test_rounds_run_from_a_fresh_setup_to_all_done(tmp_path, monkeypatch):
     first, second, third = made
     assert {(r["kind"], r["pool"]) for r in first} == {("gen", "synthetic-train"), ("gen", "synthetic-test"),
                                                        ("label", "real-train"), ("label", "real-test")}
-    assert {r["pool"] for r in second if r["kind"] == "label" and not r["repeat_ids"]} == {"synthetic-train", "synthetic-test"}
+    new_items = {r["pool"] for r in second if r["kind"] == "label" and not r["repeat_ids"]}
+    assert new_items == {"synthetic-train", "synthetic-test"}
     assert any(r["pool"] == "real-train" and r["repeat_ids"] for r in second) and all(r["kind"] == "label" for r in second)
     assert all(r["item_ids"] == r["repeat_ids"] for r in third)      # the synthetic chats' repeats
     labels = store.read_labels()

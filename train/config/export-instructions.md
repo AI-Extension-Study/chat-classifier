@@ -15,7 +15,7 @@ This folder holds {{N_BATCHES}} batches: {{N_GEN}} ask Claude to write example c
 3. Wait until the reply is finished. Copy its code block with the code block's copy button. If the reply has several code blocks, or Claude stopped and you pressed Continue, copy every part, in order.
 4. Add what you copied to the end of the output file, then a blank line.
 
-If Claude asks whether to go on, say yes. If it refuses, or answers without a code block, add the line `REFUSED,<id>` to the output file and go on. Refused and missing batches come back in the next round.
+If Claude asks whether to go on, say yes. If it refuses, or answers without a code block, add the line `REFUSED,<id>` to the output file and go on. If it names the item or cell it will not do (for example "item 17"), add that number: `REFUSED,<id>,17`. Refused and missing batches come back in the next round.
 
 ## The output file
 

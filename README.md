@@ -24,7 +24,7 @@ A frozen pool is never rewritten; `data/MANIFEST.json` records its sha256, and e
 Nobody drives a browser from this machine. The work goes in rounds of three steps:
 
 1. `./bin/paste export` writes a folder, `data/exports/round-<k>/`, with every batch that can be made now. `--out DIR` writes it to DIR instead. A folder that exists is refused, never overwritten.
-2. Whoever runs the round takes the folder to claude.ai elsewhere and follows its `INSTRUCTIONS.md`: each batch goes in its own new chat, every reply's code block goes into one text file whose first line is `MODEL: ` and the model's name as the menu shows it, and a batch the chatbot refused gets a line `REFUSED,<id>`.
+2. Whoever runs the round takes the folder to claude.ai elsewhere and follows its `INSTRUCTIONS.md`: each batch goes in its own new chat, every reply's code block goes into one text file whose first line is `MODEL: ` and the model's name as the menu shows it, and a batch the chatbot refused gets a line `REFUSED,<id>`, or `REFUSED,<id>,<n>` when the chatbot names the item or cell it will not do.
 3. `./bin/paste import FILE` stores every reply in that file and prints one summary.
 
 It takes two or three rounds. At the starting sizes, with every reply good, they hold about 420, 150 and 10 batches:
@@ -46,7 +46,7 @@ An export holds every open batch unchanged (same id, same paste) and a new batch
 
 `import` takes the model's name from the file's first line that is not blank, `MODEL: <name>`, and stores `claude.ai <name>` as the labeller on every label and as the generator on every generator batch; `--labeller NAME` stores NAME instead. A file with neither is refused. The file is split at every line that is `BATCH,<id>` once spaces and backticks are stripped from both ends. Each reply runs from its BATCH line to the next one, so prose, code fences and Windows line ends around the replies do no harm; text before the first BATCH line is ignored. Each reply goes through the same checks as `ingest`. A batch whose reply is in the file twice is tried from the last copy to the first, and the first copy that is stored wins. The summary gives, per batch, what was stored or why not, then the totals: stored, refused, refused by the chatbot, exported but absent from the file, and unknown ids.
 
-A refused reply, a `REFUSED` line and a batch missing from the file all leave the batch open, and the next export holds it again. A batch whose reply was refused at two imports is abandoned by the next export, which says so, and its work goes in a new batch of that round; a `REFUSED` line never counts toward this. If the chatbot keeps refusing a batch because of one item, set that item aside (Items that keep failing, below).
+A refused reply, a `REFUSED` line and a batch missing from the file all leave the batch open, and the next export holds it again. A batch refused at two imports, by a reply that failed its checks or by a `REFUSED` line, is abandoned by the next export, which says so, and its work goes in a new batch of that round. `REFUSED,<id>,<n>` names the item (its `<<<ITEM n>>>` number) or the cell (the n-th `CELL`) that the chatbot will not do: the import sets it aside, as `skip` does, and abandons the batch, so the next export re-batches the rest without it. A numbered line whose n is out of range or no number, or whose batch is not open, is reported and changes nothing.
 
 `data/imports/` keeps a byte copy of every imported file, and `data/rounds.jsonl` logs every export and import.
 
@@ -114,7 +114,7 @@ If `ingest` stops halfway (Ctrl-C, a crash) after storing a reply but before clo
 
 An item takes a strike when a reply leaves it without a valid row while the rest of the reply worked (the reply has its END line and a valid row for another item), or when it was alone in its batch. A cell takes one the same way when it comes back incomplete. A reply that breaks as a whole, cut off or refused, strikes nothing. Two strikes set the item or cell aside: no batch takes it again, an `all` target stops counting it, and a numeric target fills from the next items in the pool. A repeat that is set aside keeps its first label. `status` lists what is set aside, per pool; ids that had a first label before they were set aside hold back no target, so they are listed apart and left out of each pool's `(k set aside)`.
 
-When the chatbot refuses a whole batch because of one item, its refusal names that item's `<<<ITEM n>>>` number. Set the item aside and abandon the batch; the next batch, or the next export, takes the rest of its work. In rounds a `REFUSED` line never abandons a batch, so a batch refused this way comes back every round until its item is skipped; ask whoever ran it for the refusal's text.
+When the chatbot refuses a whole batch because of one item, its refusal names that item's `<<<ITEM n>>>` number. Set the item aside and abandon the batch; the next batch, or the next export, takes the rest of its work. In rounds, a line `REFUSED,<id>,<n>` in the file of replies does both at import.
 
 ```
 ./bin/paste skip L0007 12
@@ -152,4 +152,4 @@ Everything the loop writes stays in `data/`, which git ignores except `data/MANI
 | `data/set_aside.jsonl` | one line per `skip` or `unskip`; the latest line for an item or cell is the one that counts. Read set-asides with `workflow.set_aside()`, not from this file alone |
 | `data/exports/round-<k>/` | each round's folder, as `export` wrote it |
 | `data/imports/<UTC timestamp>-<name>` | a byte copy of each imported file |
-| `data/rounds.jsonl` | one line per export (round, folder, batch ids, batches abandoned) and per import (labeller, and the batches stored, refused, refused by the chatbot, absent and unknown), in the order they ran |
+| `data/rounds.jsonl` | one line per export (round, folder, batch ids, batches abandoned) and per import (labeller, and the batches stored, refused, refused by the chatbot, set aside by a numbered REFUSED line, absent and unknown), in the order they ran |

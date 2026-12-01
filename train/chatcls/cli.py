@@ -165,7 +165,7 @@ def _unskip(args: argparse.Namespace) -> None:
 def _export(args: argparse.Namespace) -> None:
     out = rounds.export(args.out)
     if out["abandoned"]:
-        print(f"Abandoned, since two imports refused their replies: {', '.join(out['abandoned'])}. Their work is back "
+        print(f"Abandoned, since they were refused at two imports: {', '.join(out['abandoned'])}. Their work is back "
               "in the queue.")
     if out["folder"] is None:
         print(_nothing_to_export(out))
@@ -181,7 +181,8 @@ def _export(args: argparse.Namespace) -> None:
         else:
             earlier = ", all from earlier rounds" if again == count else f", {again} of them from earlier rounds"
         print(f"  {phase}: {_plural(count, f'{noun} batch', f'{noun} batches')}{earlier}")
-    print("Run them as INSTRUCTIONS.md in that folder says, then read the file of replies with ./bin/paste import FILE.")
+    print("Run them as INSTRUCTIONS.md in that folder says, then read the file of replies with "
+          "./bin/paste import FILE.")
 
 
 def _nothing_to_export(out: dict) -> str:
@@ -193,7 +194,8 @@ def _nothing_to_export(out: dict) -> str:
                 "waiting on an import (./bin/paste import FILE).")
     if out["complete"]:
         return "Nothing to export: every phase is complete."
-    return f"Nothing to export, though phase {out['current']} is not complete: ./bin/paste status shows where it stands."
+    return (f"Nothing to export, though phase {out['current']} is not complete: ./bin/paste status shows where it "
+            "stands.")
 
 
 def _import(args: argparse.Namespace) -> None:
@@ -203,14 +205,17 @@ def _import(args: argparse.Namespace) -> None:
     for outcome in out["outcomes"]:
         print("\n".join(_outcome_lines(outcome)))
     found = {kind: [o["batch_id"] for o in out["outcomes"] if o["outcome"] == kind]
-             for kind in ("stored", "refused", "not_stored", "chatbot_refused", "unknown", "closed", "abandoned")}
+             for kind in ("stored", "refused", "not_stored", "chatbot_refused", "set_aside", "unchanged", "unknown",
+                          "closed", "abandoned")}
     absent = f" (still open, so in the next export: {', '.join(out['absent'])})" if out["absent"] else ""
     unknown = f" ({', '.join(found['unknown'])})" if found["unknown"] else ""
     totals = [f"{len(found['stored'])} stored", f"{len(found['refused'])} refused",
               f"{len(found['chatbot_refused'])} refused by the chatbot",
               f"{len(out['absent'])} exported but absent from the file{absent}",
               f"{_plural(len(found['unknown']), 'unknown id', 'unknown ids')}{unknown}"]
-    for kind, words in (("not_stored", "not stored for another reason"), ("closed", "stored before"),
+    for kind, words in (("set_aside", "abandoned by a numbered REFUSED line"),
+                        ("unchanged", "named by REFUSED lines that changed nothing"),
+                        ("not_stored", "not stored for another reason"), ("closed", "stored before"),
                         ("abandoned", "abandoned before")):
         if found[kind]:
             totals.append(f"{len(found[kind])} {words} ({', '.join(found[kind])})")
@@ -218,9 +223,12 @@ def _import(args: argparse.Namespace) -> None:
 
 
 def _outcome_lines(outcome: dict) -> list[str]:
-    """What the import did with one batch: a headline, then indented details."""
+    """What the import did with one batch: a headline, then indented details, then the REFUSED lines
+    that changed nothing."""
     batch_id, kind, copies = outcome["batch_id"], outcome["outcome"], outcome["copies"]
     still_open = "still open, so in the next export."
+    notes = [f"  {_sentence(note)}" for note in outcome["notes"]]
+    failed = [f"  {_copy_label(copies, f['copy'])}{_sentence(f['why'])}" for f in outcome["failed"]]
     if kind == "stored":
         lines = _report_lines(outcome["report"])
         if copies > 1:
@@ -228,18 +236,32 @@ def _outcome_lines(outcome: dict) -> list[str]:
         lines[1:] = [f"  {line}" for line in lines[1:]]
         lines += [f"  Copy {f['copy']} was not stored: {_sentence(f['why'])}" for f in outcome["failed"]]
         lines += [f"  Copy {n} was left unused, since a later copy was stored." for n in range(1, outcome["used"])]
-        return lines
+        return lines + notes
     if kind in ("refused", "not_stored"):
         head = "refused, so nothing is stored" if kind == "refused" else "not stored"
-        lines = [f"{batch_id}: {head}; {still_open}"]
-        for failed in outcome["failed"]:
-            which = "" if copies == 1 else f"Copy {failed['copy']}: "
-            lines.append(f"  {which}{_sentence(failed['why'])}")
-        return lines
+        return [f"{batch_id}: {head}; {still_open}"] + failed + notes
+    if kind == "set_aside":
+        what = "item" if batch_id.startswith("L") else "cell"
+        numbers = [str(done["n"]) for done in outcome["set_aside"]]
+        ids = [done["id"] for done in outcome["set_aside"]]
+        return [f"{batch_id}: the chatbot refused it over {what}{'' if len(numbers) == 1 else 's'} {_and(numbers)}: "
+                f"{_and(ids)} {'is' if len(ids) == 1 else 'are'} set aside, and {batch_id} is abandoned, so the next "
+                "export re-batches the rest."] + failed + notes
+    if kind == "unchanged":
+        lines = "line" if len(notes) == 1 else "lines"
+        return [f"{batch_id}: its REFUSED {lines} changed nothing; {still_open}"] + notes
     return [{"chatbot_refused": f"{batch_id}: the chatbot refused it (a REFUSED line); {still_open}",
              "unknown": f"{batch_id}: unknown batch; nothing stored.",
              "closed": f"{batch_id}: its reply was stored before; nothing more is stored.",
-             "abandoned": f"{batch_id}: the batch was abandoned; nothing is stored."}[kind]]
+             "abandoned": f"{batch_id}: the batch was abandoned; nothing is stored."}[kind]] + notes
+
+
+def _copy_label(copies: int, n: int) -> str:
+    return "" if copies == 1 else f"Copy {n}: "
+
+
+def _and(words: list[str]) -> str:
+    return words[0] if len(words) == 1 else f"{', '.join(words[:-1])} and {words[-1]}"
 
 
 def _sentence(text: str) -> str:
