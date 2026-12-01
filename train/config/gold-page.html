@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hand labels: intent and topic</title>
+<style>
+  body { font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; margin: 0; background: #f5f5f2; color: #1c1c1a; }
+  header { position: sticky; top: 0; z-index: 1; display: flex; gap: 12px; align-items: center; padding: 10px 20px; background: #1c1c1a; color: #fff; }
+  header .count { font-weight: 600; }
+  header button { font: inherit; padding: 5px 12px; border-radius: 6px; border: 1px solid #8a8a84; background: #33332f; color: #fff; cursor: pointer; }
+  main { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 20px; max-width: 1400px; margin: 0 auto; padding: 16px 20px; }
+  .chat, .questions { max-height: calc(100vh - 100px); overflow: auto; }
+  .chat { background: #fff; border: 1px solid #deded8; border-radius: 8px; padding: 12px 16px; }
+  .turn { margin: 0 0 10px; padding: 8px 10px; border-radius: 6px; background: #f2f2ee; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .turn.assistant { background: #eef3f7; }
+  .turn.target { background: #fff6d6; border: 2px solid #c9a227; }
+  .role { display: block; font-size: 12px; font-weight: 600; color: #6b6b65; text-transform: uppercase; }
+  .hint { margin: 0 0 10px; color: #55554f; font-size: 13px; }
+  fieldset { margin: 0 0 14px; padding: 8px 12px; background: #fff; border: 1px solid #deded8; border-radius: 8px; }
+  legend { padding: 0 4px; font-weight: 700; }
+  .group { margin: 8px 0 2px; font-size: 13px; font-weight: 700; color: #2e4a62; text-transform: capitalize; }
+  label.option { display: block; padding: 3px 6px; border-radius: 5px; cursor: pointer; }
+  label.option:hover { background: #f2f2ee; }
+  .key { display: inline-block; min-width: 18px; color: #6b6b65; font: 12px ui-monospace, Menlo, monospace; }
+  .def { color: #55554f; font-size: 13px; }
+</style>
+</head>
+<body>
+<header>
+  <span class="count" id="count"></span>
+  <button id="back">Back</button>
+  <button id="next">Next</button>
+  <span id="done"></span>
+  <span style="flex: 1"></span>
+  <button id="download">Download labels</button>
+</header>
+<main>
+  <section class="chat" id="chat"></section>
+  <section class="questions">
+    <p class="hint">Label the highlighted message, the last one, with the turns above it as context. Keys: 1 to 3 for intent, the letter for the topic, Enter or the right arrow for the next chat. Your answers stay in this browser; download them when you are done, or any time.</p>
+    <fieldset id="intent"><legend>Intent</legend></fieldset>
+    <fieldset id="topic"><legend>Topic</legend></fieldset>
+  </section>
+</main>
+<script type="application/json" id="gold-data">{{DATA}}</script>
+<script>
+(() => {
+  const data = JSON.parse(document.getElementById("gold-data").textContent);
+  const KEY = `chatcls-${data.set}`;
+  const saved = JSON.parse(localStorage.getItem(KEY) || "{}");
+  const state = { labels: saved.labels || {}, pos: Math.min(saved.pos || 0, data.items.length - 1) };
+  const letters = "abcdefghijklmnopqrstuvwx";
+  const topics = data.groups.flatMap((g) => g.topics.map((t) => t.name));
+  const $ = (id) => document.getElementById(id);
+  const save = () => localStorage.setItem(KEY, JSON.stringify(state));
+  const words = (name) => name.replace(/_/g, " ");
+
+  function option(group, name, key, text) {
+    const wrap = document.createElement("label");
+    wrap.className = "option";
+    const input = document.createElement("input");
+    Object.assign(input, { type: "radio", name: group, value: name });
+    input.addEventListener("change", () => answer(group, name));
+    const k = document.createElement("span");
+    k.className = "key";
+    k.textContent = key;
+    const b = document.createElement("b");
+    b.textContent = words(name);
+    const d = document.createElement("span");
+    d.className = "def";
+    d.textContent = ` ${text}`;
+    wrap.append(input, " ", k, b, d);
+    return wrap;
+  }
+  data.intents.forEach((i, n) => $("intent").append(option("intent", i.name, String(n + 1), i.text)));
+  for (const g of data.groups) {
+    const h = document.createElement("div");
+    h.className = "group";
+    h.textContent = words(g.name);
+    $("topic").append(h);
+    for (const t of g.topics) $("topic").append(option("topic", t.name, letters[topics.indexOf(t.name)], t.text));
+  }
+
+  function turn(cls, role, text) {
+    const div = document.createElement("div");
+    div.className = `turn ${cls}`;
+    const r = document.createElement("span");
+    r.className = "role";
+    r.textContent = role;
+    div.append(r, text);
+    return div;
+  }
+
+  function render() {
+    const item = data.items[state.pos];
+    const done = Object.values(state.labels).filter((l) => l.intent && l.topic).length;
+    $("count").textContent = `Chat ${state.pos + 1} of ${data.items.length} · ${done} labelled`;
+    $("chat").replaceChildren(...item.context.map((t) => turn(t.role, t.role, t.text)),
+      turn("target", "user · label this message", item.target));
+    $("chat").lastChild.scrollIntoView({ block: "nearest" });
+    const l = state.labels[item.id] || {};
+    for (const input of document.querySelectorAll("input[type=radio]")) input.checked = l[input.name] === input.value;
+    $("done").textContent = l.intent && l.topic ? "done" : "";
+  }
+
+  function answer(group, name) {
+    const id = data.items[state.pos].id;
+    state.labels[id] = { ...(state.labels[id] || {}), [group]: name };
+    save();
+    render();
+  }
+
+  function move(step) {
+    state.pos = Math.max(0, Math.min(data.items.length - 1, state.pos + step));
+    save();
+    render();
+  }
+
+  $("back").addEventListener("click", () => move(-1));
+  $("next").addEventListener("click", () => move(1));
+  document.addEventListener("keydown", (e) => {
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (["1", "2", "3"].includes(e.key)) answer("intent", data.intents[Number(e.key) - 1].name);
+    else if (letters.includes(e.key)) answer("topic", topics[letters.indexOf(e.key)]);
+    else if (e.key === "Enter" || e.key === "ArrowRight") move(1);
+    else if (e.key === "ArrowLeft") move(-1);
+    else return;
+    e.preventDefault();
+  });
+  $("download").addEventListener("click", () => {
+    const labels = Object.fromEntries(Object.entries(state.labels).filter(([, l]) => l.intent && l.topic));
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(new Blob([JSON.stringify({ set: data.set, labeller: "human", labels }, null, 1)], { type: "application/json" }));
+    link.download = `gold-labels-${Object.keys(labels).length}-of-${data.items.length}.json`;
+    link.click();
+  });
+  render();
+})();
+</script>
+</body>
+</html>

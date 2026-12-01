@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable, Iterator
 
-from chatcls import api_run, cells, relabel, rounds, store, wildchat, workflow
+from chatcls import api_run, cells, gold, relabel, rounds, store, wildchat, workflow
 from chatcls.taxonomy import REPO_ROOT, PromptChanged
 
 # The real pools (plan, Global Constraints). One seed serves the sampling and the split.
@@ -74,6 +74,9 @@ def main(argv: list[str] | None = None) -> int:
     pilot.add_argument("--budget", type=float, required=True, help="the most this run may spend, in dollars")
     pilot.add_argument("--workers", type=int, default=8, help="requests at the same time (default 8)")
     commands.add_parser("pilot-compare", help="put each pilot arm next to the current labels")
+    commands.add_parser("gold-page", help="write the hand-labelling page for the pilot set's real WildChat chats")
+    gold_compare = commands.add_parser("gold-compare", help="score each labeller against the hand labels")
+    gold_compare.add_argument("file", type=Path, help="the file the page downloads")
     refresh = commands.add_parser("refresh-runner", help="write an exported round's RUN.html and INSTRUCTIONS.md again "
                                                           "from the current templates; the page's saved progress carries over")
     refresh.add_argument("--round", type=int, help="the round (default: the latest exported)")
@@ -89,7 +92,8 @@ def main(argv: list[str] | None = None) -> int:
     else:
         loop = {"next": _next, "copy": _copy, "ingest": _ingest, "status": _status, "abandon": _abandon,
                 "skip": _skip, "unskip": _unskip, "export": _export, "import": _import, "refresh-runner": _refresh_runner,
-                "api-run": _api_run, "pilot": _pilot, "pilot-compare": _pilot_compare}
+                "api-run": _api_run, "pilot": _pilot, "pilot-compare": _pilot_compare,
+                "gold-page": _gold_page, "gold-compare": _gold_compare}
         try:
             loop[args.command](args)
         except LOOP_ERRORS as error:
@@ -244,6 +248,23 @@ def _pilot_compare(args: argparse.Namespace) -> None:
         for platform, b in m["by_platform"].items():
             print(f"    {platform} (n={b['n']}): intent {pct(b['flash']['intent'])} -> {pct(b['arm']['intent'])}, "
                   f"topic group {pct(b['flash']['topic_group'])} -> {pct(b['arm']['topic_group'])}")
+
+
+def _gold_page(args: argparse.Namespace) -> None:
+    items = gold.gold_items()
+    path = gold.write_page(store.data_dir() / "gold" / "LABEL.html", items)
+    print(f"Wrote {path}: {len(items)} chats. Open it in a browser; the answers stay in that browser until you download them.")
+
+
+def _gold_compare(args: argparse.Namespace) -> None:
+    hand = gold.read_gold(args.file)
+    print(f"{len(hand)} hand labels. Each labeller against them (accuracy, kappa):")
+    for name, s in gold.agreement(hand).items():
+        print(f"  {name} (n={s['intent']['n']}): intent {s['intent']['accuracy']:.0%}, {s['intent']['kappa']:.2f}; "
+              f"topic group {s['topic_group']['accuracy']:.0%}, {s['topic_group']['kappa']:.2f}; "
+              f"24 topics {s['topic']['accuracy']:.0%}")
+    print("The paper (Table 5, 149 WildChat chats): human vs human kappa 0.60 intent, 0.47 topic group; "
+          "gpt-5-mini vs the humans' plurality 0.74 and 0.56.")
 
 
 def _refresh_runner(args: argparse.Namespace) -> None:
