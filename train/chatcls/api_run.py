@@ -113,23 +113,25 @@ def _checker():
     cells: dict[str, dict] = {}
     lock = Lock()
 
-    def check(batch_id: str, record: dict, text: str) -> tuple[bool, str]:
-        """Whether the import would store the reply whole, and if not, why."""
+    def check(batch_id: str, record: dict, text: str) -> tuple[bool, str, int]:
+        """Whether the import would store the reply whole, why not, and how much of it the import would store (a
+        label reply's valid rows, a generator reply's complete cells; -1 when it would store nothing)."""
         if not text.strip():
-            return False, "empty reply"
+            return False, "empty reply", -1
         if record["kind"] == "label":
             reply = parse_label_reply(text, batch_id, len(record["item_ids"]))
             if reply.fatal:
-                return False, reply.fatal
+                return False, reply.fatal, -1
             missing = len(record["item_ids"]) - len(reply.rows)
-            return missing == 0, f"{missing} items without a valid row" if missing else ""
+            return missing == 0, f"{missing} items without a valid row" if missing else "", len(reply.rows)
         with lock:
             if record["cells"] not in cells:
                 cells[record["cells"]] = {row["cell_id"]: row for row in store.read_records(record["cells"])}
         reply = parse_gen_reply(text, batch_id, [cell_from_dict(cells[record["cells"]][c]) for c in record["cell_ids"]])
         if reply.fatal:
-            return False, reply.fatal
-        return not reply.incomplete_cells, f"{len(reply.incomplete_cells)} cells incomplete" if reply.incomplete_cells else ""
+            return False, reply.fatal, -1
+        incomplete = len(reply.incomplete_cells)
+        return not incomplete, f"{incomplete} cells incomplete" if incomplete else "", len(record["cell_ids"]) - incomplete
 
     return check
 
@@ -211,7 +213,7 @@ def run(folder: Path, budget: float, post=post, key: str | None = None, now=lamb
             choice = (response.get("choices") or [{}])[0]
             text = (choice.get("message") or {}).get("content") or ""
             spent = cost(response.get("usage") or {}, when)
-            ok, why = check(batch_id, record, text)
+            ok, why, _ = check(batch_id, record, text)
             n = len(tries.get(batch_id, [])) + 1
             (api_dir / f"{batch_id}.{n}.txt").write_text(text, encoding="utf-8")
             entry = {"id": batch_id, "try": n, "ok": ok, "why": why, "finish_reason": choice.get("finish_reason"),
@@ -231,20 +233,24 @@ def run(folder: Path, budget: float, post=post, key: str | None = None, now=lamb
     failed = [b for b in todo if finished(b) and not any(entry["ok"] for entry in tries[b])]
     file = None
     if not only and not unfinished and all(finished(b) for b in ids):
-        file = _write_file(folder, meta["round"], ids, tries, api_dir)
+        file = _write_file(folder, meta["round"], ids, tries, api_dir, check)
     this_run = [e for b in todo for e in tries.get(b, [])]
     return {"file": file, "cost": money["spent"], "unfinished": unfinished, "failed": failed,
             "sent": sum(len(tries.get(b, [])) for b in todo), "ok_first": sum(1 for e in this_run if e["try"] == 1 and e["ok"]),
             "retried": sum(1 for b in todo if len(tries.get(b, [])) > 1)}
 
 
-def _write_file(folder: Path, k: int, ids: list[str], tries: dict[str, list[dict]], api_dir: Path) -> Path:
-    """The replies file: MODEL line, then each batch's replies in try order, or REFUSED,<id> when none had text."""
+def _write_file(folder: Path, k: int, ids: list[str], tries: dict[str, list[dict]], api_dir: Path, check) -> Path:
+    """The replies file: MODEL line, then each batch's replies, the one the import would store the most of last (the
+    import tries a batch's copies from the last, and stores the first it can read), or REFUSED,<id> when none had
+    text. The replies are judged again here, so a parser that has learnt more since they came back counts."""
     models = Counter(entry["model"] for b in ids for entry in tries[b] if entry.get("model"))
     parts = [f"MODEL: api.deepseek.com {models.most_common(1)[0][0] if models else MODEL}\n\n"]
     for batch_id in ids:
+        record = store.load_manifest(batch_id)
         texts = [(api_dir / f"{batch_id}.{entry['try']}.txt").read_text(encoding="utf-8") for entry in tries[batch_id]]
-        texts = [text.rstrip("\n") for text in texts if text.strip()]
+        texts = sorted((text for text in texts if text.strip()), key=lambda text: check(batch_id, record, text)[2])
+        texts = [text.rstrip("\n") for text in texts]
         parts += [f"{text}\n\n" for text in texts] if texts else [f"REFUSED,{batch_id}\n\n"]
     path = folder / f"round-{k}-replies-api.md"
     tmp = path.with_name(f".{path.name}.tmp")

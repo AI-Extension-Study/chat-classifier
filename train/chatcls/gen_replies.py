@@ -25,6 +25,7 @@ _TURN = re.compile(r"\[(user|assistant)\]:(?=\s|$)", re.IGNORECASE)
 _NUMBER = re.compile("[0-9]+")    # not int() alone, which also takes "+1", "1_0" and non-ASCII digits
 _BACKTICKS = re.compile("`+")
 _NO_END = "no END, line after the BATCH, line, so the reply may have been cut off"
+CLOSING_DROPPED = "its closing [assistant] turn was dropped, since a conversation ends with the user's last message"
 
 
 @dataclass(frozen=True)
@@ -53,6 +54,7 @@ class _Version:
     platform: str
     chat: GenChat | None        # None for a SKIP line and for an invalid block
     problem: str | None         # why the block is not a valid version
+    note: str | None = None     # a warning about a valid version, such as a dropped closing [assistant] turn
 
 
 def parse_gen_reply(text: str, expected_batch_id: str, cells: Sequence[Cell]) -> GenReply:
@@ -62,7 +64,8 @@ def parse_gen_reply(text: str, expected_batch_id: str, cells: Sequence[Cell]) ->
     block or a SKIP line; otherwise it is listed in incomplete_cells and none of its chats is
     returned. Order is not enforced, since every block names its cell and platform. A block is valid
     when its END marker names its own cell and platform, nothing but blank lines comes before its
-    first turn, every turn has text, and it starts and ends with a [user] turn. Inside a block, only
+    first turn, every turn has text, and it starts with a [user] turn. It must end with the user's last
+    message: closing [assistant] turns are dropped, with a warning, and the version is kept. Inside a block, only
     END,<digits> or a CHAT or SKIP line naming a cell of the batch and a known platform ends it early;
     other lines are chat text. A turn outside any block, or the most recent version's END marker
     coming again after lines outside any block, makes that version invalid, since its block may have
@@ -123,6 +126,8 @@ def parse_gen_reply(text: str, expected_batch_id: str, cells: Sequence[Cell]) ->
                 skips.append((cell.cell_id, platform))
             else:
                 chats.append(version.chat)
+                if version.note:
+                    warnings.append(f"{cell.cell_id} {platform}: {version.note}")
                 warnings += _length_warnings(version.chat, cell.messages[platform])
     return GenReply(batch_id, chats, skips, incomplete, errors, warnings, None, ended)
 
@@ -201,9 +206,9 @@ def _read(lines: list[str], start: int, cells: set[str]) -> tuple[list[_Version]
             if closes != (cell, platform):
                 versions.append(_Version(opened, cell, platform, None, f"it is closed by {stripped}"))
                 continue
-            turns, problem = _turns(body)
+            turns, problem, dropped = _turns(body)
             chat_found = None if problem else GenChat(cell, platform, turns)
-            versions.append(_Version(opened, cell, platform, chat_found, problem))
+            versions.append(_Version(opened, cell, platform, chat_found, problem, CLOSING_DROPPED if dropped and not problem else None))
         elif skip:
             versions.append(_Version(line_no, skip.group(1).lower(), skip.group(2).lower(), None, None))
         elif block is not None:
@@ -223,8 +228,10 @@ def _names_a_version(marker: re.Match | None, cells: set[str]) -> bool:
     return marker is not None and marker.group(1).lower() in cells and marker.group(2).lower() in PLATFORMS
 
 
-def _turns(lines: list[str]) -> tuple[tuple[Turn, ...], str | None]:
-    """A block's turns, and what makes it an invalid version, if anything.
+def _turns(lines: list[str]) -> tuple[tuple[Turn, ...], str | None, bool]:
+    """A block's turns, what makes it an invalid version, if anything, and whether closing [assistant] turns were
+    dropped. A conversation ends with the user's last message, the one a label is for; a chatbot that answers it
+    anyway (DeepSeek often does) loses that answer, and the user's messages stay as written.
 
     A turn runs from its [user]: or [assistant]: line to the next one. Its text keeps its inner lines
     as written, so pasted code keeps its indentation, and is stripped at both ends.
@@ -239,18 +246,19 @@ def _turns(lines: list[str]) -> tuple[tuple[Turn, ...], str | None]:
         elif texts:
             texts[-1].append(line)
         elif line.strip():
-            return (), f"text before its first turn: {line.strip()}"
+            return (), f"text before its first turn: {line.strip()}", False
     turns = tuple(Turn(role, "\n".join(text).strip()) for role, text in zip(roles, texts))
     if not turns:
-        return (), "it has no turns"
+        return (), "it has no turns", False
     empty = [k for k, turn in enumerate(turns, 1) if not turn.text]
     if empty:
-        return turns, f"turn {empty[0]} has no text"
+        return turns, f"turn {empty[0]} has no text", False
     if turns[0].role != "user":
-        return turns, "it starts with an [assistant] turn, not a [user] turn"
-    if turns[-1].role != "user":
-        return turns, "it ends with an [assistant] turn; it must end with the user's last message"
-    return turns, None
+        return turns, "it starts with an [assistant] turn, not a [user] turn", False
+    dropped = False
+    while turns[-1].role != "user":     # ends, since the first turn is a [user] turn
+        turns, dropped = turns[:-1], True
+    return turns, None, dropped
 
 
 def _length_warnings(chat: GenChat, wanted: tuple[int, int]) -> list[str]:

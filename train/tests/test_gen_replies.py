@@ -21,10 +21,26 @@ def test_incomplete_cell_dropped():
     r = parse_gen_reply(cut_block(REPLY, "c0002", "claude"), "gen-smoke-test-1", SMOKE_CELLS)
     assert r.incomplete_cells == ["c0002"] and {c.cell_id for c in r.chats} == {"c0001"}
 
-def test_chat_must_end_on_user_and_platform_must_be_known():
-    bad = REPLY.replace("[user]: caffeine cut off time better sleep\n", "").replace("<<<CHAT c0001 gemini>>>", "<<<CHAT c0001 bard>>>")
+def test_platform_must_be_known():
+    bad = REPLY.replace("<<<CHAT c0001 gemini>>>", "<<<CHAT c0001 bard>>>")
     r = parse_gen_reply(bad, "gen-smoke-test-1", SMOKE_CELLS)
-    assert set(r.incomplete_cells) == {"c0001", "c0002"} and len(r.errors) >= 2
+    assert r.incomplete_cells == ["c0001"] and len(r.errors) >= 1
+
+def test_a_closing_assistant_turn_is_dropped_with_a_warning_and_the_cell_kept():
+    # A conversation must end with the user's last message (the one labelled). A chatbot that answers it anyway
+    # (DeepSeek often does) loses that answer; the user's messages stay as written.
+    marker = "<<<END c0002 ai_mode>>>"
+    r = parse_gen_reply(REPLY.replace(marker, "[assistant]: here is a closing answer\n" + marker, 1), "gen-smoke-test-1", SMOKE_CELLS)
+    assert r.incomplete_cells == [] and len(r.chats) == 8
+    chat = next(c for c in r.chats if (c.cell_id, c.platform) == ("c0002", "ai_mode"))
+    plain = next(c for c in parse_gen_reply(REPLY, "gen-smoke-test-1", SMOKE_CELLS).chats if (c.cell_id, c.platform) == ("c0002", "ai_mode"))
+    assert chat.turns == plain.turns and chat.turns[-1].role == "user"
+    assert "c0002 ai_mode: its closing [assistant] turn was dropped, since a conversation ends with the user's last message" in r.warnings
+
+def test_a_version_that_starts_with_an_assistant_turn_is_still_invalid():
+    marker = "<<<CHAT c0002 ai_mode>>>\n"
+    r = parse_gen_reply(REPLY.replace(marker, marker + "[assistant]: hello first\n", 1), "gen-smoke-test-1", SMOKE_CELLS)
+    assert r.incomplete_cells == ["c0002"]
 
 def test_gen_tolerates_noise():
     noisy = "Sure!\n```\n" + REPLY.replace("\n", "\r\n") + "```\n"

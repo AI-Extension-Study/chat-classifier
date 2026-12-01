@@ -143,7 +143,7 @@ def _report_lines(report: dict) -> list[str]:
         lines.append(f"Set aside, not back in the queue: {', '.join(report['set_aside'])} (./bin/paste unskip ID "
                      "puts one back)")
     for title, found in (("Errors in the reply (nothing from these lines was stored):", report["errors"]),
-                         ("Length warnings (the chats were kept):", report["warnings"])):
+                         ("Warnings (the chats were kept):", report["warnings"])):
         if found:
             lines += [title, *(f"  {line}" for line in found)]
     return lines
@@ -207,8 +207,8 @@ def _api_run(args: argparse.Namespace) -> None:
     print(f"Replies so far: {out['sent']} ({out['ok_first']} good at the first try this run, {out['retried']} batches sent "
           f"twice). This run cost ${out['cost']:.4f}.")
     if out["failed"]:
-        print(f"No reply the import can store whole after {api_run.TRIES} tries: {', '.join(out['failed'])}. They go in the "
-              "file anyway; the import refuses them, and they come back in the next round.")
+        print(f"No reply stored whole after {api_run.TRIES} tries: {', '.join(out['failed'])}. Their best try goes in the file "
+              "last: the import stores what is whole in it (valid rows, complete cells), and the rest comes back next round.")
     if out["unfinished"]:
         print(f"Unfinished (budget, or the API kept failing): {', '.join(out['unfinished'])}. Run again to finish them.")
     if out["file"]:

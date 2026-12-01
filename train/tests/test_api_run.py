@@ -123,6 +123,16 @@ def test_two_bad_replies_go_in_the_file_for_the_import_to_refuse_and_an_empty_on
     assert out["failed"] == ["L0001", "L0002"]
 
 
+def test_the_best_try_goes_last_in_the_file_since_the_import_tries_the_last_first(round_1):
+    partial = "BATCH,L0001\n1,0,asking,specific_info\n2,0,asking,not_a_topic\nEND,2"     # one valid row of two
+    fake = FakeApi({"L0001": [partial, "nothing useful"]})
+    out = run(round_1, fake)
+    text = out["file"].read_text(encoding="utf-8")
+    assert text.index("nothing useful") < text.index(partial)
+    rounds.import_file(out["file"])
+    assert len([l for l in store.read_labels() if l.batch_id == "L0001"]) == 1
+
+
 def test_transient_errors_are_retried_and_do_not_use_a_try(round_1):
     fake = FakeApi({"G0001": [api_run.ApiError(429, "slow down", fatal=False), api_run.ApiError(None, "timed out", fatal=False)]})
     out = run(round_1, fake)
