@@ -8,7 +8,7 @@ Credits: real chats come from WildChat-1M (Zhao et al. 2024, `allenai/WildChat-1
 
 ## Labelling
 
-Every label and every synthetic chat comes from ChatGPT's Instant model on chatgpt.com, each batch in a new temporary chat (user, 2026-12-01). A Claude Code session with Claude in Chrome runs the batches, with the round folder's `run.sh`; Claude only moves text between the folder and ChatGPT, and never labels or writes a chat. Never an API. `./bin/paste` runs everything below.
+Every label and every synthetic chat comes from ChatGPT's Instant model on chatgpt.com, each batch in a new temporary chat (user, 2026-12-01). Claude in Chrome runs the batches from the round folder's runner page, `RUN.html`; Claude only moves text between the page and ChatGPT by the clipboard, and never labels or writes a chat. Never an API. `./bin/paste` runs everything below.
 
 ### One-time setup
 
@@ -24,8 +24,8 @@ A frozen pool is never rewritten; `data/MANIFEST.json` records its sha256, and e
 The work goes in rounds of three steps:
 
 1. `./bin/paste export` writes a folder, `data/exports/round-<k>/`, with every batch that can be made now. `--out DIR` writes it to DIR instead. A folder that exists is refused, never overwritten.
-2. Paste the folder's `INSTRUCTIONS.md` into a Claude Code session with Claude in Chrome, on a Mac whose Chrome is signed in to ChatGPT. The session sends each batch to ChatGPT's Instant model in a new temporary chat, and the folder's `run.sh` collects every reply in the folder's `replies.md`, whose first line is `MODEL: chatgpt.com <the model menu's name>`. A batch ChatGPT refused gets a line `REFUSED,<id>`, or `REFUSED,<id>,<n>` when ChatGPT names the item or cell it will not do.
-3. `./bin/paste import data/exports/round-<k>/replies.md` stores every reply in that file and prints one summary. Any file in that format works: `import FILE`.
+2. Open the folder's `RUN.html` in Chrome (signed in to ChatGPT), and paste the folder's `INSTRUCTIONS.md` into Claude in Chrome. Claude sends each batch to ChatGPT's Instant model in a new temporary chat and pastes each reply back into the page, which checks it. At the end the page downloads `round-<k>-replies-<n>-of-<n>.md` to the Downloads folder: first line `MODEL: chatgpt.com <the model menu's name>`, then the replies, and a line `REFUSED,<id>` for a batch ChatGPT refused, or `REFUSED,<id>,<n>` when ChatGPT names the item or cell it will not do.
+3. `./bin/paste import ~/Downloads/round-<k>-replies-<n>-of-<n>.md` stores every reply in that file and prints one summary. Any file in that format works: `import FILE`.
 
 It takes two or three rounds. At the sizes in `batching.json`, with every reply good, they hold 314, 147 and 9 batches (measured on copies of the frozen pools, 2026-12-01):
 
@@ -37,8 +37,8 @@ It takes two or three rounds. At the sizes in `batching.json`, with every reply 
 
 | File | What |
 |---|---|
-| `INSTRUCTIONS.md` | the prompt to paste into the Claude Code session: `train/config/export-instructions.md` with the round's numbers and the folder's path |
-| `run.sh` | the session's file and clipboard work (`train/config/round-run.sh`, below) |
+| `INSTRUCTIONS.md` | the prompt to paste into Claude in Chrome: `train/config/export-instructions.md` with the round's numbers and the page's `file://` address |
+| `RUN.html` | the runner page, with every batch of the round in it (`train/runner/`, below) |
 | `ALL.md` | every batch, generator batches first, each between `===== BEGIN <id> =====` and `===== END <id> =====` lines |
 | `batches/<id>.txt` | each batch's paste, a byte copy of `data/batches/<id>.txt` |
 | `round.json` | the round number, when it was made, the batch ids by kind and the batch sizes |
@@ -53,10 +53,11 @@ An import counts as its round coming back only if it names a batch that is out. 
 
 `data/imports/` keeps a byte copy of every imported file, and `data/rounds.jsonl` logs every export and import.
 
-### run.sh
+### The runner page
 
-The session never holds a batch or a reply in its own context: `./run.sh copy ID` puts a batch on the clipboard, checks the clipboard holds exactly its bytes, and prints how long the pasted text should be and its last line, so the session can check the message box. `./run.sh save ID` takes the reply off the clipboard after ChatGPT's copy button, and stores it in `replies.md` only if it has the line `BATCH,ID`. It refuses an empty clipboard, one still holding a batch, and a reply to another batch. A reply with no `END,<n>` line yet is kept as a part, so a reply in several code blocks, or continued after `continue`, is joined, without its repeated BATCH line; code fence lines are dropped. A stored reply whose rows (or chats and SKIP lines, four versions a cell) do not match the batch, or its END count, goes back in the queue for one more try in a new chat, and both copies stay in `replies.md` for the import to choose from. `drop` throws away a cut-off reply, and after a batch's second try `drop` records `REFUSED,<id>` instead. `next` hands out the batches in order, `status` counts them and times them, and `largest` names the largest label batch, which the session sends first to find out whether ChatGPT takes a paste that long. State is in the folder's `.run/` and the log in `run-log.tsv`, so a session that stops can go on. `./run.sh help` lists every command. Bash 3.2 and macOS tools only; `train/tests/test_round_run.py` runs it with the clipboard faked.
+`RUN.html` is one self-contained page: the round's batches as JSON, and `train/runner/core.mjs` (the logic) and `ui.js` (buttons, paste boxes, storage) inlined. It never shows a batch or a reply. "Copy next batch" puts the next batch on the clipboard and says how long it is and the line ChatGPT's message box should end with; the largest label batch goes first, to find out at once whether ChatGPT takes a paste that long. A reply pasted into the reply box is read the way the import reads it, and stored only under a batch in flight whose `BATCH,<id>` line it has; an empty paste, the batch itself, an old reply and a reply to two batches at once are refused. A reply with no `END,<n>` line yet is kept as a part, so a reply in several code blocks, or continued after `continue`, is joined, without its repeated BATCH line; code fence lines and text before the BATCH line are dropped. Two batches can be in flight, and each reply is filed under the batch it names; a part that names no batch goes to the one batch waiting for more, or the page asks which. A reply whose rows (or chats and SKIP lines, four versions a cell) do not match the batch, or its END count, goes back in the queue for one more try in a new chat, and both copies go in the file for the import to choose from. Drop throws away a cut-off reply, and after a batch's second try records `REFUSED,<id>` instead; Refused records `REFUSED,<id>` or `REFUSED,<id>,<n>`; Release frees a batch without using up a try. After a stored reply, a Drop or a Refused, the page puts the next batch on the clipboard itself. The state is kept in the browser's IndexedDB, so a reload or a closed tab loses nothing. "Download replies" saves the file as `round-<k>-replies-<done>-of-<total>.md`.
 
+Tests: `node --test train/runner/` (pytest runs it when node is installed), and `test_rounds.py` runs an exported page's batches through `core.mjs` with good replies and imports the file.
 ### One batch at a time
 
 `next` and `ingest` run the same work one batch at a time, through the clipboard:
