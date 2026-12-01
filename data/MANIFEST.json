@@ -1,6 +1,6 @@
 {
   "cells": {
-    "cell_values_sha256": "2684138d6019ac39ed2d7e57dec9535edd2786e86a953d4d0ffa2fe9ab19ae7e",
+    "cell_values_sha256": "c8e7d858d34f2dafe22b7902b85f10b3278a84a7464c188f1f044384ac0bb452",
     "platform_lengths_sha256": "cb5205475f0cf6e7bef0630fbecfe4e6d369c8aae91f5a71513d2c5694345d2d",
     "pool_sizes": {
       "cells-test": 1000,
@@ -17,11 +17,11 @@
   "pools": {
     "cells-test": {
       "n": 1000,
-      "sha256": "1dbd2137e47d7b0d9c822fb61a0cef8a8a6d3bb72f4e43465769b0ca69bbc4c6"
+      "sha256": "4200fef9d52637394232e4c252bf886847541335abb82b6fb0c2876cf2953498"
     },
     "cells-train": {
       "n": 400,
-      "sha256": "d6b8096c1c4ef7202b5c05295006e9fa1c5b246b9bab6a457f956f3a03e79c27"
+      "sha256": "00a4bc121cb9c60fd81377edbda089e611d371812b40af46902c6a0d267201e1"
     },
     "real-test": {
       "n": 4000,

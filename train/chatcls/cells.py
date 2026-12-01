@@ -5,7 +5,10 @@ and a life area), a style, and for each platform the number of user messages and
 make_cells draws them from train/config/cell_values.json and train/config/platform_lengths.json.
 In cell_values.json, test_group_weights are the topic group shares in the paper's Section 5.2;
 work_prob_by_group and intent_by_group were set by hand to vary the chats, and the labeller decides
-the real labels. render_cell writes the format of taxonomy/generate-batch-smoke-test.txt.
+the real labels. occupation_rules and educations_by_age were set by hand so that a person's job, age
+and schooling fit together: each occupation's allowed educations (mostly a floor), age bands for the
+students and the jobs that need a graduate degree, and no graduate degree at 18-24. render_cell
+writes the format of taxonomy/generate-batch-smoke-test.txt.
 """
 
 import bisect
@@ -69,24 +72,31 @@ def make_cells(n: int, split: str, seed: int, values: dict, lengths: dict) -> li
     values is cell_values.json and lengths is platform_lengths.json, both parsed. Train categories
     come from shuffled rounds of the 24, so each appears floor(n/24) or ceil(n/24) times; test
     categories take a group by test_group_weights, then a category uniformly within it. Purpose and
-    intent are drawn by the group's weights; the person, life area and style uniformly from their
-    lists, which for occupations, life areas and styles are the split's own. Each platform's user
-    messages and words come from its quantiles: u from U(0.05, 0.95), interpolated linearly between
-    the quantile points, then rounded and clamped to 1-6 messages and 2-300 words, by two independent
-    draws. Raises ValueError if a platform's quantiles are null or missing.
+    intent are drawn by the group's weights. The person is drawn so that the parts fit together: the
+    occupation uniformly from the split's list, then the age uniformly from the ages its
+    occupation_rules entry allows (all, if it names none), then the education uniformly from those
+    that entry allows at that age under educations_by_age; region and comfort with technology
+    uniformly. The life area and style are drawn uniformly from the split's lists. Each platform's
+    user messages and words come from its quantiles: u from U(0.05, 0.95), interpolated linearly
+    between the quantile points, then rounded and clamped to 1-6 messages and 2-300 words, by two
+    independent draws. Raises ValueError if a platform's quantiles are null or missing, or if the
+    persona table leaves an occupation or one of its ages with nothing to draw.
     """
     if split not in _ID_PREFIX:
         raise ValueError(f"split {split!r} is not train or test")
     quantiles = {platform: (_quantiles(lengths, "user_messages_per_chat", platform),
                             _quantiles(lengths, "words_per_user_message", platform)) for platform in PLATFORMS}
+    personas = _persona_table(values)
     rng = random.Random(seed)
     train_categories = _train_categories(n, rng) if split == "train" else []
     cells = []
     for k in range(n):
         category = train_categories[k] if split == "train" else _test_category(rng, values["test_group_weights"])
         group = GROUP_OF[category]
-        person = Person(rng.choice(values["ages"]), rng.choice(values["occupations"][split]),
-                        rng.choice(values["educations"]), rng.choice(values["regions"]), rng.choice(values["techs"]))
+        occupation = rng.choice(values["occupations"][split])
+        age = rng.choice(list(personas[occupation]))
+        education = rng.choice(personas[occupation][age])
+        person = Person(age, occupation, education, rng.choice(values["regions"]), rng.choice(values["techs"]))
         purpose = "work" if rng.random() < values["work_prob_by_group"][group] else "non_work"
         intent = _weighted(rng, INTENTS, values["intent_by_group"][group])
         need = Need(purpose, intent, category, rng.choice(values["life_areas"][split]))
@@ -95,6 +105,39 @@ def make_cells(n: int, split: str, seed: int, values: dict, lengths: dict) -> li
                     for platform, (per_chat, per_message) in quantiles.items()}
         cells.append(Cell(f"{_ID_PREFIX[split]}{k + 1:05d}", split, person, need, style, messages))
     return cells
+
+
+def _persona_table(values: dict) -> dict[str, dict[str, list[str]]]:
+    """occupation -> {age: the educations a person of that occupation and age may have}, from
+    occupation_rules and educations_by_age, for every occupation of both splits. Ages and educations
+    keep the order of values["ages"] and values["educations"], so the file's list order never decides
+    which draw gives which value.
+
+    Raises ValueError for an occupation with no rule or a rule for no occupation, an age or education
+    that is not in the lists, or an allowed age at which the occupation has no education left.
+    """
+    rules, by_age = values["occupation_rules"], values["educations_by_age"]
+    occupations = values["occupations"]["train"] + values["occupations"]["test"]
+    if sorted(rules) != sorted(occupations):
+        raise ValueError("occupation_rules must have one entry per occupation; check "
+                         + ", ".join(sorted(set(rules) ^ set(occupations))))
+    ages_named = set(by_age) | {age for rule in rules.values() for age in rule.get("ages", [])}
+    educations_named = {e for rule in rules.values() for e in rule["educations"]}
+    educations_named |= {e for allowed in by_age.values() for e in allowed}
+    unknown = (ages_named - set(values["ages"])) | (educations_named - set(values["educations"]))
+    if unknown:
+        raise ValueError(f"occupation_rules or educations_by_age name values not in the lists: {', '.join(sorted(unknown))}")
+    table = {}
+    for occupation in occupations:
+        rule = rules[occupation]
+        ages = rule.get("ages", values["ages"])
+        table[occupation] = {age: [e for e in values["educations"]
+                                   if e in rule["educations"] and e in by_age.get(age, values["educations"])]
+                             for age in values["ages"] if age in ages}
+        empty = [age for age, educations in table[occupation].items() if not educations]
+        if empty or not table[occupation]:
+            raise ValueError(f"occupation_rules: {occupation} has no education allowed at {', '.join(empty) or 'any age'}")
+    return table
 
 
 def _quantiles(lengths: dict, key: str, platform: str) -> list[tuple[float, float]]:

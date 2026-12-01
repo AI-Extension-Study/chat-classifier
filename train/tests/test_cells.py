@@ -146,3 +146,50 @@ def test_cli_freezes_both_cell_pools_and_records_their_inputs(tmp_path, monkeypa
     assert "cells-train (30 cells)" in capsys.readouterr().out
     with pytest.raises(store.PoolExists):
         cli.main(["cells"])
+
+# Personas: occupation_rules gives each occupation its educations, and the occupations tied to an age their
+# age bands; educations_by_age keeps a graduate degree away from 18-24.
+
+def allowed_educations(values, occupation, age):
+    rule = values["occupation_rules"][occupation]
+    if age not in rule.get("ages", values["ages"]):
+        return set()
+    return set(rule["educations"]) & set(values["educations_by_age"].get(age, values["educations"]))
+
+def test_no_cell_breaks_the_persona_table():
+    for n, split, seed in ((400, "train", 1), (1000, "test", 2)):       # the sizes and seeds cli.CELL_POOLS freezes
+        cells = make_cells(n, split, seed, VALUES, LENGTHS)
+        for c in cells:
+            assert c.person.education in allowed_educations(VALUES, c.person.occupation, c.person.age), c.person
+            assert not (c.person.age == "18-24" and c.person.education == "graduate degree")
+        # Every occupation, age and education still turns up.
+        assert {c.person.occupation for c in cells} == set(VALUES["occupations"][split])
+        assert {c.person.age for c in cells} == set(VALUES["ages"]) and {c.person.education for c in cells} == set(VALUES["educations"])
+
+def test_the_persona_table_covers_every_occupation_and_age():
+    rules = VALUES["occupation_rules"]
+    occupations = VALUES["occupations"]["train"] + VALUES["occupations"]["test"]
+    assert sorted(rules) == sorted(occupations)
+    assert VALUES["educations_by_age"] == {"18-24": ["high school diploma", "some college", "bachelor's degree"]}
+    for occupation, rule in rules.items():
+        assert set(rule) in ({"educations"}, {"educations", "ages"}) and rule["educations"], occupation
+        assert len(set(rule["educations"])) == len(rule["educations"]) and set(rule["educations"]) <= set(VALUES["educations"])
+        assert len(set(rule.get("ages", []))) == len(rule.get("ages", [])) and set(rule.get("ages", [])) <= set(VALUES["ages"])
+        for age in rule.get("ages", VALUES["ages"]):
+            assert allowed_educations(VALUES, occupation, age), (occupation, age)
+    # The five students are tied to the ages students have; no student is 55 or older.
+    students = [o for o in occupations if "student" in o]
+    assert len(students) == 5 and all("ages" in rules[o] and not {"55-64", "65+"} & set(rules[o]["ages"]) for o in students)
+
+@pytest.mark.parametrize("change", [
+    lambda v: v["occupation_rules"].pop("plumber"),                                  # an occupation with no rule
+    lambda v: v["occupation_rules"]["plumber"]["educations"].append("doctorate"),   # an education not in the list
+    lambda v: v["occupation_rules"]["plumber"].update(ages=["70-79"]),              # an age not in the list
+    lambda v: v["occupation_rules"]["plumber"].update(educations=["graduate degree"]),  # nothing allowed at 18-24
+    lambda v: v["occupation_rules"].update(astronaut={"educations": ["graduate degree"]}),  # a rule for no occupation
+])
+def test_make_cells_refuses_a_persona_table_with_a_gap(change):
+    values = json.loads(json.dumps(VALUES))
+    change(values)
+    with pytest.raises(ValueError):
+        make_cells(10, "test", 2, values, LENGTHS)
