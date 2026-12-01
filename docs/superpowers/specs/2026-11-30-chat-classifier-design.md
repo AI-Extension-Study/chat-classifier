@@ -4,7 +4,7 @@
 
 ## What this is for
 
-The study records participants' chats on ChatGPT, Gemini, Claude and Google AI Mode without their text (IRB: researchers never read chat text). We want to know which chatbot people use for which kinds of task. This repo builds a small classifier that labels each user message with three category sets from Chatterji et al. (2025), "How People Use ChatGPT", NBER w34255 (`misc/w34255.pdf` in the home), so our numbers can be read next to that paper's. The classifier runs in the participant's browser and only labels leave it.
+The study records participants' chats on ChatGPT, Gemini, Claude and Google AI Mode without their text (IRB: researchers never read chat text). We want to know which chatbot people use for which kinds of task. This repo builds a small classifier that labels each user message with two category sets from Chatterji et al. (2025), intent and topic group (the paper's third, work or not, was dropped; see Scope), "How People Use ChatGPT", NBER w34255 (`misc/w34255.pdf` in the home), so our numbers can be read next to that paper's. The classifier runs in the participant's browser and only labels leave it.
 
 The main use is a comparison across platforms (platform by task). That makes per-platform accuracy the central requirement: if the classifier is worse on Gemini chats than on ChatGPT chats, part of any Gemini/ChatGPT difference is measurement. Some arms sharpen this: MainSurvey SwitchToGemini blocks ChatGPT and Claude, SwitchToChatGPT blocks Gemini and Claude, and the EC Switch arms pay people to use Edge or Chrome (home `docs/repos/AI-extension-testing.md:112-116`).
 
@@ -14,11 +14,12 @@ v1 labels each user message with:
 
 | Classifier | Labels | Paper source |
 |---|---|---|
-| Work | `work`, `non_work` | Appendix A.1 |
 | Intent | `asking`, `doing`, `expressing` | Appendix A.2 |
 | Topic | `writing`, `practical_guidance`, `technical_help`, `multimedia`, `seeking_information`, `self_expression`, `other_unknown` | Appendix A.3 (24 categories), grouped by Table 3 |
 
-English only. Out of scope for v1: the 24 fine topics as an output, O*NET work activities, interaction quality, and wiring the classifier into the crawlers and the extension (a separate project once v1 passes; see Later).
+Work dropped (user, 2026-12-01): the paper's work/non-work label is not a v1 output. Measured on the DeepSeek labels: when the labeller's first answer was `work`, a second labelling of the same chat said `non_work` 40% of the time (kappa 0.53, against 0.80 for intent and 0.83 for topic group), and only 44% of synthetic chats written as work were labelled work. Much of that looks inherent, since a message often does not show whether it is for the person's job. The work labels stay in `data/labels.jsonl` (the label prompt is the paper's, pinned, and asks for all three), but no classifier is trained on them and no result reports them. This drops the comparison with the paper's headline work share.
+
+English only. Out of scope for v1: work or not, the 24 fine topics as an output, O*NET work activities, interaction quality, and wiring the classifier into the crawlers and the extension (a separate project once v1 passes; see Later).
 
 Any of these makes v1 a failure even if it runs:
 
@@ -70,7 +71,7 @@ Topic granularity. The user chose the 7 groups. The labeller still answers the p
 
 A chat is an ordered list of turns `{role: 'user' | 'assistant', text}`. Each user message is classified with up to 10 preceding turns as context, each cut at 5,000 characters, as in the paper.
 
-The package returns each user message's three labels, and per chat: for each classifier, the count of each label over the chat's user messages; the three labels of the first user message; the number of user messages; how many were skipped (empty, or not English); and the classifier version. Per-message labels make joint breakdowns possible (topic among work messages, topic by intent: the paper's Figures 8, 10, 11 and 13). Which of these forms goes into the upload, and whether per-chat probability sums go too, is decided in the integration project under the IRB rule; the package supports all of them so that choice does not force a second data-format bump.
+The package returns each user message's two labels, and per chat: for each classifier, the count of each label over the chat's user messages; the two labels of the first user message; the number of user messages; how many were skipped (empty, or not English); and the classifier version. Per-message labels make joint breakdowns possible (topic by intent). Which of these forms goes into the upload, and whether per-chat probability sums go too, is decided in the integration project under the IRB rule; the package supports all of them so that choice does not force a second data-format bump.
 
 The English check runs in the browser and is a cheap heuristic (for example, the share of letters that are Latin and the share of tokens found in the vocabulary), tuned against WildChat's `language` field. Skipped messages are counted, never guessed.
 
@@ -150,7 +151,7 @@ Benchmark: time per message, load time and memory, in Node and in a real Chromiu
 
 ### Evaluation and the bar
 
-Reference labels: the pasted-chatbot labels on the frozen test sets. Reported for each classifier, overall and per platform: accuracy, Cohen's κ, the labels' own test-retest κ, per-label precision and recall, the confusion matrix, and each label's share error (its share under the model minus its share under the reference labels) with 90% bootstrap intervals by conversation. Joint shares (topic within work messages, topic by intent, intent by work) are reported the same way.
+Reference labels: the pasted-chatbot labels on the frozen test sets. Reported for each classifier, overall and per platform: accuracy, Cohen's κ, the labels' own test-retest κ, per-label precision and recall, the confusion matrix, and each label's share error (its share under the model minus its share under the reference labels) with 90% bootstrap intervals by conversation. Joint shares (topic by intent) are reported the same way.
 
 Items and cells that the labelling loop sets aside (no valid label or chat in two replies, or skipped by hand) are counted per pool and reported with the evaluation, because they are a selection on the frozen test samples. They are read with `workflow.set_aside()`, which joins the manual skips in `data/set_aside.jsonl` with the set-asides by two strikes on the closed batch records; the file alone misses the second kind.
 

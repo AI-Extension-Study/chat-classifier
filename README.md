@@ -1,6 +1,6 @@
 # chat-classifier
 
-A small classifier that runs in a study participant's browser and labels each user message of a chat with three category sets from Chatterji et al. (2025), "How People Use ChatGPT" (NBER w34255): work or not, Asking/Doing/Expressing, and the paper's 7 topic groups. Only the labels leave the browser. It exists to show which chatbot the AI-Extension study's participants use for which kinds of task.
+A small classifier that runs in a study participant's browser and labels each user message of a chat with two category sets from Chatterji et al. (2025), "How People Use ChatGPT" (NBER w34255): Asking/Doing/Expressing, and the paper's 7 topic groups. The paper's third, work or not, was dropped on 2026-12-01: the labeller could not label it consistently (design doc, Scope). Only the labels leave the browser. It exists to show which chatbot the AI-Extension study's participants use for which kinds of task.
 
 Status: building the labelling pipeline (issue #1). Design: `docs/superpowers/specs/2026-11-30-chat-classifier-design.md`. Plan: `docs/superpowers/plans/2026-11-30-labelling-pipeline.md`.
 
@@ -163,7 +163,7 @@ Everything the loop writes stays in `data/`, which git ignores except `data/MANI
 | `data/pools/` | the frozen pools (`real-*`, `cells-*`) and the generated chats (`synthetic-*`, append-only) |
 | `data/batches/<id>.txt`, `<id>.json` | each paste, and its record: items or cells, repeats, template and its sha256, times, the round that first exported it, the ids its reply struck, and for a generator batch the cells it accepted, its SKIP lines and the generator's name |
 | `data/replies/<id>.txt` | each raw reply; one that was refused and pasted again is kept as `<id>.replaced-<k>.txt` |
-| `data/labels.jsonl` | one line per label: item, batch, position, work, intent, topic and its group, labeller (`<name>` from an imported file's MODEL line, or the `--labeller` name), repeat or not |
+| `data/labels.jsonl` | one line per label: item, batch, position, work (collected, not used), intent, topic and its group, labeller (`<name>` from an imported file's MODEL line, or the `--labeller` name), repeat or not |
 | `data/set_aside.jsonl` | one line per `skip` or `unskip`; the latest line for an item or cell is the one that counts. Read set-asides with `workflow.set_aside()`, not from this file alone |
 | `data/exports/round-<k>/` | each round's folder, as `export` wrote it |
 | `data/imports/<UTC timestamp>-<name>` | a byte copy of each imported file |
