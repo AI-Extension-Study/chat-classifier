@@ -20,7 +20,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from fractions import Fraction
 from pathlib import Path
-from typing import Callable, Iterator, Sequence
+from typing import Callable, Iterable, Iterator, Sequence
 
 from chatcls.items import Item, items_from_text, write_items
 from chatcls.taxonomy import GROUP_OF, INTENTS, REPO_ROOT, WORK_CODES
@@ -323,6 +323,16 @@ def read_labels() -> list[LabelRecord]:
     """Every label in data/labels.jsonl, in the order written; [] before the first."""
     path = _labels_path()
     return _parse_labels(path.read_bytes()) if path.exists() else []
+
+
+def first_labels(records: Iterable[LabelRecord]) -> dict[str, LabelRecord]:
+    """Each item's reference label, by item id: its first record that is not is_repeat, in the order given (read_labels
+    gives the order written). A later first label of the same item does not replace it."""
+    first: dict[str, LabelRecord] = {}
+    for record in records:
+        if not record.is_repeat:
+            first.setdefault(record.item_id, record)
+    return first
 
 
 # Batches and replies

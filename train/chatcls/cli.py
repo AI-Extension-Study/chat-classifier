@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable, Iterator
 
-from chatcls import api_run, cells, gold, relabel, rounds, store, train_model, wildchat, workflow
+from chatcls import api_run, cells, evaluate, gold, relabel, rounds, store, train_model, wildchat, workflow
 from chatcls.taxonomy import REPO_ROOT, PromptChanged
 
 # The real pools (plan, Global Constraints). One seed serves the sampling and the split.
@@ -88,6 +88,10 @@ def main(argv: list[str] | None = None) -> int:
                                                           "and write data/models/v<N>-<base>.bin")
     model_train.add_argument("--version", type=int, required=True, help="the classifier version the file holds")
     model_train.add_argument("--base", help="train this Hugging Face repo id instead of choosing among the candidates")
+    model_eval = commands.add_parser("model-eval", help="score a model file on the test pools against the bar, and write "
+                                                        "reports/v<N>/")
+    model_eval.add_argument("model_file", type=Path)
+    model_eval.add_argument("--boot", type=int, default=2000, help="bootstrap resamples for the intervals (default 2000)")
     args = parser.parse_args(argv)
     if args.command == "wildchat":
         build_wildchat_pools()
@@ -97,7 +101,8 @@ def main(argv: list[str] | None = None) -> int:
         loop = {"next": _next, "copy": _copy, "ingest": _ingest, "status": _status, "abandon": _abandon,
                 "skip": _skip, "unskip": _unskip, "export": _export, "import": _import, "refresh-runner": _refresh_runner,
                 "api-run": _api_run, "pilot": _pilot, "pilot-compare": _pilot_compare,
-                "gold-page": _gold_page, "gold-compare": _gold_compare, "model-train": _model_train}
+                "gold-page": _gold_page, "gold-compare": _gold_compare, "model-train": _model_train,
+                "model-eval": _model_eval}
         try:
             loop[args.command](args)
         except LOOP_ERRORS as error:
@@ -306,6 +311,19 @@ def _model_train(args: argparse.Namespace) -> None:
               f"{gain['gain_topic_group']:+.3f}. By the stopping rule (more labels while a doubling gains "
               f"{train_model.STOP_GAIN} or more), {verdict}.")
     print(f"Wrote {out['path']}, {out['bytes']:,} bytes.")
+
+
+def _model_eval(args: argparse.Namespace) -> None:
+    result = evaluate.evaluate(args.model_file, n_boot=args.boot)
+    path = evaluate.write_report(result, evaluate.REPORTS / f"v{result['model']['classifier_version']}")
+    print(evaluate.verdict(result))
+    for what, needs, found, holds in evaluate.bar_rows(result):
+        print(f"  {what}: {found}; needs {needs}. {'Holds' if holds else 'Fails'}.")
+    print(evaluate.unbiased_line(result["unbiased"]))
+    counts = [(name, pool["counts"]) for name, pool in result["pools"].items()]
+    print("Evaluated: " + "; ".join(f"{name} {c['evaluated']:,} of {c['items']:,} items ({c['set_aside'] + c['set_aside_by_cell']:,} "
+                                    f"set aside, {c['unlabelled']:,} unlabelled)" for name, c in counts) + ".")
+    print(f"Wrote {path}, metrics.json and confusion.json.")
 
 
 def _refresh_runner(args: argparse.Namespace) -> None:

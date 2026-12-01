@@ -54,10 +54,7 @@ def split(seed: int = SEED) -> tuple[list[Item], list[Item], dict[str, LabelReco
     items, where a unit is a WildChat item's user (its hashed_ip) and a synthetic item's cell (cell_id_of). Both lists
     keep pool order. Raises ValueError for a WildChat item without a hashed_ip.
     """
-    first: dict[str, LabelRecord] = {}
-    for record in store.read_labels():
-        if not record.is_repeat:
-            first.setdefault(record.item_id, record)
+    first = store.first_labels(store.read_labels())
     aside = workflow.set_aside()
     train: list[Item] = []
     dev: list[Item] = []

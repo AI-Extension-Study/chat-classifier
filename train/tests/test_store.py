@@ -134,6 +134,13 @@ def test_labels_append_and_read_back():
     store.append_labels([label("a", "L0004", repeat=True)])
     assert store.read_labels() == [label("a"), label("b"), label("a", "L0004", repeat=True)]
 
+def test_an_items_first_label_is_its_first_record_that_is_not_a_repeat():
+    # a's repeat is written before its first label, and a later batch labels a again; b has a repeat only.
+    records = [label("a", "L0001", repeat=True), label("a", "L0002", intent="doing"), label("c", "L0002"),
+               label("a", "L0003", intent="expressing"), label("b", "L0004", repeat=True)]
+    assert store.first_labels(records) == {"a": records[1], "c": records[2]}
+    assert store.first_labels([]) == {}
+
 def test_bad_or_doubled_labels_refused_whole(tmp_path):
     store.append_labels([label("a")])
     before = (tmp_path / "labels.jsonl").read_bytes()
