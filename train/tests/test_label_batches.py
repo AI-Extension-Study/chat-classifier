@@ -121,10 +121,10 @@ def test_reply_cut_before_end_keeps_its_rows():
     r = parse_label_reply(SMOKE_REPLY.replace("END,5\n", ""), "smoke-test-1", 5)
     assert r.fatal is None and len(r.rows) == 5 and any("END" in e for e in r.errors)
 
-STOP_AT_4 = "rows stop at 4 of 5: ChatGPT may have skipped an item and renumbered the rest, so no row can be trusted"
+STOP_AT_4 = "rows stop at 4 of 5: the chatbot may have skipped an item and renumbered the rest, so no row can be trusted"
 
 def test_rows_that_stop_short_are_fatal():
-    # Rows 1 to 4 of 5 look the same whether ChatGPT left out row 5 or skipped an item and renumbered.
+    # Rows 1 to 4 of 5 look the same whether the chatbot left out row 5 or skipped an item and renumbered.
     short = SMOKE_REPLY.replace("5,0,expressing,greetings_and_chitchat\n", "").replace("END,5", "END,4")
     r = parse_label_reply(short, "smoke-test-1", 5)
     assert r.rows == {} and r.fatal == STOP_AT_4
@@ -155,7 +155,7 @@ def test_a_reply_in_another_format_quotes_its_first_line(lines, first):
     r = parse_label_reply("\n".join(["BATCH,smoke-test-1", *lines, "END,5"]), "smoke-test-1", 5)
     line_no = 3 if lines[0] == "" else 2
     assert r.rows == {} and r.fatal == (
-        "no line is a row of the form n,work,intent,topic, so ChatGPT did not answer in the asked format; the "
+        "no line is a row of the form n,work,intent,topic, so the chatbot did not answer in the asked format; the "
         f"first line after the BATCH line is line {line_no}: {first}")
 
 def test_prose_among_rows_is_an_error_for_its_line_only():
@@ -169,14 +169,14 @@ def test_a_reply_with_no_line_between_batch_and_end_is_fatal():
     assert r.rows == {} and r.fatal == "the reply has no rows between its BATCH and END lines"
 
 def test_a_row_numbered_0_is_fatal():
-    # ChatGPT numbers from 0 and labels item 3 twice, so its numbering comes back to 5: every other row is
+    # The chatbot numbers from 0 and labels item 3 twice, so its numbering comes back to 5: every other row is
     # in range, and without this rule items 1 and 2 would each get the next item's label.
     shifted = ["0,0,doing,creative_ideation", "1,0,doing,edit_or_critique_provided_text",
                "2,0,asking,purchasable_products", "3,0,asking,purchasable_products",
                "4,1,asking,computer_programming", "5,0,expressing,greetings_and_chitchat"]
     r = parse_label_reply("\n".join(["BATCH,smoke-test-1", *shifted, "END,6"]), "smoke-test-1", 5)
     assert r.rows == {} and r.fatal == (
-        "line 2 is numbered 0, but the items start at 1: ChatGPT may have numbered them from 0, so a label "
+        "line 2 is numbered 0, but the items start at 1: the chatbot may have numbered them from 0, so a label "
         "may sit on the wrong item and no row can be trusted")
     # An invalid row numbered 0 counts too, and so does one further down.
     text = SMOKE_REPLY.replace("END,5", "00,0,asking,cooking\nEND,5")
@@ -192,7 +192,7 @@ def test_invalid_last_row_still_keeps_the_numbering():
     assert r.fatal is None and sorted(r.rows) == [1, 2, 3, 4]
     assert any("small_talk" in e for e in r.errors) and "missing: 5" in r.errors
 
-RUN_PAST_5 = ("rows run past 5 (line 7 is numbered 6): ChatGPT may have labelled an item twice and renumbered "
+RUN_PAST_5 = ("rows run past 5 (line 7 is numbered 6): the chatbot may have labelled an item twice and renumbered "
               "the rest, so no row can be trusted")
 
 def test_rows_that_run_past_the_end_are_fatal():
@@ -214,7 +214,7 @@ def test_whole_paste_refused_as_the_prompt():
     # The paste's reply-format example has a BATCH,example line, so it would otherwise read as a
     # reply to a batch named "example".
     r = parse_label_reply("\n " + SMOKE_PASTE, "smoke-test-1", 5)
-    assert r.rows == {} and "prompt" in r.fatal
+    assert r.rows == {} and r.fatal == "the clipboard holds the prompt, not the chatbot's reply"
 
 def test_find_batch_id():
     reply = "Sure:\r\n```\r\nBATCH,L0007 \r\n1,0,asking,specific_info\r\nEND,1\r\n```"

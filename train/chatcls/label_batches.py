@@ -1,4 +1,4 @@
-"""Label batches: the paste for ChatGPT, and a strict reader for its reply.
+"""Label batches: the paste for the chatbot, and a strict reader for its reply.
 
 taxonomy/label-batch-prompt.txt asks for a reply of the form BATCH,<id>, then one
 n,work,intent,topic line per item, then END,<count>.
@@ -11,9 +11,10 @@ from typing import Sequence
 from chatcls.items import Item, render_item
 from chatcls.taxonomy import INTENTS, PROMPT_OPENINGS, TOPIC_CATEGORIES, WORK_CODES
 
+# build_label_batch's default caps; the paste loop passes max_label_items and max_paste_chars from
+# batching.json instead. The design doc first said about 40,000 characters. Raised so that a WildChat
+# paste holds about 20 items; the dry run checks that the chatbot takes a paste this long whole.
 MAX_LABEL_ITEMS = 40
-# The design doc first said about 40,000. Raised so that a WildChat paste holds about 20 items; the
-# dry run (plan, Task 8) checks that ChatGPT takes a paste this long whole.
 MAX_PASTE_CHARS = 60_000
 
 _NUMBER = re.compile("[0-9]+")    # not int() alone, which also takes "+1", "1_0" and non-ASCII digits
@@ -93,7 +94,7 @@ def parse_label_reply(text: str, expected_batch_id: str, n_items: int) -> LabelR
     if not text.strip():
         return LabelReply(None, {}, [], "the reply is empty")
     if text.lstrip().startswith(PROMPT_OPENINGS):
-        return LabelReply(None, {}, [], "the clipboard holds the prompt, not ChatGPT's reply")
+        return LabelReply(None, {}, [], "the clipboard holds the prompt, not the chatbot's reply")
     lines = _lines(text)
     start = _batch_line(lines)
     if start is None:
@@ -157,13 +158,13 @@ def _numbering_problem(numbered: dict[int, int], other: tuple[int, str] | None, 
     stray number further out is an error for its own line.
     """
     if 0 in numbered:
-        return (f"line {numbered[0]} is numbered 0, but the items start at 1: ChatGPT may have numbered them "
+        return (f"line {numbered[0]} is numbered 0, but the items start at 1: the chatbot may have numbered them "
                 "from 0, so a label may sit on the wrong item and no row can be trusted")
     if n_items + 1 in numbered:
-        return (f"rows run past {n_items} (line {numbered[n_items + 1]} is numbered {n_items + 1}): ChatGPT may "
+        return (f"rows run past {n_items} (line {numbered[n_items + 1]} is numbered {n_items + 1}): the chatbot may "
                 "have labelled an item twice and renumbered the rest, so no row can be trusted")
     if not numbered and other is not None:
-        return ("no line is a row of the form n,work,intent,topic, so ChatGPT did not answer in the asked "
+        return ("no line is a row of the form n,work,intent,topic, so the chatbot did not answer in the asked "
                 f"format; the first line after the BATCH line is line {other[0]}: {other[1]}")
     if not numbered and ended:
         return "the reply has no rows between its BATCH and END lines"
@@ -172,7 +173,7 @@ def _numbering_problem(numbered: dict[int, int], other: tuple[int, str] | None, 
         return (f"rows stop at {last} of {n_items} and there is no END line, so the reply looks cut off or split "
                 "over several code blocks; if it has several code blocks, copy the whole reply and ingest that")
     if last < n_items:
-        return (f"rows stop at {last} of {n_items}: ChatGPT may have skipped an item and renumbered the rest, "
+        return (f"rows stop at {last} of {n_items}: the chatbot may have skipped an item and renumbered the rest, "
                 "so no row can be trusted")
     return None
 

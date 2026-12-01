@@ -37,3 +37,15 @@ def cut_block(text: str, cell: str, platform: str) -> str:
 def load_lengths() -> dict:
     """A made-up platform_lengths.json, shaped like the real one. A fresh dict on every call."""
     return json.loads((FIX / "platform_lengths.json").read_text(encoding="utf-8"))
+
+
+# The batch sizes the tests were written for, train/config/batching.json's first values. conftest.py points
+# $CHATCLS_BATCHING at them in every test, so tuning the committed file changes no test.
+BATCHING = {"max_label_items": 40, "max_paste_chars": 60000, "gen_cells_per_batch": 5, "max_open_batches": 3}
+
+
+def use_batching(path, monkeypatch, **changes) -> None:
+    """Write BATCHING with changes to path and point $CHATCLS_BATCHING at it. A change to None drops its key."""
+    values = {key: value for key, value in {**BATCHING, **changes}.items() if value is not None}
+    path.write_text(json.dumps(values), encoding="utf-8")
+    monkeypatch.setenv("CHATCLS_BATCHING", str(path))

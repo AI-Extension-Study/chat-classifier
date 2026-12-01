@@ -14,6 +14,8 @@
 
 ## Global Constraints
 
+The Labeller and generator line below, and the Batches line's sizes and one open batch, were superseded on 2026-11-30: see "Labeller change (user, 2026-11-30)" in the design doc's Labeller section.
+
 - IRB: no participant data in this repo. Nothing under `train/` reads the home's `data/raw/`. The only bridge is `train/config/platform_lengths.json`: quantiles only, written by the home script `scripts/classifier/length_quantiles.py`.
 - Labeller and generator: ChatGPT "medium" mode, a new temporary chat per batch, recorded as `labeller = "chatgpt-medium"`. Never the team's Claude accounts, never an API (user, 2026-11-30).
 - Prompts are pinned by sha256: `taxonomy/label-batch-prompt.txt` = `5798d8d91e88ae090986d80aad3a73f287ac5b5f89dbd417080612a3fb5cd3c3`, `taxonomy/generate-batch-prompt.txt` = `339078a5f9ec269379485b572d7c63d34a93a0cc31fc65f4ccc1e206e6ae5984`. Placeholders: `{{BATCH_ID}}`, `{{ITEMS}}` (label), `{{CELLS}}` (generator).

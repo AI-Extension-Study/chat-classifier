@@ -28,8 +28,9 @@ PLATFORM_LENGTHS = REPO_ROOT / "train" / "config" / "platform_lengths.json"
 
 # What the paste loop's commands print as one line, with exit code 1. Anything else is a bug and keeps
 # its traceback; so does everything with CHATCLS_DEBUG=1 set.
-LOOP_ERRORS = (workflow.OpenBatch, workflow.AllDone, store.AlreadyIngested, store.PoolExists, store.UnknownBatch,
-               PromptChanged, ValueError, OSError, subprocess.CalledProcessError)
+LOOP_ERRORS = (workflow.OpenBatch, workflow.WaitForOpen, workflow.AllDone, store.AlreadyIngested, store.PoolExists,
+               store.UnknownBatch, PromptChanged, ValueError, OSError, subprocess.CalledProcessError)
+PASTE_INTO = "paste it into a new chat with the chatbot, memory off."
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -40,8 +41,13 @@ def main(argv: list[str] | None = None) -> int:
     next_ = commands.add_parser("next", help="make the next batch and save its paste in data/batches/")
     next_.add_argument("--copy", action="store_true", help="also put the paste on the clipboard")
     next_.add_argument("--phase", help="make a batch of this phase instead of the current one")
-    ingest = commands.add_parser("ingest", help="read ChatGPT's reply from the clipboard and store it")
+    copy = commands.add_parser("copy", help="put an open batch's paste back on the clipboard, to paste it again")
+    copy.add_argument("batch_id")
+    ingest = commands.add_parser("ingest", help="read the chatbot's reply from the clipboard and store it")
     ingest.add_argument("--file", type=Path, help="read the reply from this file instead")
+    ingest.add_argument("--labeller", default=workflow.DEFAULT_LABELLER,
+                        help="the model's name as the chatbot's model menu shows it, stored with every label and "
+                             f"generator batch (default {workflow.DEFAULT_LABELLER})")
     commands.add_parser("status", help="show each phase's progress and the labeller's agreement with itself")
     abandon = commands.add_parser("abandon", help="give up a batch; its items go back in the queue")
     abandon.add_argument("batch_id")
@@ -57,8 +63,8 @@ def main(argv: list[str] | None = None) -> int:
     elif args.command == "cells":
         build_cell_pools()
     else:
-        loop = {"next": _next, "ingest": _ingest, "status": _status, "abandon": _abandon, "skip": _skip,
-                "unskip": _unskip}
+        loop = {"next": _next, "copy": _copy, "ingest": _ingest, "status": _status, "abandon": _abandon,
+                "skip": _skip, "unskip": _unskip}
         try:
             loop[args.command](args)
         except LOOP_ERRORS as error:
@@ -85,14 +91,19 @@ def _next(args: argparse.Namespace) -> None:
         what = f"{out['n']} items from {out['pool']}" + (f", {repeats} of them repeats" if repeats else "")
     print(f"{out['batch_id']} ({record['phase']}): {what}, {out['chars']:,} characters.")
     if args.copy:
-        print("It is on the clipboard: paste it into a new temporary chat in ChatGPT's medium mode.")
+        print(f"It is on the clipboard: {PASTE_INTO}")
     else:
         print(f"The paste is in {store.paste_path(out['batch_id'])}.")
 
 
+def _copy(args: argparse.Namespace) -> None:
+    workflow.copy_batch(args.batch_id)
+    print(f"{args.batch_id} is on the clipboard: {PASTE_INTO}")
+
+
 def _ingest(args: argparse.Namespace) -> None:
     text = args.file.read_text(encoding="utf-8") if args.file else workflow.read_clipboard()
-    report = workflow.ingest(text)
+    report = workflow.ingest(text, labeller=args.labeller)
     accepted, missing, skipped = report["accepted"], report["missing"], report["skipped"]
     if report["kind"] == "label":
         print(f"{report['batch_id']}: {accepted} of {accepted + len(missing)} items labelled.")

@@ -262,7 +262,7 @@ class LabelRecord:
     intent: str         # one of taxonomy.INTENTS
     topic: str          # one of the 24 categories
     topic_group: str    # taxonomy.GROUP_OF[topic]
-    labeller: str       # "chatgpt-medium"
+    labeller: str       # the model that labelled it, as ingest was told (workflow.DEFAULT_LABELLER by default)
     labelled_at: str
     is_repeat: bool     # the item's second label, for test-retest agreement
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# The paste loop: ./bin/paste next [--copy] [--phase NAME] | ingest [--file PATH] | status | abandon BATCH_ID
-#   | skip BATCH_ID N | unskip ID
+# The paste loop: ./bin/paste next [--copy] [--phase NAME] | copy BATCH_ID | ingest [--file PATH] [--labeller NAME]
+#   | status | abandon BATCH_ID | skip BATCH_ID N | unskip ID
 set -euo pipefail
 # chatcls is found through PYTHONPATH rather than a cd into train/, so that a relative --file path
 # means the same as in the caller's shell. PYTHONSAFEPATH keeps python -m from putting the caller's

@@ -1,4 +1,4 @@
-"""Synthetic cells, and the generator batches that show them to ChatGPT.
+"""Synthetic cells, and the generator batches that show them to the chatbot.
 
 A cell is a made-up person, a need (purpose, intent and topic category of the last user message,
 and a life area), a style, and for each platform the number of user messages and words per message.
@@ -18,6 +18,7 @@ from typing import Sequence
 
 from chatcls.taxonomy import GROUP_OF, INTENTS, PLATFORMS, TOPIC_CATEGORIES, TOPIC_GROUPS
 
+# build_gen_batch's default cap; the paste loop passes gen_cells_per_batch from batching.json instead.
 GEN_CELLS_PER_BATCH = 5
 
 _ID_PREFIX = {"train": "tr", "test": "te"}
@@ -201,14 +202,14 @@ def _length(platform: str, messages: int, words: int) -> str:
     return f"{platform} {messages} (about {words} words{'' if messages == 1 else ' each'})"
 
 
-def build_gen_batch(batch_id: str, cells: Sequence[Cell], template: str) -> str:
+def build_gen_batch(batch_id: str, cells: Sequence[Cell], template: str, max_cells: int = GEN_CELLS_PER_BATCH) -> str:
     """The paste for a generator batch: the template with the batch id and the cells, a blank line apart.
 
-    Raises ValueError for no cells, more than GEN_CELLS_PER_BATCH, a cell id given twice, or a template
-    without {{BATCH_ID}} and exactly one {{CELLS}}.
+    Raises ValueError for no cells, more than max_cells, a cell id given twice, or a template without
+    {{BATCH_ID}} and exactly one {{CELLS}}. The paste loop passes max_cells from batching.json.
     """
-    if not 1 <= len(cells) <= GEN_CELLS_PER_BATCH:
-        raise ValueError(f"a generator batch holds 1 to {GEN_CELLS_PER_BATCH} cells, not {len(cells)}")
+    if not 1 <= len(cells) <= max_cells:
+        raise ValueError(f"a generator batch holds 1 to {max_cells} cells, not {len(cells)}")
     ids = [cell.cell_id for cell in cells]
     if len(set(ids)) != len(ids):
         raise ValueError(f"a cell appears twice in the batch: {', '.join(ids)}")

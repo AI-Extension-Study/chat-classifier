@@ -117,6 +117,13 @@ def test_gen_batch_refusals_and_placeholder_text():
     assert "\nstyle: fills {{BATCH_ID}} and {{CELLS}} in my template\n" in text
     assert "BATCH ID: G0007\n" in text and "BATCH,G0007\n" in text
 
+def test_a_gen_batch_takes_more_cells_when_its_caller_allows_them():
+    template = t.load_prompt("generate-batch-prompt.txt")
+    seven = make_cells(7, "train", 1, VALUES, LENGTHS)
+    assert build_gen_batch("G0001", seven[:6], template, max_cells=6).count("\nCELL tr0000") == 6
+    with pytest.raises(ValueError, match="a generator batch holds 1 to 6 cells, not 7"):
+        build_gen_batch("G0001", seven, template, max_cells=6)
+
 def test_test_template_keeps_the_rules_markers():
     train, test = (t.load_prompt(n) for n in ("generate-batch-prompt.txt", "generate-batch-prompt.test.txt"))
     body = lambda s: s[s.index("==================== WHAT TO WRITE"):s.index("==================== CELLS")]

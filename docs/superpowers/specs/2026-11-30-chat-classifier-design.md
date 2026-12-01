@@ -85,6 +85,8 @@ How a batch runs:
 3. The user saves the reply's code block as the batch's label file and notes the chatbot and model.
 4. A parser checks the batch id, that every item has exactly one line, that every value is in its label set, and the END count. Failed or missing items go back into the queue.
 
+Labeller change (user, 2026-11-30): ChatGPT "medium", pasted by hand, became Sonnet on claude.ai with extended thinking off, signed in to a test Claude account and run by an agent (a Claude Code session driving Claude in Chrome), one new chat per batch with memory off. It writes the synthetic chats too. The agent keeps up to 3 batches open at once, one per tab; that limit and the batch sizes come from `train/config/batching.json`, to be set from the dry run's measurements. The paper's prompts, the reply format and the repeats are unchanged. Each label records the model's name as claude.ai's model menu shows it, and each generator batch records it as its generator.
+
 Checks on the labels themselves:
 
 - About 5% of items are labelled twice, in different batches and positions. Their agreement (test-retest κ) is the ceiling on how well any model can agree with these labels, so results are read against it. No setup is required to beat a fixed κ such as 0.9 that the labeller may not reach with itself.
@@ -110,7 +112,7 @@ Each cell is written once for each platform (ChatGPT, Gemini, Claude, AI Mode): 
 
 These matched sets let platform gaps be compared on the same tasks. When a task gets the same label whatever the platform, its errors cancel in the gap, so a gap is much less noisy than with independent sets; how much less depends on that agreement and is measured. WildChat is all ChatGPT, so these chats are our only view of the other three platforms. The intended need is stored but never shown to the labeller; agreement between intended and labelled task is reported as a check on the generator.
 
-Lengths from the exports (user, 2026-11-30): a home script reads the format-2 detail records in `data/raw/` and writes, per platform, quantiles of user messages per chat and of `text_words` per user message. Only those quantiles enter this repo; nothing else from the exports does.
+Lengths from the exports (user, 2026-11-30): a home script reads the format-2 detail records in `data/raw/` and writes, per platform, quantiles of user messages per chat and of `text_words` per user message. Only that file enters this repo: those quantiles, the participant and chat counts per platform, and the names of the pull folders, all aggregates with no identifiers and no text; nothing else from the exports does.
 
 Test sets, labelled and frozen before any training:
 
@@ -142,7 +144,7 @@ Benchmark: time per message, load time and memory, in Node and in a real Chromiu
 
 Reference labels: the pasted-chatbot labels on the frozen test sets. Reported for each classifier, overall and per platform: accuracy, Cohen's κ, the labels' own test-retest κ, per-label precision and recall, the confusion matrix, and each label's share error (its share under the model minus its share under the reference labels) with 90% bootstrap intervals by conversation. Joint shares (topic within work messages, topic by intent, intent by work) are reported the same way.
 
-Items and cells that the labelling loop sets aside (no valid label or chat in two replies, or skipped by hand) are counted per pool and reported with the evaluation, because they are a selection on the frozen test samples.
+Items and cells that the labelling loop sets aside (no valid label or chat in two replies, or skipped by hand) are counted per pool and reported with the evaluation, because they are a selection on the frozen test samples. They are read with `workflow.set_aside()`, which joins the manual skips in `data/set_aside.jsonl` with the set-asides by two strikes on the closed batch records; the file alone misses the second kind.
 
 v1 passes when all of these hold:
 

@@ -8,7 +8,7 @@ Credits: real chats come from WildChat-1M (Zhao et al. 2024, `allenai/WildChat-1
 
 ## The paste loop
 
-Every label and every synthetic chat comes from ChatGPT in its "medium" mode, pasted by hand, one new temporary chat per batch. Never the team's Claude accounts, never an API. `./bin/paste` runs the loop.
+Every label and every synthetic chat comes from Sonnet on claude.ai with extended thinking off, signed in to a test Claude account, one new chat per batch with memory off. Never the team's own Claude accounts, never an API. `./bin/paste` runs the loop.
 
 ### One-time setup
 
@@ -21,16 +21,26 @@ A frozen pool is never rewritten; `data/MANIFEST.json` records its sha256, and e
 
 ### The loop
 
+An agent runs it: a Claude Code session with Claude in Chrome connected, keeping 2-3 claude.ai tabs going at once, one open batch per tab. For each batch it runs `./bin/paste next --copy`, pastes into a new chat in a free tab, copies the reply's code block once the reply is finished, and runs `./bin/paste ingest --labeller NAME`, with NAME the model's name exactly as claude.ai's model menu shows it. Its prompt is `docs/runner.md`.
+
+By hand, as the fallback:
+
 1. `./bin/paste next --copy` makes the next batch and puts it on the clipboard.
-2. In ChatGPT, open a new temporary chat in "medium" mode (custom instructions off), paste and send.
-3. When the reply is finished, press the copy button on its code block. If ChatGPT split the reply over several code blocks, copy the whole reply instead, with the copy button under it.
-4. `./bin/paste ingest` reads the clipboard, checks the reply and stores it.
+2. In claude.ai, open a new chat with memory off, pick Sonnet with extended thinking off, paste and send.
+3. When the reply is finished, press the copy button on its code block. If the reply is split over several code blocks, copy the whole reply instead, with the copy button under it.
+4. `./bin/paste ingest --labeller NAME` reads the clipboard, checks the reply and stores it.
 
-Then again from 1. `./bin/paste status` shows each phase's progress, the open batch, what is set aside and the labeller's agreement with itself. `next` without `--copy` only saves the paste (`data/batches/<id>.txt`), `ingest --file PATH` reads a saved reply instead of the clipboard, and `next --phase NAME` makes a batch of another phase than the current one.
+Then again from 1. `./bin/paste status` shows each phase's progress, the open batches, what is set aside and the labeller's agreement with itself. `next` without `--copy` only saves the paste (`data/batches/<id>.txt`), `copy BATCH_ID` puts an open batch's paste back on the clipboard, `ingest --file PATH` reads a saved reply instead of the clipboard, and `next --phase NAME` makes a batch of another phase than the current one.
 
-Every label is recorded as `chatgpt-medium`. If ChatGPT's model menu changes, note the date: `labelled_at` then tells which labels came before it.
+`ingest` stores the `--labeller` name on every label of the reply, and on a generator batch's record as `generator`; without `--labeller` it stores `claude-web-sonnet`. A blank name is refused. With the exact model name on each label, a change of model in claude.ai shows in the data.
 
 After an ingest, `Back in the queue` lists the items that got no valid row and the cells missing a version; they come back in a later batch by themselves. An item or cell that fails twice on its own is set aside instead (`Set aside, not back in the queue`), so it cannot block its phase (below). `Errors in the reply` lists the lines that were not stored, and why. `Length warnings` flag generated chats whose length is off the cell's; those chats are kept.
+
+### Several open batches, and batch sizes
+
+`train/config/batching.json` sets the batch sizes and how many batches can be open at once: `max_label_items` (40) and `max_paste_chars` (60,000) for a label paste, `gen_cells_per_batch` (5) for a generator paste, and `max_open_batches` (3). `next` reads it for every batch, so an edit counts from the next batch on, and `$CHATCLS_BATCHING` names another file. Every key must be there and no other, each a positive integer.
+
+Up to `max_open_batches` batches can be open at once. Everything in an open batch is reserved: no other batch takes its items, repeats or cells. `ingest`, `copy`, `abandon` and `skip` work on any open batch by its id. A phase is complete, and the next one starts, only when its targets are met, no repeat is waiting and none of its batches is open. So when everything the current phase has left is in open batches, or is a repeat waiting for its gap, `next` refuses with `phase X has nothing to hand out until one of its open batches (...) closes` (`WaitForOpen`): ingest a reply, or abandon a batch, and run `next` again.
 
 ### When it refuses
 
@@ -38,36 +48,39 @@ A refusal is one line and exit code 1, and no label or chat is stored. `conda ru
 
 | Message starts | Meaning | Do |
 |---|---|---|
-| `batch L0007 is open` | The last batch is neither ingested nor abandoned. | Ingest its reply, or abandon it. |
+| `G0003, L0007, L0008 are open, and max_open_batches` | As many batches are open as `batching.json` allows. | Ingest a reply, or abandon a batch. |
+| `phase label-train has nothing to hand out` | Everything the phase has left is in its open batches, or waits for its repeat gap. The next phase starts only after those batches close. | Ingest a reply to one of them, or abandon one. |
 | `this is the prompt` | The clipboard still holds the paste. | Copy the reply's code block. |
 | `the text is empty`, `no line starts with BATCH,` | The clipboard holds something else. | Copy the reply's whole code block. |
+| `the labeller name is blank` | `--labeller` was given an empty name. | Pass the model's name. |
 | `unknown batch` | The reply names a batch this `data/` never made, such as a smoke test. | Check the batch id. |
-| `batch L0007 was abandoned` | A late reply to an abandoned batch. | Nothing: its items are in a later batch. |
+| `batch L0007 was abandoned` | A late reply to an abandoned batch, or `copy` of one. | Nothing: its items go in a later batch. |
 | `batch L0007 was ingested` | This reply is stored already. | Nothing. |
-| `L0007: rows stop at 12 of 20: ChatGPT may have skipped an item` | ChatGPT skipped an item and renumbered the rest, or left out the last rows, so no row can be trusted. | Paste the batch again, or abandon it. |
-| `L0007: rows stop at 12 of 20 and there is no END line` | The reply was cut off, or ChatGPT split it over several code blocks and only one was copied. | If the reply has several code blocks, copy the whole reply and ingest that. Otherwise paste the batch again, or abandon it. |
-| `L0007: rows run past 20` | ChatGPT labelled an item twice and renumbered the rest. | Paste the batch again, or abandon it. |
-| `L0007: line 3 is numbered 0` | ChatGPT numbered the items from 0, so a label may sit on the wrong item. | Paste the batch again, or abandon it. |
-| `L0007: no line is a row of the form n,work,intent,topic` | ChatGPT answered in another format (a table, tabs, semicolons, `1.` numbering) or not at all. The message quotes the first line after the `BATCH,` line. | Paste the batch again, or abandon it. |
-| `L0007: the reply has no rows between its BATCH and END lines` | ChatGPT wrote no rows. | Paste the batch again, or abandon it. |
+| `L0007: rows stop at 12 of 20: the chatbot may have skipped an item` | The chatbot skipped an item and renumbered the rest, or left out the last rows, so no row can be trusted. | Paste the batch again, or abandon it. |
+| `L0007: rows stop at 12 of 20 and there is no END line` | The reply was cut off, or it was split over several code blocks and only one was copied. | If the reply has several code blocks, copy the whole reply and ingest that. Otherwise paste the batch again, or abandon it. |
+| `L0007: rows run past 20` | The chatbot labelled an item twice and renumbered the rest. | Paste the batch again, or abandon it. |
+| `L0007: line 3 is numbered 0` | The chatbot numbered the items from 0, so a label may sit on the wrong item. | Paste the batch again, or abandon it. |
+| `L0007: no line is a row of the form n,work,intent,topic` | The chatbot answered in another format (a table, tabs, semicolons, `1.` numbering) or not at all. The message quotes the first line after the `BATCH,` line. | Paste the batch again, or abandon it. |
+| `L0007: the reply has no rows between its BATCH and END lines` | The chatbot wrote no rows. | Paste the batch again, or abandon it. |
 | `L0007: no row in the reply is valid` | Every row has an error; the message names the first. No item takes a strike. | Paste the batch again, or abandon it. |
 | `G0007: no cell in the reply is complete` | No cell came back with all four versions; the message names the first error. No cell takes a strike. | Paste the batch again, or abandon it. |
+| `tr00012 was accepted in G0007`, `tr00012's chats are stored` | `skip` named a generator cell whose chats are stored. | Skip their items in a label batch instead. |
 | `.../data/pools/real-test.jsonl hashes to` | A frozen pool's file changed after it was frozen: an editor or a sync tool touched it. | Find what changed it. To rebuild, delete both pools of the command that froze it (`real-*` for `wildchat`, `cells-*` for `cells`) and rerun that command; MANIFEST.json refuses a rebuild whose bytes differ. |
 | `every phase is complete` | All four phases are done. | |
 
-A refused reply leaves its batch open. To paste the batch again, put it on the clipboard (`LANG=en_US.UTF-8 pbcopy < data/batches/L0007.txt`), paste it into a new temporary chat and ingest the new reply.
+A refused reply leaves its batch open. To paste the batch again, `./bin/paste copy L0007` puts it back on the clipboard; paste it into a new chat and ingest the new reply.
 
-`./bin/paste abandon L0007` gives up an open batch, for example when ChatGPT refused it or cut the paste. Its items or cells go back in the queue, its id is never used again, and a later reply to it is refused.
+`./bin/paste abandon L0007` gives up an open batch, for example when the chatbot refused it or cut the paste. Its items or cells go back in the queue, its id is never used again, and a later reply to it is refused. Other open batches stay open.
 
-If `ingest` stops halfway (Ctrl-C, a crash) after storing a reply but before closing its batch, the batch stays open. For a label batch, abandon it: its stored labels stay, and a second ingest of the reply would be refused. For a generator batch, ingest the same reply again: that closes the batch without adding its chats twice. Abandoning it works too, but the next batch then asks for the same cells again, and the pool keeps the chats that reached it first.
+If `ingest` stops halfway (Ctrl-C, a crash) after storing a reply but before closing its batch, the batch stays open. For a label batch, abandon it: its stored labels stay, and a second ingest of the reply would be refused. For a generator batch, ingest the same reply again: that closes the batch without adding its chats twice. Abandoning it works too: a cell whose chats reached the pool counts as done and is never asked for again, and only the other cells come back.
 
 `CHATCLS_DEBUG=1 ./bin/paste ...` shows a refusal's full traceback instead of one line.
 
 ### Items that keep failing
 
-An item takes a strike when a reply leaves it without a valid row while the rest of the reply worked (the reply has its END line and stored another label), or when it was alone in its batch. A cell takes one the same way when it comes back incomplete. A reply that breaks as a whole, cut off or refused, strikes nothing. Two strikes set the item or cell aside: no batch takes it again, an `all` target stops counting it, and a numeric target fills from the next items in the pool. A repeat that is set aside keeps its first label. `status` lists what is set aside, per pool.
+An item takes a strike when a reply leaves it without a valid row while the rest of the reply worked (the reply has its END line and a valid row for another item), or when it was alone in its batch. A cell takes one the same way when it comes back incomplete. A reply that breaks as a whole, cut off or refused, strikes nothing. Two strikes set the item or cell aside: no batch takes it again, an `all` target stops counting it, and a numeric target fills from the next items in the pool. A repeat that is set aside keeps its first label. `status` lists what is set aside, per pool; ids that had a first label before they were set aside hold back no target, so they are listed apart and left out of each pool's `(k set aside)`.
 
-When ChatGPT refuses a whole batch because of one item, its refusal names that item's `<<<ITEM n>>>` number. Set the item aside, abandon the batch, and make the next one:
+When the chatbot refuses a whole batch because of one item, its refusal names that item's `<<<ITEM n>>>` number. Set the item aside, abandon the batch, and make the next one:
 
 ```
 ./bin/paste skip L0007 12
@@ -75,7 +88,9 @@ When ChatGPT refuses a whole batch because of one item, its refusal names that i
 ./bin/paste next --copy
 ```
 
-`skip BATCH_ID N` takes N as the `<<<ITEM n>>>` number in a label batch, or the n-th `CELL` in a generator batch, and works on an open, abandoned or closed batch. `./bin/paste unskip ID` puts an item or cell back in the queue, whether `skip` or two strikes set it aside; it then needs two new strikes to be set aside again. IDs are as `status` lists them. Set-aside items are a selection on the frozen test samples, so the evaluation reports them per pool.
+`skip BATCH_ID N` takes N as the `<<<ITEM n>>>` number in a label batch, or the n-th `CELL` in a generator batch, and works on an open, abandoned or closed batch. A reply to an open batch then stores nothing for that item or cell. A cell whose chats are stored cannot be skipped; skip their items in a label batch instead. `./bin/paste unskip ID` puts an item or cell back in the queue, whether `skip` or two strikes set it aside; it then needs two new strikes to be set aside again. IDs are as `status` lists them.
+
+Set-aside items are a selection on the frozen test samples, so the evaluation reports them per pool. It reads them with `workflow.set_aside()`, which joins the skips in `data/set_aside.jsonl` with the set-asides by two strikes, which live on the closed batch records; the file alone misses those.
 
 ### Phases and effort
 
@@ -83,12 +98,12 @@ When ChatGPT refuses a whole batch because of one item, its refusal names that i
 
 | Phase | What it does | Pastes, roughly |
 |---|---|---|
-| `gen-train` | ChatGPT writes chats for the 400 training cells, 5 cells a paste, each cell once per platform: up to 1,600 chats in `synthetic-train` | 80 |
+| `gen-train` | the chatbot writes chats for the 400 training cells, 5 cells a paste, each cell once per platform: up to 1,600 chats in `synthetic-train` | 80 |
 | `label-train` | labels 1,500 `real-train` items and every training chat, plus repeats | 120 |
 | `gen-test` | writes chats for the 1,000 test cells with the test prompt's wording: up to 4,000 chats in `synthetic-test` | 200 |
 | `label-test` | labels 2,500 `real-test` items and every test chat, plus repeats | 235 |
 
-That is about 280 generator pastes and 350 label pastes, as in the design's Effort section; the first 300 labels may move the label counts either way, and the model plan's sizing sets the `label-test` targets. A label paste holds at most 40 items and 60,000 characters: about 20 WildChat items or 40 synthetic ones. A label batch takes the pool with the most items left against its target. A batch over a synthetic pool holds at most one version of any cell, repeats included, with the four platforms mixed, so the labeller never reads one need in several versions side by side; near the end of the pool these batches get smaller. About 5% of the labelled items (the first 5% of each pool by sha256 of the id) get a second label, at least 3 batches after the first, at a random place in the paste; once a pool has met its target, its remaining repeats all come in its next batch. From 30 repeat pairs on, `status` shows Cohen's kappa of the two labels over all pairs and over the latest 50, where a drop means the labeller drifts.
+That is about 280 generator pastes and 350 label pastes at the sizes `batching.json` starts with, as in the design's Effort section; bigger batches after the dry run mean fewer, and the first 300 labels may move the label counts either way. The model plan's sizing sets the `label-test` targets. A label paste holds at most 40 items and 60,000 characters to start: about 20 WildChat items or 40 synthetic ones. A label batch takes the pool with the most items left against its target. A batch over a synthetic pool holds at most one version of any cell, repeats included, with the four platforms mixed, so the labeller never reads one need in several versions side by side; near the end of the pool these batches get smaller. About 5% of the labelled items (the first 5% of each pool by sha256 of the id) get a second label, at least 3 batches after the first, at a random place in the paste; once a pool has met its target, its remaining repeats all come in its next batch. From 30 repeat pairs on, `status` shows Cohen's kappa of the two labels over all pairs and over the latest 50, where a drop means the labeller drifts.
 
 ### Where the data is
 
@@ -97,7 +112,7 @@ Everything the loop writes stays in `data/`, which git ignores except `data/MANI
 | Path | What |
 |---|---|
 | `data/pools/` | the frozen pools (`real-*`, `cells-*`) and the generated chats (`synthetic-*`, append-only) |
-| `data/batches/<id>.txt`, `<id>.json` | each paste, and its record: items or cells, repeats, template and its sha256, times, the ids its reply struck, and for a generator batch the cells it accepted and its SKIP lines |
+| `data/batches/<id>.txt`, `<id>.json` | each paste, and its record: items or cells, repeats, template and its sha256, times, the ids its reply struck, and for a generator batch the cells it accepted, its SKIP lines and the generator's name |
 | `data/replies/<id>.txt` | each raw reply; one that was refused and pasted again is kept as `<id>.replaced-<k>.txt` |
-| `data/labels.jsonl` | one line per label: item, batch, position, work, intent, topic and its group, labeller `chatgpt-medium`, repeat or not |
-| `data/set_aside.jsonl` | one line per `skip` or `unskip`; the latest line for an item or cell is the one that counts |
+| `data/labels.jsonl` | one line per label: item, batch, position, work, intent, topic and its group, labeller (the `--labeller` name), repeat or not |
+| `data/set_aside.jsonl` | one line per `skip` or `unskip`; the latest line for an item or cell is the one that counts. Read set-asides with `workflow.set_aside()`, not from this file alone |

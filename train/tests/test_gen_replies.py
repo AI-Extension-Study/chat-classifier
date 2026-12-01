@@ -32,7 +32,8 @@ def test_gen_tolerates_noise():
 
 def test_gen_rejects_wrong_batch_and_prompt():
     assert parse_gen_reply(REPLY, "G0009", SMOKE_CELLS).fatal
-    assert parse_gen_reply("I need realistic example conversations ...", "G0009", SMOKE_CELLS).fatal
+    assert (parse_gen_reply("I need realistic example conversations ...", "G0009", SMOKE_CELLS).fatal
+            == "the clipboard holds the prompt, not the chatbot's reply")
 
 def test_chats_to_items():
     its = chats_to_items(parse_gen_reply(REPLY, "gen-smoke-test-1", SMOKE_CELLS).chats, SMOKE_CELLS)

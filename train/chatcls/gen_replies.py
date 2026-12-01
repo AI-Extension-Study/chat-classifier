@@ -1,4 +1,4 @@
-"""Generator replies: the chats ChatGPT wrote for a generator batch, read strictly, and the items
+"""Generator replies: the chats the chatbot wrote for a generator batch, read strictly, and the items
 they become.
 
 The generator templates ask for BATCH,<id>; then, for each cell and platform, a block from
@@ -74,7 +74,7 @@ def parse_gen_reply(text: str, expected_batch_id: str, cells: Sequence[Cell]) ->
     if not text.strip():
         return _fatal(None, "the reply is empty")
     if text.lstrip().startswith(PROMPT_OPENINGS):
-        return _fatal(None, "the clipboard holds the prompt, not ChatGPT's reply")
+        return _fatal(None, "the clipboard holds the prompt, not the chatbot's reply")
     batch_id = find_batch_id(text)
     if batch_id is None:
         return _fatal(None, "the reply has no line starting with BATCH,")
