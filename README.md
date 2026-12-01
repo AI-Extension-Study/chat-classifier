@@ -168,3 +168,11 @@ Everything the loop writes stays in `data/`, which git ignores except `data/MANI
 | `data/exports/round-<k>/` | each round's folder, as `export` wrote it |
 | `data/imports/<UTC timestamp>-<name>` | a byte copy of each imported file |
 | `data/rounds.jsonl` | one line per export (round, folder, batch ids, batches abandoned) and per import (labeller, and the batches stored, refused, refused by the chatbot, set aside by a numbered REFUSED line, absent and unknown), in the order they ran |
+
+## Training and evaluation
+
+`./bin/paste model-train --version N` fits the classifier on `real-train` and `synthetic-train`. It scores potion-base-2M, -4M and -8M on a dev split, picks the one with the best mean dev kappa (a smaller base within 0.01 of it wins), refits on train plus dev, and writes `data/models/v<N>-<base>.bin` (gitignored; released weights will go under `model/`). It prints the split, each base's dev kappa, C and file size, the pick, the learning curve and the last doubling's gain. A second file of the same version with other bytes is refused, since a model changes only with its version.
+
+`./bin/paste model-eval data/models/v<N>-<base>.bin [--boot 2000]` scores that file on `real-test` and `synthetic-test` against the design doc's bar, prints the verdict, and writes `reports/v<N>/report.md`, `metrics.json` and `confusion.json`.
+
+v1 (potion-base-8M, 2026-12-01) fails the bar on intent kappa, the real-test share errors and the synthetic-test platform gaps: `reports/v1/report.md`, with model-train's printout in `reports/v1/train.txt`.

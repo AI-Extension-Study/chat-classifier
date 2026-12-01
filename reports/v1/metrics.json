@@ -1,0 +1,2602 @@
+{
+  "model": {
+    "file": "v1-potion-base-8M.bin",
+    "bytes": 8471168,
+    "sha256": "8e41bf5da1098dbd6680ed5eabf4feed79857a9a6e394e711772536043726c66",
+    "classifier_version": 1,
+    "base": "minishlab/potion-base-8M"
+  },
+  "n_boot": 2000,
+  "seed": 0,
+  "bar": {
+    "real_share_error": 0.03,
+    "platform_gap": 0.05,
+    "kappa": {
+      "intent": 0.6,
+      "topic_group": 0.47
+    },
+    "max_bytes": 10000000
+  },
+  "pools": {
+    "real-test": {
+      "unit": "user",
+      "counts": {
+        "items": 4000,
+        "evaluated": 2500,
+        "units": 1779,
+        "set_aside": 1,
+        "cells_pool": null,
+        "cells_set_aside": 0,
+        "set_aside_by_cell": 0,
+        "unlabelled": 1499,
+        "first_labels": 2500,
+        "label_phase": "label-test",
+        "label_target": 2500
+      },
+      "overall": {
+        "n": 2500,
+        "heads": {
+          "intent": {
+            "accuracy": 0.7548,
+            "kappa": 0.5353627596511142,
+            "retest": {
+              "pairs": 119,
+              "kappa": 0.736382590565546
+            },
+            "labels": {
+              "asking": {
+                "precision": 0.6950043821209465,
+                "recall": 0.7684108527131783,
+                "reference_share": 0.4128,
+                "model_share": 0.4564,
+                "share_error": {
+                  "estimate": 0.0436,
+                  "low": 0.02577226244062312,
+                  "high": 0.05985837085006298
+                }
+              },
+              "doing": {
+                "precision": 0.8025914634146342,
+                "recall": 0.7811572700296736,
+                "reference_share": 0.5392,
+                "model_share": 0.5248,
+                "share_error": {
+                  "estimate": -0.0144,
+                  "low": -0.030714000797766254,
+                  "high": 0.0019933447920818382
+                }
+              },
+              "expressing": {
+                "precision": 0.8723404255319149,
+                "recall": 0.3416666666666667,
+                "reference_share": 0.048,
+                "model_share": 0.0188,
+                "share_error": {
+                  "estimate": -0.0292,
+                  "low": -0.035688511866229955,
+                  "high": -0.02295563941079534
+                }
+              }
+            }
+          },
+          "topic_group": {
+            "accuracy": 0.6008,
+            "kappa": 0.48056490388368817,
+            "retest": {
+              "pairs": 119,
+              "kappa": 0.8218876562775137
+            },
+            "labels": {
+              "writing": {
+                "precision": 0.6474480151228733,
+                "recall": 0.8077830188679245,
+                "reference_share": 0.3392,
+                "model_share": 0.4232,
+                "share_error": {
+                  "estimate": 0.084,
+                  "low": 0.06848163656260124,
+                  "high": 0.10064572379027958
+                }
+              },
+              "practical_guidance": {
+                "precision": 0.4295774647887324,
+                "recall": 0.3836477987421384,
+                "reference_share": 0.1908,
+                "model_share": 0.1704,
+                "share_error": {
+                  "estimate": -0.0204,
+                  "low": -0.036566023460518786,
+                  "high": -0.004789495449742924
+                }
+              },
+              "technical_help": {
+                "precision": 0.7180043383947939,
+                "recall": 0.7679814385150812,
+                "reference_share": 0.1724,
+                "model_share": 0.1844,
+                "share_error": {
+                  "estimate": 0.012,
+                  "low": 0.001606232622798888,
+                  "high": 0.02277358333534345
+                }
+              },
+              "multimedia": {
+                "precision": 0.575,
+                "recall": 0.3898305084745763,
+                "reference_share": 0.0236,
+                "model_share": 0.016,
+                "share_error": {
+                  "estimate": -0.0076,
+                  "low": -0.012724925348308555,
+                  "high": -0.002755580778247181
+                }
+              },
+              "seeking_information": {
+                "precision": 0.5259938837920489,
+                "recall": 0.49142857142857144,
+                "reference_share": 0.14,
+                "model_share": 0.1308,
+                "share_error": {
+                  "estimate": -0.0092,
+                  "low": -0.021652398970525653,
+                  "high": 0.0032594490420148913
+                }
+              },
+              "self_expression": {
+                "precision": 0.6190476190476191,
+                "recall": 0.4968152866242038,
+                "reference_share": 0.0628,
+                "model_share": 0.0504,
+                "share_error": {
+                  "estimate": -0.0124,
+                  "low": -0.02002852101052157,
+                  "high": -0.005201768956983273
+                }
+              },
+              "other_unknown": {
+                "precision": 0.4838709677419355,
+                "recall": 0.16853932584269662,
+                "reference_share": 0.0712,
+                "model_share": 0.0248,
+                "share_error": {
+                  "estimate": -0.0464,
+                  "low": -0.05593659478855548,
+                  "high": -0.036844107666041355
+                }
+              }
+            }
+          }
+        },
+        "joint": {
+          "asking": {
+            "writing": {
+              "reference_share": 0.0148,
+              "model_share": 0.0544,
+              "share_error": {
+                "estimate": 0.0396,
+                "low": 0.0312611142460614,
+                "high": 0.04758506398656083
+              }
+            },
+            "practical_guidance": {
+              "reference_share": 0.1296,
+              "model_share": 0.1248,
+              "share_error": {
+                "estimate": -0.0048,
+                "low": -0.01855811663220719,
+                "high": 0.00836020567411881
+              }
+            },
+            "technical_help": {
+              "reference_share": 0.08,
+              "model_share": 0.1036,
+              "share_error": {
+                "estimate": 0.0236,
+                "low": 0.012509332427660877,
+                "high": 0.035033242824878824
+              }
+            },
+            "multimedia": {
+              "reference_share": 0.004,
+              "model_share": 0.0064,
+              "share_error": {
+                "estimate": 0.0024,
+                "low": -0.00040242258705210326,
+                "high": 0.005237817079424902
+              }
+            },
+            "seeking_information": {
+              "reference_share": 0.134,
+              "model_share": 0.122,
+              "share_error": {
+                "estimate": -0.012,
+                "low": -0.023783590002670104,
+                "high": 0.0008016514570071121
+              }
+            },
+            "self_expression": {
+              "reference_share": 0.0092,
+              "model_share": 0.0248,
+              "share_error": {
+                "estimate": 0.0156,
+                "low": 0.00966183574879227,
+                "high": 0.02151437295854446
+              }
+            },
+            "other_unknown": {
+              "reference_share": 0.0412,
+              "model_share": 0.0204,
+              "share_error": {
+                "estimate": -0.0208,
+                "low": -0.02774380265754014,
+                "high": -0.013692837543281431
+              }
+            }
+          },
+          "doing": {
+            "writing": {
+              "reference_share": 0.3224,
+              "model_share": 0.3688,
+              "share_error": {
+                "estimate": 0.0464,
+                "low": 0.030956652217835872,
+                "high": 0.063130375688982
+              }
+            },
+            "practical_guidance": {
+              "reference_share": 0.0608,
+              "model_share": 0.0452,
+              "share_error": {
+                "estimate": -0.0156,
+                "low": -0.0264305966469428,
+                "high": -0.0052206740283767495
+              }
+            },
+            "technical_help": {
+              "reference_share": 0.092,
+              "model_share": 0.0808,
+              "share_error": {
+                "estimate": -0.0112,
+                "low": -0.021293708698288852,
+                "high": -0.001579778830963665
+              }
+            },
+            "multimedia": {
+              "reference_share": 0.0196,
+              "model_share": 0.0092,
+              "share_error": {
+                "estimate": -0.0104,
+                "low": -0.015305921200782195,
+                "high": -0.006050704953870578
+              }
+            },
+            "seeking_information": {
+              "reference_share": 0.0052,
+              "model_share": 0.0088,
+              "share_error": {
+                "estimate": 0.0036,
+                "low": -0.00040096230954290296,
+                "high": 0.00762133975130365
+              }
+            },
+            "self_expression": {
+              "reference_share": 0.0188,
+              "model_share": 0.0076,
+              "share_error": {
+                "estimate": -0.0112,
+                "low": -0.017006344171292626,
+                "high": -0.005680099196890244
+              }
+            },
+            "other_unknown": {
+              "reference_share": 0.0204,
+              "model_share": 0.0044,
+              "share_error": {
+                "estimate": -0.016,
+                "low": -0.0222310440651052,
+                "high": -0.009703442338546628
+              }
+            }
+          },
+          "expressing": {
+            "writing": {
+              "reference_share": 0.002,
+              "model_share": 0.0,
+              "share_error": {
+                "estimate": -0.002,
+                "low": -0.003987240829346092,
+                "high": -0.0003995125976623579
+              }
+            },
+            "practical_guidance": {
+              "reference_share": 0.0004,
+              "model_share": 0.0004,
+              "share_error": {
+                "estimate": 0.0,
+                "low": -0.0008084237820196195,
+                "high": 0.0008080808080808081
+              }
+            },
+            "technical_help": {
+              "reference_share": 0.0004,
+              "model_share": 0.0,
+              "share_error": {
+                "estimate": -0.0004,
+                "low": -0.001201923076923077,
+                "high": 0.0
+              }
+            },
+            "multimedia": {
+              "reference_share": 0.0,
+              "model_share": 0.0004,
+              "share_error": {
+                "estimate": 0.0004,
+                "low": 0.0,
+                "high": 0.0011995201919232307
+              }
+            },
+            "seeking_information": {
+              "reference_share": 0.0008,
+              "model_share": 0.0,
+              "share_error": {
+                "estimate": -0.0008,
+                "low": -0.0023923444976076554,
+                "high": 0.0
+              }
+            },
+            "self_expression": {
+              "reference_share": 0.0348,
+              "model_share": 0.018,
+              "share_error": {
+                "estimate": -0.0168,
+                "low": -0.021706365342204808,
+                "high": -0.012018990095807277
+              }
+            },
+            "other_unknown": {
+              "reference_share": 0.0096,
+              "model_share": 0.0,
+              "share_error": {
+                "estimate": -0.0096,
+                "low": -0.013152912672274548,
+                "high": -0.006239864539925609
+              }
+            }
+          }
+        }
+      }
+    },
+    "synthetic-test": {
+      "unit": "cell",
+      "counts": {
+        "items": 3998,
+        "evaluated": 3992,
+        "units": 1000,
+        "set_aside": 6,
+        "cells_pool": "cells-test",
+        "cells_set_aside": 0,
+        "set_aside_by_cell": 0,
+        "unlabelled": 0,
+        "first_labels": 3992,
+        "label_phase": "label-test",
+        "label_target": "all"
+      },
+      "overall": {
+        "n": 3992,
+        "heads": {
+          "intent": {
+            "accuracy": 0.7860721442885772,
+            "kappa": 0.56699547901543,
+            "retest": {
+              "pairs": 200,
+              "kappa": 0.8074423530544457
+            },
+            "labels": {
+              "asking": {
+                "precision": 0.7959103421156115,
+                "recall": 0.8705376344086021,
+                "reference_share": 0.5824148296593187,
+                "model_share": 0.6370240480961924,
+                "share_error": {
+                  "estimate": 0.05460921843687375,
+                  "low": 0.04056998370427347,
+                  "high": 0.06892576398346593
+                }
+              },
+              "doing": {
+                "precision": 0.7705382436260623,
+                "recall": 0.7162606978275181,
+                "reference_share": 0.38051102204408815,
+                "model_share": 0.35370741482965934,
+                "share_error": {
+                  "estimate": -0.026803607214428857,
+                  "low": -0.04061961727918359,
+                  "high": -0.013279713398232196
+                }
+              },
+              "expressing": {
+                "precision": 0.7027027027027027,
+                "recall": 0.17567567567567569,
+                "reference_share": 0.03707414829659319,
+                "model_share": 0.009268537074148297,
+                "share_error": {
+                  "estimate": -0.02780561122244489,
+                  "low": -0.03530339649218381,
+                  "high": -0.02054622901528439
+                }
+              }
+            }
+          },
+          "topic_group": {
+            "accuracy": 0.6372745490981964,
+            "kappa": 0.5181792955871484,
+            "retest": {
+              "pairs": 200,
+              "kappa": 0.8123523892717331
+            },
+            "labels": {
+              "writing": {
+                "precision": 0.7065573770491803,
+                "recall": 0.7779783393501805,
+                "reference_share": 0.2775551102204409,
+                "model_share": 0.30561122244488975,
+                "share_error": {
+                  "estimate": 0.028056112224448898,
+                  "low": 0.015037217291726308,
+                  "high": 0.04034279034021683
+                }
+              },
+              "practical_guidance": {
+                "precision": 0.5875862068965517,
+                "recall": 0.6767275615567911,
+                "reference_share": 0.3153807615230461,
+                "model_share": 0.3632264529058116,
+                "share_error": {
+                  "estimate": 0.04784569138276553,
+                  "low": 0.03135071501175814,
+                  "high": 0.06484808291826671
+                }
+              },
+              "technical_help": {
+                "precision": 0.6363636363636364,
+                "recall": 0.717948717948718,
+                "reference_share": 0.03907815631262525,
+                "model_share": 0.04408817635270541,
+                "share_error": {
+                  "estimate": 0.00501002004008016,
+                  "low": -0.00025037869852612626,
+                  "high": 0.010294644108237928
+                }
+              },
+              "multimedia": {
+                "precision": 0.7933884297520661,
+                "recall": 0.46153846153846156,
+                "reference_share": 0.052104208416833664,
+                "model_share": 0.03031062124248497,
+                "share_error": {
+                  "estimate": -0.0217935871743487,
+                  "low": -0.02879355033050452,
+                  "high": -0.015526978170737197
+                }
+              },
+              "seeking_information": {
+                "precision": 0.6586059743954481,
+                "recall": 0.5225733634311512,
+                "reference_share": 0.2219438877755511,
+                "model_share": 0.17610220440881763,
+                "share_error": {
+                  "estimate": -0.045841683366733464,
+                  "low": -0.05960729597176106,
+                  "high": -0.03158686387565806
+                }
+              },
+              "self_expression": {
+                "precision": 0.5154639175257731,
+                "recall": 0.5226480836236934,
+                "reference_share": 0.0718937875751503,
+                "model_share": 0.07289579158316634,
+                "share_error": {
+                  "estimate": 0.001002004008016032,
+                  "low": -0.007781553282304408,
+                  "high": 0.010015273411118682
+                }
+              },
+              "other_unknown": {
+                "precision": 0.2903225806451613,
+                "recall": 0.10227272727272728,
+                "reference_share": 0.022044088176352707,
+                "model_share": 0.0077655310621242485,
+                "share_error": {
+                  "estimate": -0.014278557114228457,
+                  "low": -0.019033546682646535,
+                  "high": -0.009523570951426663
+                }
+              }
+            }
+          }
+        },
+        "joint": {
+          "asking": {
+            "writing": {
+              "reference_share": 0.021292585170340682,
+              "model_share": 0.05836673346693387,
+              "share_error": {
+                "estimate": 0.03707414829659319,
+                "low": 0.02954431647471207,
+                "high": 0.045124091250940086
+              }
+            },
+            "practical_guidance": {
+              "reference_share": 0.25501002004008017,
+              "model_share": 0.3023547094188377,
+              "share_error": {
+                "estimate": 0.047344689378757514,
+                "low": 0.03204767100588304,
+                "high": 0.0626417270939815
+              }
+            },
+            "technical_help": {
+              "reference_share": 0.02755511022044088,
+              "model_share": 0.03657314629258517,
+              "share_error": {
+                "estimate": 0.009018036072144289,
+                "low": 0.0037584565271861687,
+                "high": 0.014031746869051858
+              }
+            },
+            "multimedia": {
+              "reference_share": 0.017034068136272545,
+              "model_share": 0.013026052104208416,
+              "share_error": {
+                "estimate": -0.004008016032064128,
+                "low": -0.007518796992481203,
+                "high": -0.000500751126690035
+              }
+            },
+            "seeking_information": {
+              "reference_share": 0.21117234468937876,
+              "model_share": 0.17084168336673347,
+              "share_error": {
+                "estimate": -0.04033066132264529,
+                "low": -0.05437370081681024,
+                "high": -0.026328656940990933
+              }
+            },
+            "self_expression": {
+              "reference_share": 0.033316633266533065,
+              "model_share": 0.048597194388777555,
+              "share_error": {
+                "estimate": 0.015280561122244489,
+                "low": 0.007264438092312851,
+                "high": 0.023547389190809582
+              }
+            },
+            "other_unknown": {
+              "reference_share": 0.017034068136272545,
+              "model_share": 0.007264529058116233,
+              "share_error": {
+                "estimate": -0.009769539078156312,
+                "low": -0.014035615751191373,
+                "high": -0.005508193454136149
+              }
+            }
+          },
+          "doing": {
+            "writing": {
+              "reference_share": 0.2560120240480962,
+              "model_share": 0.24649298597194388,
+              "share_error": {
+                "estimate": -0.009519038076152305,
+                "low": -0.02231807118141573,
+                "high": 0.0022567703109327986
+              }
+            },
+            "practical_guidance": {
+              "reference_share": 0.05911823647294589,
+              "model_share": 0.06037074148296593,
+              "share_error": {
+                "estimate": 0.00125250501002004,
+                "low": -0.00802035185782364,
+                "high": 0.010779779172061181
+              }
+            },
+            "technical_help": {
+              "reference_share": 0.011523046092184368,
+              "model_share": 0.00751503006012024,
+              "share_error": {
+                "estimate": -0.004008016032064128,
+                "low": -0.008020050125313283,
+                "high": 0.0
+              }
+            },
+            "multimedia": {
+              "reference_share": 0.034819639278557114,
+              "model_share": 0.017284569138276553,
+              "share_error": {
+                "estimate": -0.01753507014028056,
+                "low": -0.02452483146475637,
+                "high": -0.011272545090180362
+              }
+            },
+            "seeking_information": {
+              "reference_share": 0.01002004008016032,
+              "model_share": 0.005260521042084168,
+              "share_error": {
+                "estimate": -0.004759519038076153,
+                "low": -0.00801201802704056,
+                "high": -0.001752607008134229
+              }
+            },
+            "self_expression": {
+              "reference_share": 0.005761523046092184,
+              "model_share": 0.01628256513026052,
+              "share_error": {
+                "estimate": 0.010521042084168337,
+                "low": 0.006010443162866012,
+                "high": 0.015011634194982908
+              }
+            },
+            "other_unknown": {
+              "reference_share": 0.003256513026052104,
+              "model_share": 0.000501002004008016,
+              "share_error": {
+                "estimate": -0.0027555110220440883,
+                "low": -0.0045090180360721445,
+                "high": -0.001002004008016032
+              }
+            }
+          },
+          "expressing": {
+            "writing": {
+              "reference_share": 0.000250501002004008,
+              "model_share": 0.000751503006012024,
+              "share_error": {
+                "estimate": 0.000501002004008016,
+                "low": -0.0002506265664160401,
+                "high": 0.0012537612838515546
+              }
+            },
+            "practical_guidance": {
+              "reference_share": 0.00125250501002004,
+              "model_share": 0.000501002004008016,
+              "share_error": {
+                "estimate": -0.000751503006012024,
+                "low": -0.002002503128911139,
+                "high": 0.0002506265664160401
+              }
+            },
+            "technical_help": {
+              "reference_share": 0.0,
+              "model_share": 0.0,
+              "share_error": {
+                "estimate": 0.0,
+                "low": 0.0,
+                "high": 0.0
+              }
+            },
+            "multimedia": {
+              "reference_share": 0.000250501002004008,
+              "model_share": 0.0,
+              "share_error": {
+                "estimate": -0.000250501002004008,
+                "low": -0.0007511360955783789,
+                "high": 0.0
+              }
+            },
+            "seeking_information": {
+              "reference_share": 0.000751503006012024,
+              "model_share": 0.0,
+              "share_error": {
+                "estimate": -0.000751503006012024,
+                "low": -0.0015033826108744675,
+                "high": -0.0002501876407305479
+              }
+            },
+            "self_expression": {
+              "reference_share": 0.03281563126252505,
+              "model_share": 0.008016032064128256,
+              "share_error": {
+                "estimate": -0.024799599198396794,
+                "low": -0.03183037206858671,
+                "high": -0.01779426328286263
+              }
+            },
+            "other_unknown": {
+              "reference_share": 0.0017535070140280561,
+              "model_share": 0.0,
+              "share_error": {
+                "estimate": -0.0017535070140280561,
+                "low": -0.003003754693366708,
+                "high": -0.000751503006012024
+              }
+            }
+          }
+        }
+      },
+      "platforms": {
+        "chatgpt": {
+          "n": 998,
+          "heads": {
+            "intent": {
+              "accuracy": 0.7765531062124249,
+              "kappa": 0.5644394864568655,
+              "retest": {
+                "pairs": 52,
+                "kappa": 0.7787234042553192
+              },
+              "labels": {
+                "asking": {
+                  "precision": 0.7828282828282829,
+                  "recall": 0.8547794117647058,
+                  "reference_share": 0.5450901803607214,
+                  "model_share": 0.5951903807615231,
+                  "share_error": {
+                    "estimate": 0.050100200400801605,
+                    "low": 0.026078234704112337,
+                    "high": 0.07332851405622487
+                  }
+                },
+                "doing": {
+                  "precision": 0.7657430730478589,
+                  "recall": 0.7469287469287469,
+                  "reference_share": 0.40781563126252507,
+                  "model_share": 0.39779559118236474,
+                  "share_error": {
+                    "estimate": -0.01002004008016032,
+                    "low": -0.033066132264529056,
+                    "high": 0.014014716118924535
+                  }
+                },
+                "expressing": {
+                  "precision": 0.8571428571428571,
+                  "recall": 0.1276595744680851,
+                  "reference_share": 0.047094188376753505,
+                  "model_share": 0.0070140280561122245,
+                  "share_error": {
+                    "estimate": -0.04008016032064128,
+                    "low": -0.050288693467336686,
+                    "high": -0.03003003003003003
+                  }
+                }
+              }
+            },
+            "topic_group": {
+              "accuracy": 0.6492985971943888,
+              "kappa": 0.5316306841571028,
+              "retest": {
+                "pairs": 52,
+                "kappa": 0.7571228397944886
+              },
+              "labels": {
+                "writing": {
+                  "precision": 0.7246835443037974,
+                  "recall": 0.7762711864406779,
+                  "reference_share": 0.2955911823647295,
+                  "model_share": 0.3166332665330661,
+                  "share_error": {
+                    "estimate": 0.021042084168336674,
+                    "low": 0.001001001001001001,
+                    "high": 0.042002102102102104
+                  }
+                },
+                "practical_guidance": {
+                  "precision": 0.5861182519280206,
+                  "recall": 0.7284345047923323,
+                  "reference_share": 0.313627254509018,
+                  "model_share": 0.3897795591182365,
+                  "share_error": {
+                    "estimate": 0.07615230460921844,
+                    "low": 0.050100200400801605,
+                    "high": 0.10231205665188335
+                  }
+                },
+                "technical_help": {
+                  "precision": 0.625,
+                  "recall": 0.6756756756756757,
+                  "reference_share": 0.03707414829659319,
+                  "model_share": 0.04008016032064128,
+                  "share_error": {
+                    "estimate": 0.003006012024048096,
+                    "low": -0.0050152968947001645,
+                    "high": 0.01104417670682731
+                  }
+                },
+                "multimedia": {
+                  "precision": 0.90625,
+                  "recall": 0.5,
+                  "reference_share": 0.05811623246492986,
+                  "model_share": 0.03206412825651302,
+                  "share_error": {
+                    "estimate": -0.026052104208416832,
+                    "low": -0.036180904522613064,
+                    "high": -0.01701701701701702
+                  }
+                },
+                "seeking_information": {
+                  "precision": 0.704,
+                  "recall": 0.4536082474226804,
+                  "reference_share": 0.19438877755511022,
+                  "model_share": 0.125250501002004,
+                  "share_error": {
+                    "estimate": -0.06913827655310621,
+                    "low": -0.0890890890890891,
+                    "high": -0.050100200400801605
+                  }
+                },
+                "self_expression": {
+                  "precision": 0.5333333333333333,
+                  "recall": 0.5714285714285714,
+                  "reference_share": 0.0841683366733467,
+                  "model_share": 0.09018036072144289,
+                  "share_error": {
+                    "estimate": 0.006012024048096192,
+                    "low": -0.009018036072144289,
+                    "high": 0.021042084168336674
+                  }
+                },
+                "other_unknown": {
+                  "precision": 0.16666666666666666,
+                  "recall": 0.058823529411764705,
+                  "reference_share": 0.017034068136272545,
+                  "model_share": 0.006012024048096192,
+                  "share_error": {
+                    "estimate": -0.011022044088176353,
+                    "low": -0.01901901901901902,
+                    "high": -0.003950753768844266
+                  }
+                }
+              }
+            }
+          },
+          "joint": {
+            "asking": {
+              "writing": {
+                "reference_share": 0.02404809619238477,
+                "model_share": 0.05110220440881764,
+                "share_error": {
+                  "estimate": 0.027054108216432865,
+                  "low": 0.013052208835341365,
+                  "high": 0.04020302720847699
+                }
+              },
+              "practical_guidance": {
+                "reference_share": 0.24248496993987975,
+                "model_share": 0.3066132264529058,
+                "share_error": {
+                  "estimate": 0.06412825651302605,
+                  "low": 0.04112130982124731,
+                  "high": 0.0890890890890891
+                }
+              },
+              "technical_help": {
+                "reference_share": 0.026052104208416832,
+                "model_share": 0.033066132264529056,
+                "share_error": {
+                  "estimate": 0.0070140280561122245,
+                  "low": -0.002002002002002002,
+                  "high": 0.015045890684100493
+                }
+              },
+              "multimedia": {
+                "reference_share": 0.01903807615230461,
+                "model_share": 0.01503006012024048,
+                "share_error": {
+                  "estimate": -0.004008016032064128,
+                  "low": -0.01102259684866222,
+                  "high": 0.002006118757880066
+                }
+              },
+              "seeking_information": {
+                "reference_share": 0.1843687374749499,
+                "model_share": 0.12224448897795591,
+                "share_error": {
+                  "estimate": -0.06212424849699399,
+                  "low": -0.08224674022066199,
+                  "high": -0.043043043043043044
+                }
+              },
+              "self_expression": {
+                "reference_share": 0.036072144288577156,
+                "model_share": 0.061122244488977955,
+                "share_error": {
+                  "estimate": 0.025050100200400802,
+                  "low": 0.010040160642570281,
+                  "high": 0.03907815631262525
+                }
+              },
+              "other_unknown": {
+                "reference_share": 0.013026052104208416,
+                "model_share": 0.006012024048096192,
+                "share_error": {
+                  "estimate": -0.0070140280561122245,
+                  "low": -0.014014014014014014,
+                  "high": 0.0
+                }
+              }
+            },
+            "doing": {
+              "writing": {
+                "reference_share": 0.27054108216432865,
+                "model_share": 0.2655310621242485,
+                "share_error": {
+                  "estimate": -0.00501002004008016,
+                  "low": -0.025,
+                  "high": 0.014042126379137413
+                }
+              },
+              "practical_guidance": {
+                "reference_share": 0.07014028056112225,
+                "model_share": 0.08316633266533066,
+                "share_error": {
+                  "estimate": 0.013026052104208416,
+                  "low": -0.005005005005005005,
+                  "high": 0.031093279839518557
+                }
+              },
+              "technical_help": {
+                "reference_share": 0.011022044088176353,
+                "model_share": 0.0070140280561122245,
+                "share_error": {
+                  "estimate": -0.004008016032064128,
+                  "low": -0.01002004008016032,
+                  "high": 0.002008032128514056
+                }
+              },
+              "multimedia": {
+                "reference_share": 0.03907815631262525,
+                "model_share": 0.017034068136272545,
+                "share_error": {
+                  "estimate": -0.022044088176352707,
+                  "low": -0.03203203203203203,
+                  "high": -0.013013013013013013
+                }
+              },
+              "seeking_information": {
+                "reference_share": 0.009018036072144289,
+                "model_share": 0.003006012024048096,
+                "share_error": {
+                  "estimate": -0.006012024048096192,
+                  "low": -0.011033099297893681,
+                  "high": -0.001002004008016032
+                }
+              },
+              "self_expression": {
+                "reference_share": 0.006012024048096192,
+                "model_share": 0.022044088176352707,
+                "share_error": {
+                  "estimate": 0.01603206412825651,
+                  "low": 0.00802407221664995,
+                  "high": 0.024096385542168676
+                }
+              },
+              "other_unknown": {
+                "reference_share": 0.002004008016032064,
+                "model_share": 0.0,
+                "share_error": {
+                  "estimate": -0.002004008016032064,
+                  "low": -0.0050002502502502506,
+                  "high": 0.0
+                }
+              }
+            },
+            "expressing": {
+              "writing": {
+                "reference_share": 0.001002004008016032,
+                "model_share": 0.0,
+                "share_error": {
+                  "estimate": -0.001002004008016032,
+                  "low": -0.003006012024048096,
+                  "high": 0.0
+                }
+              },
+              "practical_guidance": {
+                "reference_share": 0.001002004008016032,
+                "model_share": 0.0,
+                "share_error": {
+                  "estimate": -0.001002004008016032,
+                  "low": -0.003006012024048096,
+                  "high": 0.0
+                }
+              },
+              "technical_help": {
+                "reference_share": 0.0,
+                "model_share": 0.0,
+                "share_error": {
+                  "estimate": 0.0,
+                  "low": 0.0,
+                  "high": 0.0
+                }
+              },
+              "multimedia": {
+                "reference_share": 0.0,
+                "model_share": 0.0,
+                "share_error": {
+                  "estimate": 0.0,
+                  "low": 0.0,
+                  "high": 0.0
+                }
+              },
+              "seeking_information": {
+                "reference_share": 0.001002004008016032,
+                "model_share": 0.0,
+                "share_error": {
+                  "estimate": -0.001002004008016032,
+                  "low": -0.003006012024048096,
+                  "high": 0.0
+                }
+              },
+              "self_expression": {
+                "reference_share": 0.04208416833667335,
+                "model_share": 0.0070140280561122245,
+                "share_error": {
+                  "estimate": -0.03507014028056112,
+                  "low": -0.045090180360721446,
+                  "high": -0.02509914280995597
+                }
+              },
+              "other_unknown": {
+                "reference_share": 0.002004008016032064,
+                "model_share": 0.0,
+                "share_error": {
+                  "estimate": -0.002004008016032064,
+                  "low": -0.005005005005005005,
+                  "high": 0.0
+                }
+              }
+            }
+          }
+        },
+        "gemini": {
+          "n": 999,
+          "heads": {
+            "intent": {
+              "accuracy": 0.7867867867867868,
+              "kappa": 0.5779241645244216,
+              "retest": {
+                "pairs": 50,
+                "kappa": 0.8412698412698413
+              },
+              "labels": {
+                "asking": {
+                  "precision": 0.7921440261865794,
+                  "recall": 0.8612099644128114,
+                  "reference_share": 0.5625625625625625,
+                  "model_share": 0.6116116116116116,
+                  "share_error": {
+                    "estimate": 0.04904904904904905,
+                    "low": 0.028,
+                    "high": 0.07214428857715431
+                  }
+                },
+                "doing": {
+                  "precision": 0.7824933687002652,
+                  "recall": 0.7412060301507538,
+                  "reference_share": 0.3983983983983984,
+                  "model_share": 0.37737737737737737,
+                  "share_error": {
+                    "estimate": -0.021021021021021023,
+                    "low": -0.04308617234468938,
+                    "high": 0.0
+                  }
+                },
+                "expressing": {
+                  "precision": 0.6363636363636364,
+                  "recall": 0.1794871794871795,
+                  "reference_share": 0.03903903903903904,
+                  "model_share": 0.011011011011011011,
+                  "share_error": {
+                    "estimate": -0.028028028028028028,
+                    "low": -0.03711319702078122,
+                    "high": -0.019
+                  }
+                }
+              }
+            },
+            "topic_group": {
+              "accuracy": 0.6206206206206206,
+              "kappa": 0.4960502164893978,
+              "retest": {
+                "pairs": 50,
+                "kappa": 0.8342541436464088
+              },
+              "labels": {
+                "writing": {
+                  "precision": 0.6971608832807571,
+                  "recall": 0.7809187279151943,
+                  "reference_share": 0.2832832832832833,
+                  "model_share": 0.3173173173173173,
+                  "share_error": {
+                    "estimate": 0.03403403403403404,
+                    "low": 0.014028056112224449,
+                    "high": 0.05410821643286573
+                  }
+                },
+                "practical_guidance": {
+                  "precision": 0.5733333333333334,
+                  "recall": 0.6957928802588996,
+                  "reference_share": 0.30930930930930933,
+                  "model_share": 0.37537537537537535,
+                  "share_error": {
+                    "estimate": 0.06606606606606606,
+                    "low": 0.041,
+                    "high": 0.09218899182517491
+                  }
+                },
+                "technical_help": {
+                  "precision": 0.5833333333333334,
+                  "recall": 0.7368421052631579,
+                  "reference_share": 0.03803803803803804,
+                  "model_share": 0.04804804804804805,
+                  "share_error": {
+                    "estimate": 0.01001001001001001,
+                    "low": 0.001001001001001001,
+                    "high": 0.01901901901901902
+                  }
+                },
+                "multimedia": {
+                  "precision": 0.7916666666666666,
+                  "recall": 0.34545454545454546,
+                  "reference_share": 0.055055055055055056,
+                  "model_share": 0.024024024024024024,
+                  "share_error": {
+                    "estimate": -0.031031031031031032,
+                    "low": -0.04208416833667335,
+                    "high": -0.02004008016032064
+                  }
+                },
+                "seeking_information": {
+                  "precision": 0.6530612244897959,
+                  "recall": 0.4485981308411215,
+                  "reference_share": 0.21421421421421422,
+                  "model_share": 0.14714714714714713,
+                  "share_error": {
+                    "estimate": -0.06706706706706707,
+                    "low": -0.0890890890890891,
+                    "high": -0.04604374374374375
+                  }
+                },
+                "self_expression": {
+                  "precision": 0.4939759036144578,
+                  "recall": 0.5324675324675324,
+                  "reference_share": 0.07707707707707707,
+                  "model_share": 0.08308308308308308,
+                  "share_error": {
+                    "estimate": 0.006006006006006006,
+                    "low": -0.009,
+                    "high": 0.021021021021021023
+                  }
+                },
+                "other_unknown": {
+                  "precision": 0.0,
+                  "recall": 0.0,
+                  "reference_share": 0.023023023023023025,
+                  "model_share": 0.005005005005005005,
+                  "share_error": {
+                    "estimate": -0.018018018018018018,
+                    "low": -0.027,
+                    "high": -0.009009009009009009
+                  }
+                }
+              }
+            }
+          },
+          "joint": {
+            "asking": {
+              "writing": {
+                "reference_share": 0.01701701701701702,
+                "model_share": 0.055055055055055056,
+                "share_error": {
+                  "estimate": 0.03803803803803804,
+                  "low": 0.025023773773773777,
+                  "high": 0.051293467336683385
+                }
+              },
+              "practical_guidance": {
+                "reference_share": 0.24724724724724725,
+                "model_share": 0.3053053053053053,
+                "share_error": {
+                  "estimate": 0.05805805805805806,
+                  "low": 0.034,
+                  "high": 0.08216432865731463
+                }
+              },
+              "technical_help": {
+                "reference_share": 0.028028028028028028,
+                "model_share": 0.04104104104104104,
+                "share_error": {
+                  "estimate": 0.013013013013013013,
+                  "low": 0.004007815430661122,
+                  "high": 0.022022022022022022
+                }
+              },
+              "multimedia": {
+                "reference_share": 0.016016016016016016,
+                "model_share": 0.009009009009009009,
+                "share_error": {
+                  "estimate": -0.007007007007007007,
+                  "low": -0.014,
+                  "high": -0.001
+                }
+              },
+              "seeking_information": {
+                "reference_share": 0.1981981981981982,
+                "model_share": 0.14114114114114115,
+                "share_error": {
+                  "estimate": -0.057057057057057055,
+                  "low": -0.08,
+                  "high": -0.03507014028056112
+                }
+              },
+              "self_expression": {
+                "reference_share": 0.03803803803803804,
+                "model_share": 0.056056056056056056,
+                "share_error": {
+                  "estimate": 0.018018018018018018,
+                  "low": 0.004950601805416252,
+                  "high": 0.03203203203203203
+                }
+              },
+              "other_unknown": {
+                "reference_share": 0.018018018018018018,
+                "model_share": 0.004004004004004004,
+                "share_error": {
+                  "estimate": -0.014014014014014014,
+                  "low": -0.022,
+                  "high": -0.007
+                }
+              }
+            },
+            "doing": {
+              "writing": {
+                "reference_share": 0.26626626626626626,
+                "model_share": 0.26126126126126126,
+                "share_error": {
+                  "estimate": -0.005005005005005005,
+                  "low": -0.02404809619238477,
+                  "high": 0.014014014014014014
+                }
+              },
+              "practical_guidance": {
+                "reference_share": 0.06006006006006006,
+                "model_share": 0.07007007007007007,
+                "share_error": {
+                  "estimate": 0.01001001001001001,
+                  "low": -0.006006006006006006,
+                  "high": 0.027
+                }
+              },
+              "technical_help": {
+                "reference_share": 0.01001001001001001,
+                "model_share": 0.007007007007007007,
+                "share_error": {
+                  "estimate": -0.003003003003003003,
+                  "low": -0.009018036072144289,
+                  "high": 0.003006012024048096
+                }
+              },
+              "multimedia": {
+                "reference_share": 0.03803803803803804,
+                "model_share": 0.015015015015015015,
+                "share_error": {
+                  "estimate": -0.023023023023023025,
+                  "low": -0.033066132264529056,
+                  "high": -0.013
+                }
+              },
+              "seeking_information": {
+                "reference_share": 0.015015015015015015,
+                "model_share": 0.006006006006006006,
+                "share_error": {
+                  "estimate": -0.009009009009009009,
+                  "low": -0.016048950063040527,
+                  "high": -0.002
+                }
+              },
+              "self_expression": {
+                "reference_share": 0.004004004004004004,
+                "model_share": 0.01701701701701702,
+                "share_error": {
+                  "estimate": 0.013013013013013013,
+                  "low": 0.006,
+                  "high": 0.021
+                }
+              },
+              "other_unknown": {
+                "reference_share": 0.005005005005005005,
+                "model_share": 0.001001001001001001,
+                "share_error": {
+                  "estimate": -0.004004004004004004,
+                  "low": -0.008016032064128256,
+                  "high": 0.0
+                }
+              }
+            },
+            "expressing": {
+              "writing": {
+                "reference_share": 0.0,
+                "model_share": 0.001001001001001001,
+                "share_error": {
+                  "estimate": 0.001001001001001001,
+                  "low": 0.0,
+                  "high": 0.003003003003003003
+                }
+              },
+              "practical_guidance": {
+                "reference_share": 0.002002002002002002,
+                "model_share": 0.0,
+                "share_error": {
+                  "estimate": -0.002002002002002002,
+                  "low": -0.005,
+                  "high": 0.0
+                }
+              },
+              "technical_help": {
+                "reference_share": 0.0,
+                "model_share": 0.0,
+                "share_error": {
+                  "estimate": 0.0,
+                  "low": 0.0,
+                  "high": 0.0
+                }
+              },
+              "multimedia": {
+                "reference_share": 0.001001001001001001,
+                "model_share": 0.0,
+                "share_error": {
+                  "estimate": -0.001001001001001001,
+                  "low": -0.003003003003003003,
+                  "high": 0.0
+                }
+              },
+              "seeking_information": {
+                "reference_share": 0.001001001001001001,
+                "model_share": 0.0,
+                "share_error": {
+                  "estimate": -0.001001001001001001,
+                  "low": -0.003003003003003003,
+                  "high": 0.0
+                }
+              },
+              "self_expression": {
+                "reference_share": 0.035035035035035036,
+                "model_share": 0.01001001001001001,
+                "share_error": {
+                  "estimate": -0.025025025025025027,
+                  "low": -0.03403403403403404,
+                  "high": -0.017
+                }
+              },
+              "other_unknown": {
+                "reference_share": 0.0,
+                "model_share": 0.0,
+                "share_error": {
+                  "estimate": 0.0,
+                  "low": 0.0,
+                  "high": 0.0
+                }
+              }
+            }
+          }
+        },
+        "claude": {
+          "n": 999,
+          "heads": {
+            "intent": {
+              "accuracy": 0.7837837837837838,
+              "kappa": 0.5818917410714286,
+              "retest": {
+                "pairs": 51,
+                "kappa": 0.8581363004172462
+              },
+              "labels": {
+                "asking": {
+                  "precision": 0.7783505154639175,
+                  "recall": 0.8547169811320755,
+                  "reference_share": 0.5305305305305306,
+                  "model_share": 0.5825825825825826,
+                  "share_error": {
+                    "estimate": 0.05205205205205205,
+                    "low": 0.029954363089267806,
+                    "high": 0.07507507507507508
+                  }
+                },
+                "doing": {
+                  "precision": 0.7945544554455446,
+                  "recall": 0.75,
+                  "reference_share": 0.42842842842842843,
+                  "model_share": 0.4044044044044044,
+                  "share_error": {
+                    "estimate": -0.024024024024024024,
+                    "low": -0.04613841524573721,
+                    "high": -0.002
+                  }
+                },
+                "expressing": {
+                  "precision": 0.6923076923076923,
+                  "recall": 0.21951219512195122,
+                  "reference_share": 0.04104104104104104,
+                  "model_share": 0.013013013013013013,
+                  "share_error": {
+                    "estimate": -0.028028028028028028,
+                    "low": -0.038,
+                    "high": -0.018036072144288578
+                  }
+                }
+              }
+            },
+            "topic_group": {
+              "accuracy": 0.6446446446446447,
+              "kappa": 0.5250298660180964,
+              "retest": {
+                "pairs": 51,
+                "kappa": 0.7735569807597434
+              },
+              "labels": {
+                "writing": {
+                  "precision": 0.7317073170731707,
+                  "recall": 0.8053691275167785,
+                  "reference_share": 0.2982982982982983,
+                  "model_share": 0.3283283283283283,
+                  "share_error": {
+                    "estimate": 0.03003003003003003,
+                    "low": 0.010951504513540624,
+                    "high": 0.049190070210631855
+                  }
+                },
+                "practical_guidance": {
+                  "precision": 0.5737704918032787,
+                  "recall": 0.6645569620253164,
+                  "reference_share": 0.3163163163163163,
+                  "model_share": 0.3663663663663664,
+                  "share_error": {
+                    "estimate": 0.05005005005005005,
+                    "low": 0.024,
+                    "high": 0.07607607607607608
+                  }
+                },
+                "technical_help": {
+                  "precision": 0.6578947368421053,
+                  "recall": 0.625,
+                  "reference_share": 0.04004004004004004,
+                  "model_share": 0.03803803803803804,
+                  "share_error": {
+                    "estimate": -0.002002002002002002,
+                    "low": -0.01100055055055055,
+                    "high": 0.006018356273640197
+                  }
+                },
+                "multimedia": {
+                  "precision": 0.8235294117647058,
+                  "recall": 0.5185185185185185,
+                  "reference_share": 0.05405405405405406,
+                  "model_share": 0.03403403403403404,
+                  "share_error": {
+                    "estimate": -0.02002002002002002,
+                    "low": -0.02905811623246493,
+                    "high": -0.011011011011011011
+                  }
+                },
+                "seeking_information": {
+                  "precision": 0.6573426573426573,
+                  "recall": 0.4845360824742268,
+                  "reference_share": 0.1941941941941942,
+                  "model_share": 0.14314314314314314,
+                  "share_error": {
+                    "estimate": -0.05105105105105105,
+                    "low": -0.07007007007007007,
+                    "high": -0.032094680836095464
+                  }
+                },
+                "self_expression": {
+                  "precision": 0.5421686746987951,
+                  "recall": 0.5555555555555556,
+                  "reference_share": 0.08108108108108109,
+                  "model_share": 0.08308308308308308,
+                  "share_error": {
+                    "estimate": 0.002002002002002002,
+                    "low": -0.012024048096192385,
+                    "high": 0.016
+                  }
+                },
+                "other_unknown": {
+                  "precision": 0.2857142857142857,
+                  "recall": 0.125,
+                  "reference_share": 0.016016016016016016,
+                  "model_share": 0.007007007007007007,
+                  "share_error": {
+                    "estimate": -0.009009009009009009,
+                    "low": -0.017,
+                    "high": -0.002002002002002002
+                  }
+                }
+              }
+            }
+          },
+          "joint": {
+            "asking": {
+              "writing": {
+                "reference_share": 0.014014014014014014,
+                "model_share": 0.05105105105105105,
+                "share_error": {
+                  "estimate": 0.037037037037037035,
+                  "low": 0.024072216649949848,
+                  "high": 0.05015045135406219
+                }
+              },
+              "practical_guidance": {
+                "reference_share": 0.24824824824824826,
+                "model_share": 0.2982982982982983,
+                "share_error": {
+                  "estimate": 0.05005005005005005,
+                  "low": 0.026,
+                  "high": 0.07507507507507508
+                }
+              },
+              "technical_help": {
+                "reference_share": 0.025025025025025027,
+                "model_share": 0.02902902902902903,
+                "share_error": {
+                  "estimate": 0.004004004004004004,
+                  "low": -0.005,
+                  "high": 0.012012012012012012
+                }
+              },
+              "multimedia": {
+                "reference_share": 0.018018018018018018,
+                "model_share": 0.011011011011011011,
+                "share_error": {
+                  "estimate": -0.007007007007007007,
+                  "low": -0.012048192771084338,
+                  "high": -0.002
+                }
+              },
+              "seeking_information": {
+                "reference_share": 0.1781781781781782,
+                "model_share": 0.13713713713713713,
+                "share_error": {
+                  "estimate": -0.04104104104104104,
+                  "low": -0.061,
+                  "high": -0.021083279960363015
+                }
+              },
+              "self_expression": {
+                "reference_share": 0.03303303303303303,
+                "model_share": 0.04904904904904905,
+                "share_error": {
+                  "estimate": 0.016016016016016016,
+                  "low": 0.003003003003003003,
+                  "high": 0.028156827309236906
+                }
+              },
+              "other_unknown": {
+                "reference_share": 0.014014014014014014,
+                "model_share": 0.007007007007007007,
+                "share_error": {
+                  "estimate": -0.007007007007007007,
+                  "low": -0.014014014014014014,
+                  "high": 0.0
+                }
+              }
+            },
+            "doing": {
+              "writing": {
+                "reference_share": 0.28428428428428426,
+                "model_share": 0.2752752752752753,
+                "share_error": {
+                  "estimate": -0.009009009009009009,
+                  "low": -0.03003003003003003,
+                  "high": 0.01
+                }
+              },
+              "practical_guidance": {
+                "reference_share": 0.06806806806806807,
+                "model_share": 0.06806806806806807,
+                "share_error": {
+                  "estimate": 0.0,
+                  "low": -0.015045135406218655,
+                  "high": 0.016016016016016016
+                }
+              },
+              "technical_help": {
+                "reference_share": 0.015015015015015015,
+                "model_share": 0.009009009009009009,
+                "share_error": {
+                  "estimate": -0.006006006006006006,
+                  "low": -0.013026052104208416,
+                  "high": 0.001001001001001001
+                }
+              },
+              "multimedia": {
+                "reference_share": 0.036036036036036036,
+                "model_share": 0.023023023023023025,
+                "share_error": {
+                  "estimate": -0.013013013013013013,
+                  "low": -0.022022022022022022,
+                  "high": -0.005
+                }
+              },
+              "seeking_information": {
+                "reference_share": 0.016016016016016016,
+                "model_share": 0.006006006006006006,
+                "share_error": {
+                  "estimate": -0.01001001001001001,
+                  "low": -0.017034068136272545,
+                  "high": -0.003003003003003003
+                }
+              },
+              "self_expression": {
+                "reference_share": 0.009009009009009009,
+                "model_share": 0.023023023023023025,
+                "share_error": {
+                  "estimate": 0.014014014014014014,
+                  "low": 0.005005005005005005,
+                  "high": 0.023046092184368736
+                }
+              },
+              "other_unknown": {
+                "reference_share": 0.0,
+                "model_share": 0.0,
+                "share_error": {
+                  "estimate": 0.0,
+                  "low": 0.0,
+                  "high": 0.0
+                }
+              }
+            },
+            "expressing": {
+              "writing": {
+                "reference_share": 0.0,
+                "model_share": 0.002002002002002002,
+                "share_error": {
+                  "estimate": 0.002002002002002002,
+                  "low": 0.0,
+                  "high": 0.004016064257028112
+                }
+              },
+              "practical_guidance": {
+                "reference_share": 0.0,
+                "model_share": 0.0,
+                "share_error": {
+                  "estimate": 0.0,
+                  "low": 0.0,
+                  "high": 0.0
+                }
+              },
+              "technical_help": {
+                "reference_share": 0.0,
+                "model_share": 0.0,
+                "share_error": {
+                  "estimate": 0.0,
+                  "low": 0.0,
+                  "high": 0.0
+                }
+              },
+              "multimedia": {
+                "reference_share": 0.0,
+                "model_share": 0.0,
+                "share_error": {
+                  "estimate": 0.0,
+                  "low": 0.0,
+                  "high": 0.0
+                }
+              },
+              "seeking_information": {
+                "reference_share": 0.0,
+                "model_share": 0.0,
+                "share_error": {
+                  "estimate": 0.0,
+                  "low": 0.0,
+                  "high": 0.0
+                }
+              },
+              "self_expression": {
+                "reference_share": 0.03903903903903904,
+                "model_share": 0.011011011011011011,
+                "share_error": {
+                  "estimate": -0.028028028028028028,
+                  "low": -0.038,
+                  "high": -0.018036072144288578
+                }
+              },
+              "other_unknown": {
+                "reference_share": 0.002002002002002002,
+                "model_share": 0.0,
+                "share_error": {
+                  "estimate": -0.002002002002002002,
+                  "low": -0.005,
+                  "high": 0.0
+                }
+              }
+            }
+          }
+        },
+        "ai_mode": {
+          "n": 996,
+          "heads": {
+            "intent": {
+              "accuracy": 0.7971887550200804,
+              "kappa": 0.5021010586960073,
+              "retest": {
+                "pairs": 47,
+                "kappa": 0.6817155756207675
+              },
+              "labels": {
+                "asking": {
+                  "precision": 0.8227513227513228,
+                  "recall": 0.9027576197387518,
+                  "reference_share": 0.6917670682730924,
+                  "model_share": 0.7590361445783133,
+                  "share_error": {
+                    "estimate": 0.06726907630522089,
+                    "low": 0.04421888559262174,
+                    "high": 0.09027081243731194
+                  }
+                },
+                "doing": {
+                  "precision": 0.717948717948718,
+                  "recall": 0.5874125874125874,
+                  "reference_share": 0.28714859437751006,
+                  "model_share": 0.23493975903614459,
+                  "share_error": {
+                    "estimate": -0.05220883534136546,
+                    "low": -0.0744466800804829,
+                    "high": -0.030179569881601167
+                  }
+                },
+                "expressing": {
+                  "precision": 0.6666666666666666,
+                  "recall": 0.19047619047619047,
+                  "reference_share": 0.02108433734939759,
+                  "model_share": 0.006024096385542169,
+                  "share_error": {
+                    "estimate": -0.015060240963855422,
+                    "low": -0.02208835341365462,
+                    "high": -0.008023670209023866
+                  }
+                }
+              }
+            },
+            "topic_group": {
+              "accuracy": 0.6345381526104418,
+              "kappa": 0.5114647003654474,
+              "retest": {
+                "pairs": 47,
+                "kappa": 0.8842364532019704
+              },
+              "labels": {
+                "writing": {
+                  "precision": 0.6640926640926641,
+                  "recall": 0.7413793103448276,
+                  "reference_share": 0.23293172690763053,
+                  "model_share": 0.2600401606425703,
+                  "share_error": {
+                    "estimate": 0.02710843373493976,
+                    "low": 0.00796769773181812,
+                    "high": 0.047143790810181545
+                  }
+                },
+                "practical_guidance": {
+                  "precision": 0.621875,
+                  "recall": 0.6199376947040498,
+                  "reference_share": 0.32228915662650603,
+                  "model_share": 0.321285140562249,
+                  "share_error": {
+                    "estimate": -0.001004016064257028,
+                    "low": -0.025150905432595575,
+                    "high": 0.02512562814070352
+                  }
+                },
+                "technical_help": {
+                  "precision": 0.68,
+                  "recall": 0.8292682926829268,
+                  "reference_share": 0.04116465863453815,
+                  "model_share": 0.050200803212851405,
+                  "share_error": {
+                    "estimate": 0.009036144578313253,
+                    "low": 0.001004016064257028,
+                    "high": 0.017051153460381142
+                  }
+                },
+                "multimedia": {
+                  "precision": 0.6451612903225806,
+                  "recall": 0.4878048780487805,
+                  "reference_share": 0.04116465863453815,
+                  "model_share": 0.03112449799196787,
+                  "share_error": {
+                    "estimate": -0.010040160642570281,
+                    "low": -0.019214926328952563,
+                    "high": -0.0010030090270812437
+                  }
+                },
+                "seeking_information": {
+                  "precision": 0.6423611111111112,
+                  "recall": 0.6514084507042254,
+                  "reference_share": 0.285140562248996,
+                  "model_share": 0.2891566265060241,
+                  "share_error": {
+                    "estimate": 0.004016064257028112,
+                    "low": -0.019076305220883535,
+                    "high": 0.028115278013462298
+                  }
+                },
+                "self_expression": {
+                  "precision": 0.45714285714285713,
+                  "recall": 0.35555555555555557,
+                  "reference_share": 0.045180722891566265,
+                  "model_share": 0.035140562248995984,
+                  "share_error": {
+                    "estimate": -0.010040160642570281,
+                    "low": -0.02112676056338028,
+                    "high": 0.002002002002002002
+                  }
+                },
+                "other_unknown": {
+                  "precision": 0.46153846153846156,
+                  "recall": 0.1875,
+                  "reference_share": 0.0321285140562249,
+                  "model_share": 0.013052208835341365,
+                  "share_error": {
+                    "estimate": -0.019076305220883535,
+                    "low": -0.028112449799196786,
+                    "high": -0.01002004008016032
+                  }
+                }
+              }
+            }
+          },
+          "joint": {
+            "asking": {
+              "writing": {
+                "reference_share": 0.030120481927710843,
+                "model_share": 0.07630522088353414,
+                "share_error": {
+                  "estimate": 0.04618473895582329,
+                  "low": 0.031062124248496994,
+                  "high": 0.06212424849699399
+                }
+              },
+              "practical_guidance": {
+                "reference_share": 0.2821285140562249,
+                "model_share": 0.2991967871485944,
+                "share_error": {
+                  "estimate": 0.01706827309236948,
+                  "low": -0.007049345417925478,
+                  "high": 0.04225352112676056
+                }
+              },
+              "technical_help": {
+                "reference_share": 0.03112449799196787,
+                "model_share": 0.04317269076305221,
+                "share_error": {
+                  "estimate": 0.012048192771084338,
+                  "low": 0.004012036108324975,
+                  "high": 0.02012072434607646
+                }
+              },
+              "multimedia": {
+                "reference_share": 0.015060240963855422,
+                "model_share": 0.01706827309236948,
+                "share_error": {
+                  "estimate": 0.002008032128514056,
+                  "low": -0.006018054162487462,
+                  "high": 0.010040160642570281
+                }
+              },
+              "seeking_information": {
+                "reference_share": 0.28413654618473894,
+                "model_share": 0.28313253012048195,
+                "share_error": {
+                  "estimate": -0.001004016064257028,
+                  "low": -0.02404809619238477,
+                  "high": 0.022133911221609615
+                }
+              },
+              "self_expression": {
+                "reference_share": 0.02610441767068273,
+                "model_share": 0.028112449799196786,
+                "share_error": {
+                  "estimate": 0.002008032128514056,
+                  "low": -0.008040201005025126,
+                  "high": 0.012036712547280394
+                }
+              },
+              "other_unknown": {
+                "reference_share": 0.023092369477911646,
+                "model_share": 0.012048192771084338,
+                "share_error": {
+                  "estimate": -0.01104417670682731,
+                  "low": -0.019077263829186092,
+                  "high": -0.0030120481927710845
+                }
+              }
+            },
+            "doing": {
+              "writing": {
+                "reference_share": 0.20281124497991967,
+                "model_share": 0.18373493975903615,
+                "share_error": {
+                  "estimate": -0.019076305220883535,
+                  "low": -0.03811434302908726,
+                  "high": 0.0
+                }
+              },
+              "practical_guidance": {
+                "reference_share": 0.03815261044176707,
+                "model_share": 0.020080321285140562,
+                "share_error": {
+                  "estimate": -0.018072289156626505,
+                  "low": -0.030181086519114688,
+                  "high": -0.006012024048096192
+                }
+              },
+              "technical_help": {
+                "reference_share": 0.010040160642570281,
+                "model_share": 0.007028112449799197,
+                "share_error": {
+                  "estimate": -0.0030120481927710845,
+                  "low": -0.009036144578313253,
+                  "high": 0.003009027081243731
+                }
+              },
+              "multimedia": {
+                "reference_share": 0.02610441767068273,
+                "model_share": 0.014056224899598393,
+                "share_error": {
+                  "estimate": -0.012048192771084338,
+                  "low": -0.02110658928445042,
+                  "high": -0.004004004004004004
+                }
+              },
+              "seeking_information": {
+                "reference_share": 0.0,
+                "model_share": 0.006024096385542169,
+                "share_error": {
+                  "estimate": 0.006024096385542169,
+                  "low": 0.002014098690835851,
+                  "high": 0.010050251256281407
+                }
+              },
+              "self_expression": {
+                "reference_share": 0.004016064257028112,
+                "model_share": 0.0030120481927710845,
+                "share_error": {
+                  "estimate": -0.001004016064257028,
+                  "low": -0.00501002004008016,
+                  "high": 0.002012072434607646
+                }
+              },
+              "other_unknown": {
+                "reference_share": 0.006024096385542169,
+                "model_share": 0.001004016064257028,
+                "share_error": {
+                  "estimate": -0.0050200803212851405,
+                  "low": -0.00906344410876133,
+                  "high": -0.0010029587761279833
+                }
+              }
+            },
+            "expressing": {
+              "writing": {
+                "reference_share": 0.0,
+                "model_share": 0.0,
+                "share_error": {
+                  "estimate": 0.0,
+                  "low": 0.0,
+                  "high": 0.0
+                }
+              },
+              "practical_guidance": {
+                "reference_share": 0.002008032128514056,
+                "model_share": 0.002008032128514056,
+                "share_error": {
+                  "estimate": 0.0,
+                  "low": -0.003015075376884422,
+                  "high": 0.0030241935483870967
+                }
+              },
+              "technical_help": {
+                "reference_share": 0.0,
+                "model_share": 0.0,
+                "share_error": {
+                  "estimate": 0.0,
+                  "low": 0.0,
+                  "high": 0.0
+                }
+              },
+              "multimedia": {
+                "reference_share": 0.0,
+                "model_share": 0.0,
+                "share_error": {
+                  "estimate": 0.0,
+                  "low": 0.0,
+                  "high": 0.0
+                }
+              },
+              "seeking_information": {
+                "reference_share": 0.001004016064257028,
+                "model_share": 0.0,
+                "share_error": {
+                  "estimate": -0.001004016064257028,
+                  "low": -0.003009027081243731,
+                  "high": 0.0
+                }
+              },
+              "self_expression": {
+                "reference_share": 0.015060240963855422,
+                "model_share": 0.004016064257028112,
+                "share_error": {
+                  "estimate": -0.01104417670682731,
+                  "low": -0.017085427135678392,
+                  "high": -0.005035246727089627
+                }
+              },
+              "other_unknown": {
+                "reference_share": 0.0030120481927710845,
+                "model_share": 0.0,
+                "share_error": {
+                  "estimate": -0.0030120481927710845,
+                  "low": -0.006030150753768844,
+                  "high": -0.001
+                }
+              }
+            }
+          }
+        }
+      },
+      "gaps": {
+        "intent": {
+          "asking": {
+            "chatgpt-gemini": {
+              "estimate": 0.0010511513517525578,
+              "low": -0.026998916070338753,
+              "high": 0.030030030030030026
+            },
+            "chatgpt-claude": {
+              "estimate": -0.001951851651250447,
+              "low": -0.03194077206594759,
+              "high": 0.02699041997909733
+            },
+            "chatgpt-ai_mode": {
+              "estimate": -0.017168875904419283,
+              "low": -0.049418225174389756,
+              "high": 0.014601593650710192
+            },
+            "gemini-claude": {
+              "estimate": -0.0030030030030030047,
+              "low": -0.03210334583080074,
+              "high": 0.025026826826826824
+            },
+            "gemini-ai_mode": {
+              "estimate": -0.01822002725617184,
+              "low": -0.04907869902292047,
+              "high": 0.010957901789565117
+            },
+            "claude-ai_mode": {
+              "estimate": -0.015217024253168836,
+              "low": -0.04522502803806532,
+              "high": 0.01394816660347723
+            }
+          },
+          "doing": {
+            "chatgpt-gemini": {
+              "estimate": 0.011000980940860702,
+              "low": -0.018986686686686686,
+              "high": 0.039043556393502016
+            },
+            "chatgpt-claude": {
+              "estimate": 0.014003983943863704,
+              "low": -0.01401401401401401,
+              "high": 0.041093681483581716
+            },
+            "chatgpt-ai_mode": {
+              "estimate": 0.04218879526120514,
+              "low": 0.011077181821039903,
+              "high": 0.07314830262330077
+            },
+            "gemini-claude": {
+              "estimate": 0.0030030030030030012,
+              "low": -0.024964093884860993,
+              "high": 0.031035135135135138
+            },
+            "gemini-ai_mode": {
+              "estimate": 0.031187814320344436,
+              "low": 0.003195407261806158,
+              "high": 0.06038665181448585
+            },
+            "claude-ai_mode": {
+              "estimate": 0.028184811317341435,
+              "low": 8.571760396098923e-05,
+              "high": 0.057058158158158165
+            }
+          },
+          "expressing": {
+            "chatgpt-gemini": {
+              "estimate": -0.012052132292613253,
+              "low": -0.020050003410223848,
+              "high": -0.004946656767349965
+            },
+            "chatgpt-claude": {
+              "estimate": -0.012052132292613253,
+              "low": -0.0211769124546233,
+              "high": -0.0029987487487487456
+            },
+            "chatgpt-ai_mode": {
+              "estimate": -0.02501991935678586,
+              "low": -0.0351188941502475,
+              "high": -0.014930202034031038
+            },
+            "gemini-claude": {
+              "estimate": 0.0,
+              "low": -0.00803308308308308,
+              "high": 0.008924515988395568
+            },
+            "gemini-ai_mode": {
+              "estimate": -0.012967787064172606,
+              "low": -0.02200049929689208,
+              "high": -0.003931622974309298
+            },
+            "claude-ai_mode": {
+              "estimate": -0.012967787064172606,
+              "low": -0.022974874082446296,
+              "high": -0.003878697923410915
+            }
+          }
+        },
+        "topic_group": {
+          "writing": {
+            "chatgpt-gemini": {
+              "estimate": -0.012991949865697364,
+              "low": -0.0370230818593944,
+              "high": 0.011097910012585362
+            },
+            "chatgpt-claude": {
+              "estimate": -0.008987945861693356,
+              "low": -0.0340007971827249,
+              "high": 0.017016064160352735
+            },
+            "chatgpt-ai_mode": {
+              "estimate": -0.006066349566603086,
+              "low": -0.03109484074714102,
+              "high": 0.018205340161734515
+            },
+            "gemini-claude": {
+              "estimate": 0.0040040040040040074,
+              "low": -0.019999999999999997,
+              "high": 0.028166634670742846
+            },
+            "gemini-ai_mode": {
+              "estimate": 0.006925600299094278,
+              "low": -0.018159368851019854,
+              "high": 0.03202747701230018
+            },
+            "claude-ai_mode": {
+              "estimate": 0.00292159629509027,
+              "low": -0.022280396979894465,
+              "high": 0.027034089164984714
+            }
+          },
+          "practical_guidance": {
+            "chatgpt-gemini": {
+              "estimate": 0.010086238543152382,
+              "low": -0.02102102102102102,
+              "high": 0.039249680974856496
+            },
+            "chatgpt-claude": {
+              "estimate": 0.02610225455916839,
+              "low": -0.005849981891493836,
+              "high": 0.05802562843686214
+            },
+            "chatgpt-ai_mode": {
+              "estimate": 0.07715632067347547,
+              "low": 0.045942625592617775,
+              "high": 0.10927331464154619
+            },
+            "gemini-claude": {
+              "estimate": 0.01601601601601601,
+              "low": -0.01408589461204692,
+              "high": 0.04697792281259215
+            },
+            "gemini-ai_mode": {
+              "estimate": 0.06707008213032309,
+              "low": 0.036021934020279055,
+              "high": 0.09923045952531118
+            },
+            "claude-ai_mode": {
+              "estimate": 0.05105406611430708,
+              "low": 0.019891599850358436,
+              "high": 0.08500486258374321
+            }
+          },
+          "technical_help": {
+            "chatgpt-gemini": {
+              "estimate": -0.007003997985961914,
+              "low": -0.019024285308860477,
+              "high": 0.005011173498147446
+            },
+            "chatgpt-claude": {
+              "estimate": 0.005008014026050098,
+              "low": -0.006003103103103103,
+              "high": 0.016032179921744404
+            },
+            "chatgpt-ai_mode": {
+              "estimate": -0.006030132554265157,
+              "low": -0.016046234897076,
+              "high": 0.004003041590101367
+            },
+            "gemini-claude": {
+              "estimate": 0.012012012012012012,
+              "low": 0.001001001001001001,
+              "high": 0.023101425720045865
+            },
+            "gemini-ai_mode": {
+              "estimate": 0.0009738654316967573,
+              "low": -0.010040398277442577,
+              "high": 0.012005342015362056
+            },
+            "claude-ai_mode": {
+              "estimate": -0.011038146580315255,
+              "low": -0.02203411778511979,
+              "high": -0.0009938323980951866
+            }
+          },
+          "multimedia": {
+            "chatgpt-gemini": {
+              "estimate": 0.0049789268226142006,
+              "low": -0.006039142649663692,
+              "high": 0.016016016016016012
+            },
+            "chatgpt-claude": {
+              "estimate": -0.006032084188396812,
+              "low": -0.01708980334578031,
+              "high": 0.005024174174174174
+            },
+            "chatgpt-ai_mode": {
+              "estimate": -0.01601194356584655,
+              "low": -0.028121264916826726,
+              "high": -0.003939759036144578
+            },
+            "gemini-claude": {
+              "estimate": -0.011011011011011013,
+              "low": -0.023069454656554834,
+              "high": 0.0010010010010009995
+            },
+            "gemini-ai_mode": {
+              "estimate": -0.02099087038846075,
+              "low": -0.033965008071576416,
+              "high": -0.00892825442653456
+            },
+            "claude-ai_mode": {
+              "estimate": -0.009979859377449739,
+              "low": -0.021950211000598137,
+              "high": 0.001987058501387161
+            }
+          },
+          "seeking_information": {
+            "chatgpt-gemini": {
+              "estimate": -0.002071209486039144,
+              "low": -0.02628776851596875,
+              "high": 0.02202202202202202
+            },
+            "chatgpt-claude": {
+              "estimate": -0.01808722550205516,
+              "low": -0.041081135243459896,
+              "high": 0.003943393393393394
+            },
+            "chatgpt-ai_mode": {
+              "estimate": -0.07315434081013432,
+              "low": -0.09915969657830782,
+              "high": -0.04596507654048672
+            },
+            "gemini-claude": {
+              "estimate": -0.016016016016016016,
+              "low": -0.03900390781563127,
+              "high": 0.007237612838515514
+            },
+            "gemini-ai_mode": {
+              "estimate": -0.07108313132409518,
+              "low": -0.09908196228074902,
+              "high": -0.04300588342292404
+            },
+            "claude-ai_mode": {
+              "estimate": -0.055067115308079166,
+              "low": -0.08310963855421687,
+              "high": -0.028089176039922493
+            }
+          },
+          "self_expression": {
+            "chatgpt-gemini": {
+              "estimate": 6.0180420901863665e-06,
+              "low": -0.018027414158729792,
+              "high": 0.017043226594789827
+            },
+            "chatgpt-claude": {
+              "estimate": 0.00401002204609419,
+              "low": -0.013034953588140661,
+              "high": 0.021110955897588157
+            },
+            "chatgpt-ai_mode": {
+              "estimate": 0.016052184690666473,
+              "low": 5.790564970527325e-06,
+              "high": 0.03207826523112593
+            },
+            "gemini-claude": {
+              "estimate": 0.004004004004004004,
+              "low": -0.0140101208434924,
+              "high": 0.022
+            },
+            "gemini-ai_mode": {
+              "estimate": 0.016046166648576287,
+              "low": 0.000998787136108581,
+              "high": 0.0320672007304927
+            },
+            "claude-ai_mode": {
+              "estimate": 0.012042162644572283,
+              "low": -0.003998086663818127,
+              "high": 0.028085518868162275
+            }
+          },
+          "other_unknown": {
+            "chatgpt-gemini": {
+              "estimate": 0.0069959739298416646,
+              "low": -0.0030200217251319444,
+              "high": 0.017023072264625252
+            },
+            "chatgpt-claude": {
+              "estimate": -0.0020130350791673444,
+              "low": -0.011022143084968737,
+              "high": 0.007007007007007007
+            },
+            "chatgpt-ai_mode": {
+              "estimate": 0.008054261132707182,
+              "low": -0.004887548675758889,
+              "high": 0.020047101209425856
+            },
+            "gemini-claude": {
+              "estimate": -0.009009009009009009,
+              "low": -0.01903333533934736,
+              "high": 0.0010131868341287176
+            },
+            "gemini-ai_mode": {
+              "estimate": 0.0010582872028655176,
+              "low": -0.012004384315217784,
+              "high": 0.013132072317304818
+            },
+            "claude-ai_mode": {
+              "estimate": 0.010067296211874526,
+              "low": -0.0009910115239630843,
+              "high": 0.02111285140562249
+            }
+          }
+        }
+      },
+      "mean_gap_width": 0.03982611419752903
+    }
+  },
+  "rules": [
+    {
+      "rule": "real_share_error",
+      "pool": "real-test",
+      "bar": 0.03,
+      "intervals": 10,
+      "outside": [
+        {
+          "head": "intent",
+          "label": "asking",
+          "low": 0.02577226244062312,
+          "high": 0.05985837085006298
+        },
+        {
+          "head": "intent",
+          "label": "doing",
+          "low": -0.030714000797766254,
+          "high": 0.0019933447920818382
+        },
+        {
+          "head": "intent",
+          "label": "expressing",
+          "low": -0.035688511866229955,
+          "high": -0.02295563941079534
+        },
+        {
+          "head": "topic_group",
+          "label": "writing",
+          "low": 0.06848163656260124,
+          "high": 0.10064572379027958
+        },
+        {
+          "head": "topic_group",
+          "label": "practical_guidance",
+          "low": -0.036566023460518786,
+          "high": -0.004789495449742924
+        },
+        {
+          "head": "topic_group",
+          "label": "other_unknown",
+          "low": -0.05593659478855548,
+          "high": -0.036844107666041355
+        }
+      ],
+      "worst": {
+        "head": "topic_group",
+        "label": "writing",
+        "end": 0.10064572379027958
+      },
+      "holds": false
+    },
+    {
+      "rule": "platform_gap",
+      "pool": "synthetic-test",
+      "bar": 0.05,
+      "intervals": 60,
+      "outside": [
+        {
+          "head": "intent",
+          "label": "doing",
+          "pair": "chatgpt-ai_mode",
+          "low": 0.011077181821039903,
+          "high": 0.07314830262330077
+        },
+        {
+          "head": "intent",
+          "label": "doing",
+          "pair": "gemini-ai_mode",
+          "low": 0.003195407261806158,
+          "high": 0.06038665181448585
+        },
+        {
+          "head": "intent",
+          "label": "doing",
+          "pair": "claude-ai_mode",
+          "low": 8.571760396098923e-05,
+          "high": 0.057058158158158165
+        },
+        {
+          "head": "topic_group",
+          "label": "practical_guidance",
+          "pair": "chatgpt-claude",
+          "low": -0.005849981891493836,
+          "high": 0.05802562843686214
+        },
+        {
+          "head": "topic_group",
+          "label": "practical_guidance",
+          "pair": "chatgpt-ai_mode",
+          "low": 0.045942625592617775,
+          "high": 0.10927331464154619
+        },
+        {
+          "head": "topic_group",
+          "label": "practical_guidance",
+          "pair": "gemini-ai_mode",
+          "low": 0.036021934020279055,
+          "high": 0.09923045952531118
+        },
+        {
+          "head": "topic_group",
+          "label": "practical_guidance",
+          "pair": "claude-ai_mode",
+          "low": 0.019891599850358436,
+          "high": 0.08500486258374321
+        },
+        {
+          "head": "topic_group",
+          "label": "seeking_information",
+          "pair": "chatgpt-ai_mode",
+          "low": -0.09915969657830782,
+          "high": -0.04596507654048672
+        },
+        {
+          "head": "topic_group",
+          "label": "seeking_information",
+          "pair": "gemini-ai_mode",
+          "low": -0.09908196228074902,
+          "high": -0.04300588342292404
+        },
+        {
+          "head": "topic_group",
+          "label": "seeking_information",
+          "pair": "claude-ai_mode",
+          "low": -0.08310963855421687,
+          "high": -0.028089176039922493
+        }
+      ],
+      "worst": {
+        "head": "topic_group",
+        "label": "practical_guidance",
+        "pair": "chatgpt-ai_mode",
+        "end": 0.10927331464154619
+      },
+      "holds": false
+    },
+    {
+      "rule": "kappa",
+      "pool": "real-test",
+      "head": "intent",
+      "bar": 0.6,
+      "kappa": 0.5353627596511142,
+      "holds": false
+    },
+    {
+      "rule": "kappa",
+      "pool": "synthetic-test",
+      "head": "intent",
+      "bar": 0.6,
+      "kappa": 0.56699547901543,
+      "holds": false
+    },
+    {
+      "rule": "kappa",
+      "pool": "real-test",
+      "head": "topic_group",
+      "bar": 0.47,
+      "kappa": 0.48056490388368817,
+      "holds": true
+    },
+    {
+      "rule": "kappa",
+      "pool": "synthetic-test",
+      "head": "topic_group",
+      "bar": 0.47,
+      "kappa": 0.5181792955871484,
+      "holds": true
+    },
+    {
+      "rule": "max_bytes",
+      "bar": 10000000,
+      "bytes": 8471168,
+      "holds": true
+    }
+  ],
+  "passes": false,
+  "unbiased": {
+    "runs": 200,
+    "resamples": 500,
+    "target": 0.8,
+    "disagreement": {
+      "real-test": {
+        "chatgpt": {
+          "intent": 0.2452,
+          "topic_group": 0.3992
+        }
+      },
+      "synthetic-test": {
+        "chatgpt": {
+          "intent": 0.22344689378757515,
+          "topic_group": 0.35070140280561124
+        },
+        "gemini": {
+          "intent": 0.2132132132132132,
+          "topic_group": 0.3793793793793794
+        },
+        "claude": {
+          "intent": 0.21621621621621623,
+          "topic_group": 0.35535535535535534
+        },
+        "ai_mode": {
+          "intent": 0.20281124497991967,
+          "topic_group": 0.3654618473895582
+        }
+      }
+    },
+    "couplings": {
+      "independent": {
+        "pass_share": {
+          "real_share_error": 0.815,
+          "platform_gap": 0.025,
+          "both": 0.015
+        },
+        "meets_target": false,
+        "mean_gap_width": 0.04231776872591884
+      },
+      "shared": {
+        "pass_share": {
+          "real_share_error": 0.815,
+          "platform_gap": 0.985,
+          "both": 0.805
+        },
+        "meets_target": true,
+        "mean_gap_width": 0.023903507676892918
+      }
+    }
+  }
+}

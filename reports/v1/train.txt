@@ -1,0 +1,15 @@
+Split: 2,486 training and 614 dev items (dev: 20% of real-train's users and of synthetic-train's cells).
+Each base's dev kappa at its heads' C, and its model file:
+  minishlab/potion-base-2M: intent 0.448 (C 1), topic group 0.402 (C 1), mean 0.425; 2,786,432 bytes
+  minishlab/potion-base-4M: intent 0.534 (C 0.1), topic group 0.475 (C 3), mean 0.505; 4,681,344 bytes
+  minishlab/potion-base-8M: intent 0.567 (C 0.3), topic group 0.528 (C 1), mean 0.548; 8,471,168 bytes
+Picked minishlab/potion-base-8M: the best mean kappa.
+C: intent 0.3, topic group 1.
+Learning curve of minishlab/potion-base-8M (dev kappa, trained on a seeded random subset, each head at its best C there):
+  400: intent 0.492, topic group 0.389
+  800: intent 0.551, topic group 0.455
+  1,243: intent 0.538, topic group 0.476
+  1,600: intent 0.552, topic group 0.492
+  2,486 (all): intent 0.567, topic group 0.528
+Last doubling, 1,243 to 2,486 items: intent +0.029, topic group +0.053. By the stopping rule (more labels while a doubling gains 0.01 or more), more labels would help intent and topic group.
+Wrote /Users/rshresth/Documents/Leon/AI-Extension/classifier/chat-classifier/data/models/v1-potion-base-8M.bin, 8,471,168 bytes.
