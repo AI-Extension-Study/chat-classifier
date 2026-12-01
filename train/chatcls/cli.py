@@ -11,7 +11,7 @@ import sys
 from pathlib import Path
 from typing import Iterable, Iterator
 
-from chatcls import cells, store, wildchat, workflow
+from chatcls import cells, rounds, store, wildchat, workflow
 from chatcls.taxonomy import REPO_ROOT, PromptChanged
 
 # The real pools (plan, Global Constraints). One seed serves the sampling and the split.
@@ -22,7 +22,8 @@ REAL_TRAIN_SIZE = 3000
 # The synthetic cell pools (plan, Global Constraints): name -> (split, size, seed).
 CELL_POOLS = {"cells-train": ("train", 400, 1), "cells-test": ("test", 1000, 2)}
 CELL_VALUES = REPO_ROOT / "train" / "config" / "cell_values.json"
-# Per-platform length quantiles from the study's exports, the only thing from them in this repo (IRB).
+# The only thing from the study's exports in this repo (IRB): per-platform length quantiles, participant and
+# chat counts per platform, and the names of the pull folders; aggregates, with no identifiers and no text.
 PLATFORM_LENGTHS = REPO_ROOT / "train" / "config" / "platform_lengths.json"
 
 
@@ -57,6 +58,13 @@ def main(argv: list[str] | None = None) -> int:
                                           "generator batch")
     unskip = commands.add_parser("unskip", help="put a set-aside item or cell back in the queue")
     unskip.add_argument("id", help="the item or cell id, as status lists it")
+    export = commands.add_parser("export", help="write a round's folder with every batch that can be made now")
+    export.add_argument("--out", type=Path, help="write the folder here instead of data/exports/round-<k>/; it must "
+                                                 "not exist yet")
+    import_ = commands.add_parser("import", help="read a round's file of replies and store each reply")
+    import_.add_argument("file", type=Path)
+    import_.add_argument("--labeller", help="the model's name, stored with every label and generator batch, in place "
+                                            "of the file's MODEL: line")
     args = parser.parse_args(argv)
     if args.command == "wildchat":
         build_wildchat_pools()
@@ -64,7 +72,7 @@ def main(argv: list[str] | None = None) -> int:
         build_cell_pools()
     else:
         loop = {"next": _next, "copy": _copy, "ingest": _ingest, "status": _status, "abandon": _abandon,
-                "skip": _skip, "unskip": _unskip}
+                "skip": _skip, "unskip": _unskip, "export": _export, "import": _import}
         try:
             loop[args.command](args)
         except LOOP_ERRORS as error:
@@ -103,24 +111,31 @@ def _copy(args: argparse.Namespace) -> None:
 
 def _ingest(args: argparse.Namespace) -> None:
     text = args.file.read_text(encoding="utf-8") if args.file else workflow.read_clipboard()
-    report = workflow.ingest(text, labeller=args.labeller)
+    print("\n".join(_report_lines(workflow.ingest(text, labeller=args.labeller))))
+
+
+def _report_lines(report: dict) -> list[str]:
+    """What ingest stored from a reply: a headline, then one line per detail, with the lines of the
+    errors and the warnings indented under their titles."""
     accepted, missing, skipped = report["accepted"], report["missing"], report["skipped"]
     if report["kind"] == "label":
-        print(f"{report['batch_id']}: {accepted} of {accepted + len(missing)} items labelled.")
+        lines = [f"{report['batch_id']}: {accepted} of {accepted + len(missing)} items labelled."]
     else:
-        print(f"{report['batch_id']}: {accepted} of {accepted + len(missing)} cells accepted, "
-              f"{report['added']} chats added.")
+        lines = [f"{report['batch_id']}: {accepted} of {accepted + len(missing)} cells accepted, "
+                 f"{report['added']} chats added."]
         if skipped:
-            print("SKIP lines: " + ", ".join(f"{cell_id} {platform}" for cell_id, platform in skipped))
+            lines.append("SKIP lines: " + ", ".join(f"{cell_id} {platform}" for cell_id, platform in skipped))
     back = [missing_id for missing_id in missing if missing_id not in report["set_aside"]]
     if back:
-        print("Back in the queue: " + ", ".join(back))
+        lines.append("Back in the queue: " + ", ".join(back))
     if report["set_aside"]:
-        print(f"Set aside, not back in the queue: {', '.join(report['set_aside'])} (./bin/paste unskip ID puts one back)")
-    for title, lines in (("Errors in the reply (nothing from these lines was stored):", report["errors"]),
+        lines.append(f"Set aside, not back in the queue: {', '.join(report['set_aside'])} (./bin/paste unskip ID "
+                     "puts one back)")
+    for title, found in (("Errors in the reply (nothing from these lines was stored):", report["errors"]),
                          ("Length warnings (the chats were kept):", report["warnings"])):
-        if lines:
-            print("\n  ".join([title, *lines]))
+        if found:
+            lines += [title, *(f"  {line}" for line in found)]
+    return lines
 
 
 def _status(args: argparse.Namespace) -> None:
@@ -145,6 +160,94 @@ def _skip(args: argparse.Namespace) -> None:
 def _unskip(args: argparse.Namespace) -> None:
     pools = workflow.unskip(args.id)
     print(f"{args.id} is back in the queue of {', '.join(pools)}.")
+
+
+def _export(args: argparse.Namespace) -> None:
+    out = rounds.export(args.out)
+    if out["abandoned"]:
+        print(f"Abandoned, since two imports refused their replies: {', '.join(out['abandoned'])}. Their work is back "
+              "in the queue.")
+    if out["folder"] is None:
+        print(_nothing_to_export(out))
+        return
+    n = sum(count for _, _, count, _ in out["counts"])
+    print(f"Round {out['round']}: {_plural(n, 'batch', 'batches')}, {out['chars']:,} characters, in {out['folder']}")
+    for phase, kind, count, again in out["counts"]:
+        noun = "generator" if kind == "gen" else "label"
+        if not again:
+            earlier = ""
+        elif count == 1:
+            earlier = ", from an earlier round"
+        else:
+            earlier = ", all from earlier rounds" if again == count else f", {again} of them from earlier rounds"
+        print(f"  {phase}: {_plural(count, f'{noun} batch', f'{noun} batches')}{earlier}")
+    print("Run them as INSTRUCTIONS.md in that folder says, then read the file of replies with ./bin/paste import FILE.")
+
+
+def _nothing_to_export(out: dict) -> str:
+    if out["waiting"]:
+        n = sum(len(ids) for ids in out["waiting"].values())
+        numbers = [str(k) for k in sorted(out["waiting"])]
+        which = f" {numbers[0]}" if len(numbers) == 1 else f"s {', '.join(numbers[:-1])} and {numbers[-1]}"
+        return (f"Nothing to export: the {_plural(n, 'batch', 'batches')} of round{which} {'is' if n == 1 else 'are'} "
+                "waiting on an import (./bin/paste import FILE).")
+    if out["complete"]:
+        return "Nothing to export: every phase is complete."
+    return f"Nothing to export, though phase {out['current']} is not complete: ./bin/paste status shows where it stands."
+
+
+def _import(args: argparse.Namespace) -> None:
+    out = rounds.import_file(args.file, labeller=args.labeller)
+    print(f"Labeller: {out['labeller']}, from {out['source']}.")
+    print(f"The file is kept as {out['copy']}.")
+    for outcome in out["outcomes"]:
+        print("\n".join(_outcome_lines(outcome)))
+    found = {kind: [o["batch_id"] for o in out["outcomes"] if o["outcome"] == kind]
+             for kind in ("stored", "refused", "not_stored", "chatbot_refused", "unknown", "closed", "abandoned")}
+    absent = f" (still open, so in the next export: {', '.join(out['absent'])})" if out["absent"] else ""
+    unknown = f" ({', '.join(found['unknown'])})" if found["unknown"] else ""
+    totals = [f"{len(found['stored'])} stored", f"{len(found['refused'])} refused",
+              f"{len(found['chatbot_refused'])} refused by the chatbot",
+              f"{len(out['absent'])} exported but absent from the file{absent}",
+              f"{_plural(len(found['unknown']), 'unknown id', 'unknown ids')}{unknown}"]
+    for kind, words in (("not_stored", "not stored for another reason"), ("closed", "stored before"),
+                        ("abandoned", "abandoned before")):
+        if found[kind]:
+            totals.append(f"{len(found[kind])} {words} ({', '.join(found[kind])})")
+    print(f"Totals: {', '.join(totals)}.")
+
+
+def _outcome_lines(outcome: dict) -> list[str]:
+    """What the import did with one batch: a headline, then indented details."""
+    batch_id, kind, copies = outcome["batch_id"], outcome["outcome"], outcome["copies"]
+    still_open = "still open, so in the next export."
+    if kind == "stored":
+        lines = _report_lines(outcome["report"])
+        if copies > 1:
+            lines[0] = f"{lines[0][:-1]}, from copy {outcome['used']} of {copies}."
+        lines[1:] = [f"  {line}" for line in lines[1:]]
+        lines += [f"  Copy {f['copy']} was not stored: {_sentence(f['why'])}" for f in outcome["failed"]]
+        lines += [f"  Copy {n} was left unused, since a later copy was stored." for n in range(1, outcome["used"])]
+        return lines
+    if kind in ("refused", "not_stored"):
+        head = "refused, so nothing is stored" if kind == "refused" else "not stored"
+        lines = [f"{batch_id}: {head}; {still_open}"]
+        for failed in outcome["failed"]:
+            which = "" if copies == 1 else f"Copy {failed['copy']}: "
+            lines.append(f"  {which}{_sentence(failed['why'])}")
+        return lines
+    return [{"chatbot_refused": f"{batch_id}: the chatbot refused it (a REFUSED line); {still_open}",
+             "unknown": f"{batch_id}: unknown batch; nothing stored.",
+             "closed": f"{batch_id}: its reply was stored before; nothing more is stored.",
+             "abandoned": f"{batch_id}: the batch was abandoned; nothing is stored."}[kind]]
+
+
+def _sentence(text: str) -> str:
+    return text if text.endswith(".") else f"{text}."
+
+
+def _plural(n: int, one: str, many: str) -> str:
+    return f"{n} {one if n == 1 else many}"
 
 
 def build_wildchat_pools() -> None:

@@ -4,14 +4,16 @@ The phases in train/config/phases.json ($CHATCLS_PHASES if set) run in order. A 
 chatbot write chats for the cells of a frozen cells pool and appends them to an item pool; a cell is
 done once a closed batch accepted it or its chats are in the pool. A label phase labels each of its
 pools up to its target ("all" is every item in the pool), plus the repeats: the ids of
-store.repeat_set that get a second label in a later batch. A phase is complete when every cell is
-done or every target met, no repeat is waiting, and none of its batches is open. The current phase is
-the first one that is not complete.
+store.repeat_set that get a second label in a later batch. An "all" target over a pool that a gen
+phase writes is met only once that gen phase is complete (rule T10-b), since until then more chats
+can come. A phase is complete when every cell is done or every target met, no repeat is waiting, and
+none of its batches is open. The current phase is the first one that is not complete.
 
 train/config/batching.json ($CHATCLS_BATCHING if set) gives the batch sizes and how many batches may
 be open at once; it is read for every batch. Everything in an open batch is reserved: no other batch
 takes its items, repeats or cells. When the current phase has nothing else to hand out, next_batch
-raises WaitForOpen rather than start the next phase.
+raises WaitForOpen rather than start the next phase. An export (rounds.py) leaves the limit on open
+batches aside and asks every phase in turn.
 
 An item or cell that keeps failing is set aside, so it cannot stall its phase. A reply that leaves one
 missing gives it a strike, but only when the item or cell failed on its own: the reply has its END
@@ -59,17 +61,40 @@ class OpenBatch(Exception):
 
 
 class WaitForOpen(Exception):
-    """The phase has nothing to hand out until one of its open batches is ingested or abandoned."""
+    """The phase has nothing to hand out until one of its open batches is ingested or abandoned, or until
+    the gen phase that writes one of its pools is complete."""
 
 
 class AllDone(Exception):
     """Every phase is complete."""
 
 
+class PhaseComplete(ValueError):
+    """The phase named is complete, so it has no batch to make."""
+
+
+class ReplyRefused(ValueError):
+    """The reply failed the checks: nothing from it is stored, and its batch stays open. why says what
+    failed, without the advice for a single ingest that the message adds."""
+
+    def __init__(self, batch_id: str, why: str):
+        super().__init__(f"{batch_id}: {why}. No label or chat from it is stored, and the batch stays open: paste it "
+                         f"again into a new chat (./bin/paste copy {batch_id} puts it on the clipboard), or abandon it.")
+        self.batch_id, self.why = batch_id, why
+
+
+def _read_json(path: Path):
+    """The JSON value in path. A syntax error names the file, as the checks on its keys do."""
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as error:
+        raise ValueError(f"{path}: not valid JSON: {error}") from error
+
+
 def load_phases() -> list[dict]:
     """The phases, in order, from $CHATCLS_PHASES if set and not empty, else train/config/phases.json."""
     path = Path(os.environ.get("CHATCLS_PHASES") or PHASES_FILE)
-    phases = json.loads(path.read_text(encoding="utf-8"))
+    phases = _read_json(path)
     names = [phase.get("name") for phase in phases]
     if len(set(names)) != len(names):
         raise ValueError(f"{path}: a phase name appears twice")
@@ -93,7 +118,7 @@ def load_batching() -> dict[str, int]:
     gen_cells_per_batch and max_open_batches, each a positive integer. Raises ValueError naming every
     key that is missing, unknown or not a positive integer."""
     path = Path(os.environ.get("CHATCLS_BATCHING") or BATCHING_FILE)
-    values = json.loads(path.read_text(encoding="utf-8"))
+    values = _read_json(path)
     if not isinstance(values, dict):
         raise ValueError(f"{path} must hold a JSON object with the keys {', '.join(_BATCHING_KEYS[:-1])} "
                          f"and {_BATCHING_KEYS[-1]}")
@@ -120,11 +145,17 @@ class _LabelPool:
     repeated: int           # ids with their second label
     aside: dict[str, str]   # set-aside ids, and why
     held: set[str]          # ids in an open batch, which no other batch takes
+    writers: list[str]      # for an "all" target, the gen phases that write this pool and are not complete
 
     @property
     def fresh_left(self) -> int:
         """First labels still to hand out: remaining, less the unlabelled items that open batches hold."""
         return max(self.remaining - len(self.held - self.labelled - set(self.aside)), 0)
+
+    @property
+    def met(self) -> bool:
+        """The target is met: no first label left to take, and (rule T10-b) no chat left to come."""
+        return self.remaining == 0 and not self.writers
 
 
 @dataclass(frozen=True)
@@ -135,7 +166,7 @@ class _LabelPhase:
 
     @property
     def complete(self) -> bool:
-        return not self.open_ids and all(pool.remaining == 0 and not pool.waiting for pool in self.pools)
+        return not self.open_ids and all(pool.met and not pool.waiting for pool in self.pools)
 
 
 @dataclass(frozen=True)
@@ -192,8 +223,12 @@ def _state(phase: dict, phases: list[dict], labels: list[store.LabelRecord], asi
         # and so numbered below the next batch. A repeat out in an open batch still waits: its second
         # label is stored only when that batch closes.
         waiting = [i for i in store.due_repeats(items, labels, next_seq, gap=0) if i not in own_aside]
+        # Rule T10-b: an export labels the chats a gen phase has written so far, before the phase is
+        # complete, so "all" counts only once no more chats can come.
+        writers = [other["name"] for other in phases if target == "all" and other["kind"] == "gen"
+                   and other["pool"] == name and not _state(other, phases, labels, aside, open_records).complete]
         pools.append(_LabelPool(name, target, items, labelled, remaining, waiting, len(repeated), own_aside,
-                                _held(open_records, "label", name)))
+                                _held(open_records, "label", name), writers))
     return _LabelPhase(phase, pools, open_ids)
 
 
@@ -224,15 +259,17 @@ def _open_ids(phase: dict, open_records: list[tuple[str, dict]]) -> list[str]:
 
 # The next batch
 
-def next_batch(copy: bool = False, phase: str | None = None) -> dict:
+def next_batch(copy: bool = False, phase: str | None = None, cap_open: bool = True) -> dict:
     """Make the next batch of the current phase (or of the phase named), save its paste and record,
     and return {"batch_id", "kind", "pool", "n", "chars"}: n counts items for a label batch and cells
     for a generator batch. copy also puts the paste on the clipboard. The batch takes nothing that an
-    open batch holds, and its sizes come from batching.json, read now.
+    open batch holds, and its sizes come from batching.json, read now. cap_open=False leaves
+    max_open_batches aside; only an export uses it, since a round holds every batch it can make.
 
-    Raises ValueError for an unknown or complete phase name or a bad batching.json, OpenBatch when
-    max_open_batches batches are open, WaitForOpen when the phase has nothing to hand out until one of
-    its open batches closes, and AllDone when every phase is complete.
+    Raises ValueError for an unknown phase name or a bad batching.json, PhaseComplete (a ValueError)
+    for a complete phase named, OpenBatch when max_open_batches batches are open, WaitForOpen when the
+    phase has nothing to hand out until one of its open batches closes or the gen phase that writes
+    one of its pools is complete, and AllDone when every phase is complete.
     """
     phases = load_phases()
     names = [p["name"] for p in phases]
@@ -240,7 +277,7 @@ def next_batch(copy: bool = False, phase: str | None = None) -> dict:
         raise ValueError(f"no phase {phase!r}; the phases are {', '.join(names)}")
     limits = load_batching()
     open_records = _open_records()
-    if len(open_records) >= limits["max_open_batches"]:
+    if cap_open and len(open_records) >= limits["max_open_batches"]:
         ids = [batch_id for batch_id, _ in open_records]
         raise OpenBatch(f"{', '.join(ids)} {'is' if len(ids) == 1 else 'are'} open, and max_open_batches in "
                         f"batching.json is {limits['max_open_batches']}: ingest a reply, or abandon a batch "
@@ -254,7 +291,7 @@ def next_batch(copy: bool = False, phase: str | None = None) -> dict:
     else:
         state = _state(phases[names.index(phase)], phases, labels, aside, open_records)
         if state.complete:
-            raise ValueError(f"phase {phase} is complete")
+            raise PhaseComplete(f"phase {phase} is complete")
     if isinstance(state, _GenPhase):
         batch_id, paste, record = _gen_batch(state, limits)
     else:
@@ -286,6 +323,11 @@ def _label_batch(state: _LabelPhase, labels: list[store.LabelRecord], limits: di
     else:
         if state.open_ids:
             raise _wait(state)
+        writers = {(name, pool.name) for pool in state.pools for name in pool.writers}
+        if writers:
+            raise WaitForOpen(f"phase {state.phase['name']} has nothing to hand out until "
+                              + " and ".join(f"phase {name} is complete, since {pool} gets its chats from it"
+                                             for name, pool in sorted(writers)))
         pool = max(state.pools, key=lambda p: p.fresh_left)
         raise ValueError(f"pool {pool.name} has no unlabelled items left that are not set aside, but only "
                          f"{len(pool.labelled)} of its target {pool.target} are labelled")
@@ -315,11 +357,11 @@ def _label_pick(pool: _LabelPool, labels: list[store.LabelRecord], seq: int,
                 max_items: int) -> tuple[list[Item], list[Item]]:
     """The due repeats and the new items that a batch numbered seq takes from the pool, before the paste's
     character cap. Neither holds anything set aside or held by an open batch."""
-    # A repeat waits REPEAT_GAP batches after its first label. Once the pool has no first labels left
-    # to take (labels stored, not items out in open batches), all its waiting repeats are due at once,
-    # since no later batch of new items would come to carry them. Every batch is a new chat with memory
-    # off, so the chatbot cannot remember the first label.
-    gap = REPEAT_GAP if pool.remaining else 0
+    # A repeat waits REPEAT_GAP batches after its first label. Once the pool has met its target (labels
+    # stored, not items out in open batches, and no chat left to come), all its waiting repeats are due
+    # at once, since no later batch of new items would come to carry them. Every batch is a new chat
+    # with memory off, so the chatbot cannot remember the first label.
+    gap = 0 if pool.met else REPEAT_GAP
     by_id = {item.item_id: item for item in pool.items}
     unavailable = set(pool.aside) | pool.held
     # A batch holds at most one version of a synthetic cell, repeats included: side by side, the most
@@ -429,12 +471,13 @@ def ingest(text: str, labeller: str = DEFAULT_LABELLER) -> dict:
     has no BATCH, line (ValueError), or names a batch that is unknown (KeyError), abandoned (ValueError)
     or ingested (store.AlreadyIngested). Otherwise the raw reply is saved first, as the only record of
     the paste. A reply the parser refuses, or one with no valid answer from a batch of two or more,
-    raises ValueError and leaves the batch open, so the batch can be pasted again; the next reply then
-    replaces it, and the refused one is kept as <id>.replaced-<k>.txt.
+    raises ReplyRefused (a ValueError) and leaves the batch open, so the batch can be pasted again; the
+    next reply then replaces it, and the refused one is kept as <id>.replaced-<k>.txt.
     """
     if not isinstance(labeller, str) or not labeller.strip():
         raise ValueError("the labeller name is blank: give the model's name as the chatbot's model menu shows it "
                          "(--labeller NAME)")
+    labeller = labeller.strip()      # so that "Sonnet 4.5 " and "Sonnet 4.5" are one labeller
     opening = next((o for o in PROMPT_OPENINGS if text.lstrip().startswith(o)), None)
     if opening is not None:
         raise ValueError(f'this is the prompt, not the chatbot\'s reply: it starts "{opening}". Copy the '
@@ -461,9 +504,8 @@ def ingest(text: str, labeller: str = DEFAULT_LABELLER) -> dict:
     return _ingest_label(batch_id, record, text, labeller)
 
 
-def _refused(batch_id: str, why: str) -> ValueError:
-    return ValueError(f"{batch_id}: {why}. No label or chat from it is stored, and the batch stays open: paste it "
-                      f"again into a new chat (./bin/paste copy {batch_id} puts it on the clipboard), or abandon it.")
+def _refused(batch_id: str, why: str) -> ReplyRefused:
+    return ReplyRefused(batch_id, why)
 
 
 def _first_error(errors: list[str]) -> str:
@@ -539,11 +581,14 @@ def _ingest_gen(batch_id: str, record: dict, text: str, generator: str) -> dict:
             errors.append(f"{cell_id}: its chats are in {pool} already, from an earlier reply, and differ from "
                           "this reply's; the pool keeps the earlier ones")
     store.append_pool_items(pool, new)
-    skips = [[cell_id, platform] for cell_id, platform in reply.skips if cell_id in accepted]
+    # Only the cells whose versions this reply stores keep its SKIP lines and length warnings: not a
+    # set-aside cell, whose chats are not stored, nor a cell whose chats an earlier reply put in the pool.
+    # A length warning names its cell first.
+    own = {cell_id for cell_id in accepted if cell_id not in earlier}
+    skips = [[cell_id, platform] for cell_id, platform in reply.skips if cell_id in own]
     failed = [cell_id for cell_id in reply.incomplete_cells if cell_id not in earlier]
     missing = [cell_id for cell_id in record["cell_ids"] if cell_id not in accepted]
-    # A length warning names its cell first; a set-aside cell's chats are not stored, so its warnings go.
-    warnings = [w for w in reply.warnings if w.split(" ", 1)[0] in accepted]
+    warnings = [w for w in reply.warnings if w.split(" ", 1)[0] in own]
     store.close_batch(batch_id, _now(), {"accepted_cell_ids": accepted, "skips": skips, "generator": generator,
                                          "strikes": _strikes_for(failed, reply.ended, len(complete), len(cells))})
     return {"batch_id": batch_id, "kind": "gen", "accepted": len(accepted), "added": len(new),
@@ -668,6 +713,12 @@ def read_clipboard() -> str:
 
 
 # Progress
+
+def current_phase() -> str | None:
+    """The name of the first phase that is not complete, or None when every phase is."""
+    states = _states(load_phases(), store.read_labels(), set_aside(), _open_records())
+    return next((state.phase["name"] for state in states if not state.complete), None)
+
 
 def status() -> str:
     """Each phase's progress, the open batches, what is set aside, the labeller's agreement with itself

@@ -1,4 +1,5 @@
-"""The data directory: pools, labels, batches, raw replies, set-aside records and MANIFEST.json.
+"""The data directory: pools, labels, batches, raw replies, set-aside records, the rounds log, imported
+files and MANIFEST.json.
 
 Every file is written to a temporary file beside it and then renamed over it with os.replace, so a
 crash or an encoding error leaves the old file or the new one, never part of one. An append writes
@@ -435,6 +436,14 @@ def abandon_batch(batch_id: str) -> None:
     _end_batch(batch_id, "abandoned_at", datetime.now(timezone.utc).isoformat(timespec="seconds"))
 
 
+def note_round(batch_id: str, round_no: int) -> None:
+    """Add "round", the number of the round that first exported the batch, to its record. A record that
+    has one keeps it, so a batch exported again keeps its first round."""
+    record = load_manifest(batch_id)
+    if "round" not in record:
+        _write_json(_batch_path(batch_id, "batches", ".json"), {**record, "round": round_no})
+
+
 def save_reply(batch_id: str, text: str, replace: bool = False) -> Path:
     """Write the raw reply to data/replies/<id>.txt.
 
@@ -506,6 +515,45 @@ def read_set_aside() -> list[dict]:
     """Every record in data/set_aside.jsonl, in the order written; [] before the first."""
     path = _set_aside_path()
     return [json.loads(line) for line in path.read_bytes().decode("utf-8").split("\n") if line] if path.exists() else []
+
+
+# Rounds
+
+_ROUND_EVENTS = ("export", "import")
+
+
+def _rounds_path() -> Path:
+    return data_dir() / "rounds.jsonl"
+
+
+def append_round_event(event: dict) -> None:
+    """Add a line to data/rounds.jsonl, which only ever grows: an "export" line for each round's folder
+    and an "import" line for each file of replies. The order of the lines is the order of the events,
+    which rounds.py reads to tell a batch still out with the user from one to export again."""
+    if event.get("event") not in _ROUND_EVENTS:
+        raise ValueError(f"round event {event!r}: its event must be one of {', '.join(_ROUND_EVENTS)}")
+    path = _rounds_path()
+    old = _old_bytes(path)
+    _write_bytes(path, old + (json.dumps(event, ensure_ascii=False) + "\n").encode("utf-8"))
+
+
+def read_round_events() -> list[dict]:
+    """Every line of data/rounds.jsonl, in the order written; [] before the first export."""
+    path = _rounds_path()
+    return [json.loads(line) for line in path.read_bytes().decode("utf-8").split("\n") if line] if path.exists() else []
+
+
+def keep_import(name: str, data: bytes) -> Path:
+    """Write data, an imported file's bytes, to data/imports/<UTC timestamp>-<name> and return the path.
+    A name taken already, by a second import of the same name in the same second, gets -2, -3, ... after
+    the timestamp: nothing there is overwritten."""
+    folder = data_dir() / "imports"
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    path, k = folder / f"{stamp}-{name}", 2
+    while path.exists():
+        path, k = folder / f"{stamp}-{k}-{name}", k + 1
+    _write_bytes(path, data)
+    return path
 
 
 # Repeats

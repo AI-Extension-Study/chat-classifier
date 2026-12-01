@@ -242,3 +242,22 @@ def test_a_frozen_pool_whose_bytes_changed_is_refused(tmp_path):
     s = tmp_path / "pools" / "synthetic-train.jsonl"
     s.write_bytes(s.read_bytes().replace(b'"q0"', b'"q5"'))
     assert store.read_pool("synthetic-train")[0].turns[0].text == "q5"
+
+def test_keep_import_never_overwrites_a_copy_made_in_the_same_second(tmp_path, monkeypatch):
+    class Frozen(store.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return store.datetime(2026, 11, 30, 21, 5, 9, tzinfo=tz)
+    monkeypatch.setattr(store, "datetime", Frozen)
+    paths = [store.keep_import("replies.txt", data) for data in (b"a", b"b", b"c")]
+    assert [p.name for p in paths] == ["20261130T210509Z-replies.txt", "20261130T210509Z-2-replies.txt",
+                                       "20261130T210509Z-3-replies.txt"]
+    assert [p.read_bytes() for p in paths] == [b"a", b"b", b"c"] and all(p.parent == tmp_path / "imports" for p in paths)
+
+def test_round_events_only_grow_and_take_two_kinds():
+    store.append_round_event({"event": "export", "round": 1})
+    store.append_round_event({"event": "import", "stored": []})
+    assert store.read_round_events() == [{"event": "export", "round": 1}, {"event": "import", "stored": []}]
+    with pytest.raises(ValueError, match="its event must be one of export, import"):
+        store.append_round_event({"event": "other"})
+    assert len(store.read_round_events()) == 2
