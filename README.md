@@ -26,9 +26,9 @@ A frozen pool is never rewritten; `data/MANIFEST.json` records its sha256.
 3. When the reply is finished, press the copy button on its code block.
 4. `./bin/paste ingest` reads the clipboard, checks the reply and stores it.
 
-Then again from 1. `./bin/paste status` shows each phase's progress, the open batch and the labeller's agreement with itself. `next` without `--copy` only saves the paste (`data/batches/<id>.txt`), `ingest --file PATH` reads a saved reply instead of the clipboard, and `next --phase NAME` makes a batch of another phase than the current one.
+Then again from 1. `./bin/paste status` shows each phase's progress, the open batch, what is set aside and the labeller's agreement with itself. `next` without `--copy` only saves the paste (`data/batches/<id>.txt`), `ingest --file PATH` reads a saved reply instead of the clipboard, and `next --phase NAME` makes a batch of another phase than the current one.
 
-After an ingest, `Back in the queue` lists the items that got no valid row and the cells missing a version; they come back in a later batch by themselves. `Errors in the reply` lists the lines that were not stored, and why. `Length warnings` flag generated chats whose length is off the cell's; those chats are kept.
+After an ingest, `Back in the queue` lists the items that got no valid row and the cells missing a version; they come back in a later batch by themselves. An item or cell that fails twice on its own is set aside instead (`Set aside, not back in the queue`), so it cannot block its phase (below). `Errors in the reply` lists the lines that were not stored, and why. `Length warnings` flag generated chats whose length is off the cell's; those chats are kept.
 
 ### When it refuses
 
@@ -48,11 +48,27 @@ A refusal is one line and exit code 1, and no label or chat is stored. `conda ru
 | `L0007: line 3 is numbered 0` | ChatGPT numbered the items from 0, so a label may sit on the wrong item. | Paste the batch again, or abandon it. |
 | `L0007: no line is a row of the form n,work,intent,topic` | ChatGPT answered in another format (a table, tabs, semicolons, `1.` numbering) or not at all. The message quotes the first line after the `BATCH,` line. | Paste the batch again, or abandon it. |
 | `L0007: the reply has no rows between its BATCH and END lines` | ChatGPT wrote no rows. | Paste the batch again, or abandon it. |
+| `L0007: no row in the reply is valid` | Every row has an error; the message names the first. No item takes a strike. | Paste the batch again, or abandon it. |
+| `G0007: no cell in the reply is complete` | No cell came back with all four versions; the message names the first error. No cell takes a strike. | Paste the batch again, or abandon it. |
 | `every phase is complete` | All four phases are done. | |
 
 A refused reply leaves its batch open. To paste the batch again, put it on the clipboard (`LANG=en_US.UTF-8 pbcopy < data/batches/L0007.txt`), paste it into a new temporary chat and ingest the new reply.
 
 `./bin/paste abandon L0007` gives up an open batch, for example when ChatGPT refused it or cut the paste. Its items or cells go back in the queue, its id is never used again, and a later reply to it is refused.
+
+### Items that keep failing
+
+An item takes a strike when a reply leaves it without a valid row while the rest of the reply worked (the reply has its END line and stored another label), or when it was alone in its batch. A cell takes one the same way when it comes back incomplete. A reply that breaks as a whole, cut off or refused, strikes nothing. Two strikes set the item or cell aside: no batch takes it again, an `all` target stops counting it, and a numeric target fills from the next items in the pool. A repeat that is set aside keeps its first label. `status` lists what is set aside, per pool.
+
+When ChatGPT refuses a whole batch because of one item, its refusal names that item's `<<<ITEM n>>>` number. Set the item aside, abandon the batch, and make the next one:
+
+```
+./bin/paste skip L0007 12
+./bin/paste abandon L0007
+./bin/paste next --copy
+```
+
+`skip BATCH_ID N` takes N as the `<<<ITEM n>>>` number in a label batch, or the n-th `CELL` in a generator batch, and works on an open, abandoned or closed batch. `./bin/paste unskip ID` puts an item or cell back in the queue, whether `skip` or two strikes set it aside; it then needs two new strikes to be set aside again. IDs are as `status` lists them. Set-aside items are a selection on the frozen test samples, so the evaluation reports them per pool.
 
 ### Phases and effort
 
@@ -74,6 +90,7 @@ Everything the loop writes stays in `data/`, which git ignores except `data/MANI
 | Path | What |
 |---|---|
 | `data/pools/` | the frozen pools (`real-*`, `cells-*`) and the generated chats (`synthetic-*`, append-only) |
-| `data/batches/<id>.txt`, `<id>.json` | each paste, and its record: items or cells, repeats, template and its sha256, times, and for a generator batch the cells it accepted and its SKIP lines |
+| `data/batches/<id>.txt`, `<id>.json` | each paste, and its record: items or cells, repeats, template and its sha256, times, the ids its reply struck, and for a generator batch the cells it accepted and its SKIP lines |
 | `data/replies/<id>.txt` | each raw reply; one that was refused and pasted again is kept as `<id>.replaced-<k>.txt` |
 | `data/labels.jsonl` | one line per label: item, batch, position, work, intent, topic and its group, labeller `chatgpt-medium`, repeat or not |
+| `data/set_aside.jsonl` | one line per `skip` or `unskip`; the latest line for an item or cell is the one that counts |

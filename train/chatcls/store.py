@@ -1,4 +1,4 @@
-"""The data directory: pools, labels, batches, raw replies and MANIFEST.json.
+"""The data directory: pools, labels, batches, raw replies, set-aside records and MANIFEST.json.
 
 Every file is written to a temporary file beside it and then renamed over it with os.replace, so a
 crash or an encoding error leaves the old file or the new one, never part of one. An append writes
@@ -424,6 +424,61 @@ def save_reply(batch_id: str, text: str, replace: bool = False) -> Path:
         _write_bytes(path.with_name(f"{batch_id}.replaced-{k}.txt"), path.read_bytes())
     _write_bytes(path, text.encode("utf-8"))
     return path
+
+
+# Set-aside items and cells
+
+_SET_ASIDE_KEYS = {"pool", "id", "set_aside", "strikes", "batch_id", "n", "at"}
+
+
+def _set_aside_path() -> Path:
+    return data_dir() / "set_aside.jsonl"
+
+
+def _set_aside_problems(record: dict) -> list[str]:
+    if set(record) != _SET_ASIDE_KEYS:
+        return [f"its keys must be {', '.join(sorted(_SET_ASIDE_KEYS))}"]
+    problems = []
+    if not isinstance(record["pool"], str) or not _POOL_NAME.fullmatch(record["pool"]):
+        problems.append(f"pool {record['pool']!r}")
+    if not isinstance(record["id"], str) or not record["id"]:
+        problems.append(f"id {record['id']!r}")
+    if not isinstance(record["set_aside"], bool):
+        problems.append(f"set_aside {record['set_aside']!r} is not True or False")
+    if type(record["strikes"]) is not int or record["strikes"] < 0:
+        problems.append(f"strikes {record['strikes']!r} is not a count")
+    if record["batch_id"] is not None and not (isinstance(record["batch_id"], str) and _BATCH_ID.fullmatch(record["batch_id"])):
+        problems.append(f"batch_id {record['batch_id']!r}")
+    return problems
+
+
+def append_set_aside(records: Sequence[dict]) -> None:
+    """Add records to data/set_aside.jsonl, which only ever grows: the latest record for a pool and id
+    is the one that counts.
+
+    A record is {"pool", "id", "set_aside", "strikes", "batch_id", "n", "at"}: set_aside True sets the
+    item or cell aside by hand (`skip`, which names the batch and the number n in its paste), False puts
+    it back (`unskip`). strikes is how many strikes it had when the record was written, so strikes from
+    before an unskip no longer count. Every record is checked before anything is written; one bad
+    record (ValueError) means none is.
+    """
+    records = list(records)
+    for record in records:
+        problems = _set_aside_problems(record)
+        if problems:
+            raise ValueError(f"set-aside record {record!r}: {'; '.join(problems)}")
+    if not records:
+        return
+    path = _set_aside_path()
+    old = _old_bytes(path)
+    new = "".join(json.dumps(record, ensure_ascii=False) + "\n" for record in records)
+    _write_bytes(path, old + new.encode("utf-8"))
+
+
+def read_set_aside() -> list[dict]:
+    """Every record in data/set_aside.jsonl, in the order written; [] before the first."""
+    path = _set_aside_path()
+    return [json.loads(line) for line in path.read_bytes().decode("utf-8").split("\n") if line] if path.exists() else []
 
 
 # Repeats

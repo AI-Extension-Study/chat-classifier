@@ -82,7 +82,8 @@ def test_gen_loop_and_incomplete_cell(smoke_cells):   # one gen phase over cells
     assert out["batch_id"] == "G0001" and out["n"] == 2
     rep = workflow.ingest(cut_block(SMOKE_GEN_REPLY.replace("gen-smoke-test-1", "G0001"), "c0002", "claude"))
     assert sorted(i.item_id for i in store.read_pool("synthetic-train")) == [f"syn-c0001-{p}" for p in sorted(t.PLATFORMS)]
-    assert rep["missing"] == ["c0002"] and workflow.next_batch()["n"] == 1
+    assert rep["missing"] == ["c0002"] and store.load_manifest("G0001")["strikes"] == ["c0002"]
+    assert workflow.next_batch()["n"] == 1
 
 def test_repeats_come_back_later(tmp_path, monkeypatch):   # one label phase: real-train, target "all", a frozen 40-item pool
     use_phases(tmp_path, monkeypatch, LABEL_PHASE)
@@ -227,7 +228,7 @@ def test_status_on_a_fresh_loop(tmp_path, monkeypatch):
     text = workflow.status()
     assert text.splitlines()[0] == "Current phase: gen-train"
     assert "gen-train: 0 of 2 cells done" in text and "real-train 0 of 2" in text and "synthetic-train 0 of all 0" in text
-    assert "Open batch: none" in text and not (tmp_path / "batches").exists()
+    assert "Open batch: none\nSet aside: none\n" in text and not (tmp_path / "batches").exists()
     workflow.next_batch()
     assert "Open batch: G0001" in workflow.status()
 
@@ -281,3 +282,210 @@ def test_cli_loop_prints_errors_in_one_line(three_items, tmp_path, monkeypatch, 
     assert cli.main(["ingest"]) == 1 and "L0001 was ingested" in capsys.readouterr().err
     assert cli.main(["abandon", "L0042"]) == 1 and capsys.readouterr().err == "unknown batch L0042\n"
     assert cli.main(["status"]) == 0 and "Current phase: label-train" in capsys.readouterr().out
+
+# Liveness: strikes, set-aside, skip and unskip. An item or cell that a reply leaves missing gets a strike only
+# when the rest of the reply worked (it has its END line and stored something else) or it was alone in its
+# batch; two strikes set it aside, and no batch takes it again.
+
+def label_reply(batch_id, ids, bad=(), end=True):
+    """A reply with a valid row for each item, except the items in bad, whose rows name an unknown topic."""
+    rows = [f"{n},0,asking,{'cooking' if item_id in bad else 'specific_info'}" for n, item_id in enumerate(ids, 1)]
+    return "\n".join([f"BATCH,{batch_id}", *rows] + ([f"END,{len(ids)}"] if end else []))
+
+def run_label_loop(bad=(), limit=20):
+    """Make and ingest label batches until every phase is complete, the items in bad always getting an
+    invalid row. Returns the batch ids; fails the test if the loop does not end."""
+    made = []
+    for _ in range(limit):
+        try:
+            out = workflow.next_batch()
+        except workflow.AllDone:
+            return made
+        made.append(out["batch_id"])
+        workflow.ingest(label_reply(out["batch_id"], store.load_manifest(out["batch_id"])["item_ids"], bad))
+    pytest.fail(f"the loop did not end in {limit} batches")
+
+def test_a_numeric_target_is_met_past_an_item_that_never_gets_a_valid_row(tmp_path, monkeypatch):
+    # The final review's probe: wc00 heads every batch of its pool, since a batch fills with the first
+    # unlabelled items, and the target of 3 was never met.
+    use_phases(tmp_path, monkeypatch, {"name": "label-train", "kind": "label", "pools": {"real-train": 3}})
+    store.freeze_pool("real-train", items(6))
+    monkeypatch.setattr(label_batches, "MAX_LABEL_ITEMS", 2)
+    made = run_label_loop(bad={"wc00"})
+    assert [store.load_manifest(b)["item_ids"] for b in made[:3]] == [["wc00", "wc01"], ["wc00", "wc02"], ["wc03"]]
+    assert workflow.set_aside() == {"real-train": {"wc00": "failed in L0001, L0002"}}
+    assert sorted(l.item_id for l in store.read_labels() if not l.is_repeat) == ["wc01", "wc02", "wc03"]
+
+def test_a_label_reply_with_no_valid_row_is_refused_and_strikes_nothing(three_items):
+    for batch_id in ("L0001", "L0002"):
+        assert workflow.next_batch()["batch_id"] == batch_id
+        with pytest.raises(ValueError) as refused:
+            workflow.ingest(label_reply(batch_id, ["wc00", "wc01", "wc02"], bad={"wc00", "wc01", "wc02"}))
+        assert str(refused.value) == (
+            f"{batch_id}: no row in the reply is valid; the first error is line 2: unknown topic 'cooking': "
+            f"1,0,asking,cooking. No label or chat from it is stored, and the batch stays open: paste it again "
+            f"from {store.paste_path(batch_id)} into a new temporary chat, or abandon it.")
+        assert store.read_labels() == [] and store.open_batches() == [batch_id]
+        workflow.abandon(batch_id)
+    assert workflow.set_aside() == {} and workflow.next_batch()["n"] == 3
+
+def test_a_label_reply_without_its_end_line_strikes_nothing_and_a_lone_item_strikes(three_items):
+    workflow.next_batch()
+    rep = workflow.ingest(label_reply("L0001", ["wc00", "wc01", "wc02"], bad={"wc01"}, end=False))
+    assert (rep["accepted"], rep["missing"], rep["set_aside"]) == (2, ["wc01"], [])
+    assert store.load_manifest("L0001")["strikes"] == []
+    # Alone in its batch, wc01 takes a strike for each failed reply, with or without other labels.
+    for batch_id, set_aside in (("L0002", []), ("L0003", ["wc01"])):
+        out = workflow.next_batch()
+        assert (out["batch_id"], store.load_manifest(batch_id)["item_ids"]) == (batch_id, ["wc01"])
+        assert workflow.ingest(label_reply(batch_id, ["wc01"], bad={"wc01"}))["set_aside"] == set_aside
+    assert workflow.set_aside() == {"real-train": {"wc01": "failed in L0002, L0003"}}
+    run_label_loop()                     # "all" counts only the items not set aside, so the phase completes
+    assert workflow.status().splitlines()[0] == "Every phase is complete."
+    assert "wc01" not in {l.item_id for l in store.read_labels()}
+
+def test_an_item_skipped_while_its_batch_is_open_is_not_back_in_the_queue(three_items, tmp_path, capsys):
+    workflow.next_batch()
+    workflow.skip("L0001", 2)
+    (tmp_path / "reply.txt").write_text(label_reply("L0001", ["wc00", "wc01", "wc02"], bad={"wc01"}))
+    capsys.readouterr()
+    assert cli.main(["ingest", "--file", str(tmp_path / "reply.txt")]) == 0
+    out = capsys.readouterr().out
+    assert "Set aside, not back in the queue: wc01 (./bin/paste unskip ID puts one back)" in out
+    assert "Back in the queue" not in out
+    with pytest.raises(workflow.AllDone):
+        while True:                        # the repeat, if its id was labelled, and then nothing
+            out = workflow.next_batch()
+            assert "wc01" not in store.load_manifest(out["batch_id"])["item_ids"]
+            workflow.ingest(fake_reply(out["batch_id"], out["n"]))
+
+def test_a_repeat_that_fails_twice_is_set_aside_and_its_first_label_stays(three_items):
+    workflow.next_batch(); workflow.ingest(REPLY_L0001)
+    (rid,) = store.repeat_set(store.read_pool("real-train"))
+    for batch_id in ("L0002", "L0003"):
+        workflow.next_batch()
+        assert store.load_manifest(batch_id)["repeat_ids"] == [rid]
+        workflow.ingest(label_reply(batch_id, [rid], bad={rid}))
+    assert workflow.set_aside() == {"real-train": {rid: "failed in L0002, L0003"}}
+    with pytest.raises(workflow.AllDone):
+        workflow.next_batch()
+    assert [(l.item_id, l.is_repeat) for l in store.read_labels()] == [("wc00", False), ("wc01", False), ("wc02", False)]
+
+def test_a_skipped_item_never_comes_back_as_a_repeat_while_new_items_remain(tmp_path, monkeypatch):
+    use_phases(tmp_path, monkeypatch, LABEL_PHASE)
+    pool = items(6)
+    (rid,) = store.repeat_set(pool)
+    store.freeze_pool("real-train", sorted(pool, key=lambda item: item.item_id != rid))   # rid first
+    monkeypatch.setattr(label_batches, "MAX_PASTE_CHARS", 1)                          # one item a batch
+    workflow.next_batch(); workflow.ingest(fake_reply("L0001", 1))
+    workflow.skip("L0001", 1)
+    made = run_label_loop()                     # without the skip, L0004 would carry rid's repeat
+    assert len(made) == 5 and all(store.load_manifest(b)["repeat_ids"] == [] for b in made)
+    assert [l.is_repeat for l in store.read_labels() if l.item_id == rid] == [False]
+
+def test_a_gen_reply_with_no_complete_cell_is_refused(smoke_cells, tmp_path):
+    workflow.next_batch()
+    reply = SMOKE_GEN_REPLY.replace("gen-smoke-test-1", "G0001")
+    with pytest.raises(ValueError) as refused:
+        workflow.ingest(reply[:reply.index("[user]: Can you make it a little firmer")])   # cut inside c0001's first chat
+    assert str(refused.value).startswith(
+        "G0001: no cell in the reply is complete; the first error is line 2: c0001 chatgpt: no <<<END c0001 chatgpt>>> "
+        "line closes it. No label or chat from it is stored, and the batch stays open")
+    assert store.open_batches() == ["G0001"] and not (tmp_path / "pools" / "synthetic-train.jsonl").exists()
+
+def test_gen_strikes_need_an_end_line_or_a_lone_cell(smoke_cells):
+    workflow.next_batch()
+    reply = SMOKE_GEN_REPLY.replace("gen-smoke-test-1", "G0001")
+    rep = workflow.ingest(reply[:reply.index("[user]: im in nursing school")])    # cut off inside c0002
+    assert (rep["accepted"], rep["missing"], rep["set_aside"]) == (1, ["c0002"], [])
+    assert store.load_manifest("G0001")["strikes"] == []
+    for batch_id, set_aside in (("G0002", []), ("G0003", ["c0002"])):
+        assert workflow.next_batch()["n"] == 1
+        rep = workflow.ingest(cut_block(SMOKE_GEN_REPLY.replace("gen-smoke-test-1", batch_id), "c0002", "claude"))
+        assert (rep["missing"], rep["set_aside"]) == (["c0002"], set_aside)
+    assert workflow.set_aside() == {"cells-train": {"c0002": "failed in G0002, G0003"}}
+    with pytest.raises(workflow.AllDone):
+        workflow.next_batch()
+
+def test_skip_and_unskip_on_open_abandoned_and_closed_batches(tmp_path, monkeypatch):
+    use_phases(tmp_path, monkeypatch, LABEL_PHASE)
+    store.freeze_pool("real-train", items(6))
+    monkeypatch.setattr(label_batches, "MAX_LABEL_ITEMS", 2)
+    workflow.next_batch()                                                   # L0001: wc00, wc01
+    assert workflow.skip("L0001", 2) == {"id": "wc01", "pool": "real-train", "open": True}
+    workflow.abandon("L0001")
+    workflow.next_batch()
+    assert store.load_manifest("L0002")["item_ids"] == ["wc00", "wc02"]
+    workflow.ingest(fake_reply("L0002", 2))
+    assert workflow.skip("L0001", 1) == {"id": "wc00", "pool": "real-train", "open": False}    # abandoned
+    assert workflow.skip("L0002", 2) == {"id": "wc02", "pool": "real-train", "open": False}    # closed
+    assert workflow.set_aside() == {"real-train": {"wc00": "skipped in L0001", "wc01": "skipped in L0001",
+                                                   "wc02": "skipped in L0002"}}
+    assert workflow.unskip("wc01") == ["real-train"]
+    workflow.next_batch()
+    assert store.load_manifest("L0003")["item_ids"] == ["wc01", "wc03"]
+    for n in (0, 3):
+        with pytest.raises(ValueError, match="L0003 has 2 items, numbered 1 to 2"):
+            workflow.skip("L0003", n)
+    with pytest.raises(KeyError):
+        workflow.skip("L0042", 1)
+    with pytest.raises(ValueError, match="wc01 is not set aside"):
+        workflow.unskip("wc01")
+
+def test_unskip_undoes_strikes_and_gives_two_new_chances(three_items):
+    def fail_wc01():
+        batch_id = workflow.next_batch()["batch_id"]
+        workflow.ingest(label_reply(batch_id, store.load_manifest(batch_id)["item_ids"], bad={"wc01"}))
+    fail_wc01(); fail_wc01()                                                # L0001, L0002
+    assert workflow.set_aside() == {"real-train": {"wc01": "failed in L0001, L0002"}}
+    workflow.unskip("wc01")
+    fail_wc01()                                                             # L0003
+    assert workflow.set_aside() == {}
+    fail_wc01()                                                             # L0004
+    assert workflow.set_aside() == {"real-train": {"wc01": "failed in L0003, L0004"}}
+
+def test_skip_a_cell_of_a_generator_batch(smoke_cells):
+    workflow.next_batch()                                                   # G0001: c0001, c0002
+    assert workflow.skip("G0001", 2) == {"id": "c0002", "pool": "cells-train", "open": True}
+    workflow.abandon("G0001")
+    workflow.next_batch()
+    assert store.load_manifest("G0002")["cell_ids"] == ["c0001"]
+    workflow.ingest(SMOKE_GEN_REPLY.replace("gen-smoke-test-1", "G0002"))
+    with pytest.raises(workflow.AllDone):
+        workflow.next_batch()
+    workflow.unskip("c0002")
+    workflow.next_batch()
+    assert store.load_manifest("G0003")["cell_ids"] == ["c0002"]
+
+def test_status_counts_and_lists_what_is_set_aside(tmp_path, monkeypatch):
+    use_phases(tmp_path, monkeypatch, GEN_PHASE, LABEL_PHASE)
+    store.freeze_records("cells-train", [cell_to_dict(c) for c in SMOKE_CELLS])
+    store.freeze_pool("real-train", items(3))
+    assert "\nSet aside: none\n" in workflow.status()
+    workflow.next_batch(); workflow.skip("G0001", 1); workflow.abandon("G0001")
+    workflow.next_batch(phase="label-train"); workflow.ingest(label_reply("L0001", ["wc00", "wc01", "wc02"], bad={"wc01"}))
+    workflow.next_batch(phase="label-train"); workflow.ingest(label_reply("L0002", ["wc01"], bad={"wc01"}))
+    workflow.skip("L0001", 3)
+    text = workflow.status()
+    assert "gen-train: 0 of 2 cells done (1 set aside); 0 chats and 0 SKIP lines in synthetic-train" in text
+    assert "label-train: labelled real-train 2 of all 3 (2 set aside);" in text
+    assert ("Set aside: 3 (./bin/paste unskip ID puts one back)\n"
+            "  cells-train 1: c0001 (skipped in G0001)\n"
+            "  real-train 2: wc01 (failed in L0001, L0002), wc02 (skipped in L0001)\n") in text
+
+def test_cli_skip_unskip_and_the_set_aside_line(three_items, tmp_path, capsys):
+    workflow.next_batch(); workflow.ingest(label_reply("L0001", ["wc00", "wc01", "wc02"], bad={"wc01"}))
+    workflow.next_batch()
+    (tmp_path / "reply.txt").write_text(label_reply("L0002", ["wc01"], bad={"wc01"}))
+    capsys.readouterr()
+    assert cli.main(["ingest", "--file", str(tmp_path / "reply.txt")]) == 0
+    out = capsys.readouterr().out
+    assert "Set aside, not back in the queue: wc01 (./bin/paste unskip ID puts one back)" in out
+    assert "Back in the queue" not in out
+    assert cli.main(["unskip", "wc01"]) == 0 and capsys.readouterr().out == "wc01 is back in the queue of real-train.\n"
+    assert cli.main(["unskip", "wc01"]) == 1 and capsys.readouterr().err == "wc01 is not set aside\n"
+    workflow.next_batch()
+    assert cli.main(["skip", "L0003", "1"]) == 0
+    assert capsys.readouterr().out == (
+        "Set aside item 1 of L0003, wc01 in real-train: no batch takes it again (./bin/paste unskip wc01 puts it back).\n"
+        "L0003 is still open: abandon it (./bin/paste abandon L0003), then make the next batch.\n")

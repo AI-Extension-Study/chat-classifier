@@ -43,6 +43,7 @@ class GenReply:
     errors: list[str]
     warnings: list[str]             # lengths off the cell's; they never reject anything
     fatal: str | None               # when set, everything else is empty and nothing may be stored
+    ended: bool = False             # an END, line came after the BATCH, line
 
 
 @dataclass(frozen=True)
@@ -121,7 +122,7 @@ def parse_gen_reply(text: str, expected_batch_id: str, cells: Sequence[Cell]) ->
             else:
                 chats.append(version.chat)
                 warnings += _length_warnings(version.chat, cell.messages[platform])
-    return GenReply(batch_id, chats, skips, incomplete, errors, warnings, None)
+    return GenReply(batch_id, chats, skips, incomplete, errors, warnings, None, ended)
 
 
 def _fatal(batch_id: str | None, why: str) -> GenReply:

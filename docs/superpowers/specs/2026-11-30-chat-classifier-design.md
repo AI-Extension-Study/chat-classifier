@@ -140,6 +140,8 @@ Benchmark: time per message, load time and memory, in Node and in a real Chromiu
 
 Reference labels: the pasted-chatbot labels on the frozen test sets. Reported for each classifier, overall and per platform: accuracy, Cohen's κ, the labels' own test-retest κ, per-label precision and recall, the confusion matrix, and each label's share error (its share under the model minus its share under the reference labels) with 90% bootstrap intervals by conversation. Joint shares (topic within work messages, topic by intent, intent by work) are reported the same way.
 
+Items and cells that the labelling loop sets aside (no valid label or chat in two replies, or skipped by hand) are counted per pool and reported with the evaluation, because they are a selection on the frozen test samples.
+
 v1 passes when all of these hold:
 
 - real set: for every label of the three classifiers, the 90% interval of the share error lies within ±3 points;

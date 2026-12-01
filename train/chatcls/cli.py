@@ -44,13 +44,20 @@ def main(argv: list[str] | None = None) -> int:
     commands.add_parser("status", help="show each phase's progress and the labeller's agreement with itself")
     abandon = commands.add_parser("abandon", help="give up a batch; its items go back in the queue")
     abandon.add_argument("batch_id")
+    skip = commands.add_parser("skip", help="set aside item or cell N of a batch, so no batch takes it again")
+    skip.add_argument("batch_id")
+    skip.add_argument("n", type=int, help="the <<<ITEM n>>> number in a label batch, or the n-th CELL in a "
+                                          "generator batch")
+    unskip = commands.add_parser("unskip", help="put a set-aside item or cell back in the queue")
+    unskip.add_argument("id", help="the item or cell id, as status lists it")
     args = parser.parse_args(argv)
     if args.command == "wildchat":
         build_wildchat_pools()
     elif args.command == "cells":
         build_cell_pools()
     else:
-        loop = {"next": _next, "ingest": _ingest, "status": _status, "abandon": _abandon}
+        loop = {"next": _next, "ingest": _ingest, "status": _status, "abandon": _abandon, "skip": _skip,
+                "unskip": _unskip}
         try:
             loop[args.command](args)
         except LOOP_ERRORS as error:
@@ -92,8 +99,11 @@ def _ingest(args: argparse.Namespace) -> None:
         print(f"{report['batch_id']}: {accepted} of {accepted + len(missing)} cells accepted, {chats} chats added.")
         if skipped:
             print("SKIP lines: " + ", ".join(f"{cell_id} {platform}" for cell_id, platform in skipped))
-    if missing:
-        print("Back in the queue: " + ", ".join(missing))
+    back = [missing_id for missing_id in missing if missing_id not in report["set_aside"]]
+    if back:
+        print("Back in the queue: " + ", ".join(back))
+    if report["set_aside"]:
+        print(f"Set aside, not back in the queue: {', '.join(report['set_aside'])} (./bin/paste unskip ID puts one back)")
     for title, lines in (("Errors in the reply (nothing from these lines was stored):", report["errors"]),
                          ("Length warnings (the chats were kept):", report["warnings"])):
         if lines:
@@ -107,6 +117,21 @@ def _status(args: argparse.Namespace) -> None:
 def _abandon(args: argparse.Namespace) -> None:
     workflow.abandon(args.batch_id)
     print(f"{args.batch_id} is abandoned; its items go back in the queue.")
+
+
+def _skip(args: argparse.Namespace) -> None:
+    out = workflow.skip(args.batch_id, args.n)
+    what = "cell" if args.batch_id.startswith("G") else "item"
+    print(f"Set aside {what} {args.n} of {args.batch_id}, {out['id']} in {out['pool']}: no batch takes it again "
+          f"(./bin/paste unskip {out['id']} puts it back).")
+    if out["open"]:
+        print(f"{args.batch_id} is still open: abandon it (./bin/paste abandon {args.batch_id}), then make the "
+              "next batch.")
+
+
+def _unskip(args: argparse.Namespace) -> None:
+    pools = workflow.unskip(args.id)
+    print(f"{args.id} is back in the queue of {', '.join(pools)}.")
 
 
 def build_wildchat_pools() -> None:

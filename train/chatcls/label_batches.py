@@ -62,6 +62,7 @@ class LabelReply:
     rows: dict[int, LabelRow]
     errors: list[str]
     fatal: str | None    # when set, rows is empty and nothing from the reply may be stored
+    ended: bool = False  # an END, line came after the BATCH, line
 
 
 def _lines(text: str) -> list[str]:
@@ -137,11 +138,11 @@ def parse_label_reply(text: str, expected_batch_id: str, n_items: int) -> LabelR
 
     fatal = _numbering_problem(numbered, other, ended, n_items)
     if fatal:
-        return LabelReply(batch_id, {}, [], fatal)
+        return LabelReply(batch_id, {}, [], fatal, ended)
     missing = [n for n in range(1, n_items + 1) if n not in rows]
     if missing:
         errors.append("missing: " + ", ".join(str(n) for n in missing))
-    return LabelReply(batch_id, rows, errors, None)
+    return LabelReply(batch_id, rows, errors, None, ended)
 
 
 def _numbering_problem(numbered: dict[int, int], other: tuple[int, str] | None, ended: bool,

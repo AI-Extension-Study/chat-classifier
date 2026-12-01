@@ -208,3 +208,19 @@ def test_closing_adds_fields_in_the_same_write():
     store.save_batch("L0001", "paste one", {"kind": "label"})
     assert store.batch_ids() == ["G0001", "L0001"] and store.open_batches() == ["L0001"]
     assert store.paste_path("L0001").read_text() == "paste one"
+
+def test_set_aside_records_append_and_read_back(tmp_path):
+    assert store.read_set_aside() == []
+    rec = {"pool": "real-train", "id": "wc00", "set_aside": True, "strikes": 0, "batch_id": "L0001", "n": 1, "at": "t"}
+    back = {**rec, "set_aside": False, "strikes": 2, "batch_id": None, "n": None}
+    store.append_set_aside([rec])
+    before = (tmp_path / "set_aside.jsonl").read_bytes()
+    store.append_set_aside([back])
+    assert (tmp_path / "set_aside.jsonl").read_bytes().startswith(before)
+    assert store.read_set_aside() == [rec, back]
+    before = (tmp_path / "set_aside.jsonl").read_bytes()
+    for bad in ({**rec, "set_aside": "yes"}, {**rec, "strikes": -1}, {**rec, "strikes": True}, {**rec, "pool": "../x"},
+                {**rec, "id": ""}, {**rec, "batch_id": "../L0001"}, {k: v for k, v in rec.items() if k != "at"}):
+        with pytest.raises(ValueError):
+            store.append_set_aside([rec, bad])       # one bad record means none is written
+    assert (tmp_path / "set_aside.jsonl").read_bytes() == before
