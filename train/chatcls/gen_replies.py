@@ -250,14 +250,15 @@ def _turns(lines: list[str]) -> tuple[tuple[Turn, ...], str | None, bool]:
     turns = tuple(Turn(role, "\n".join(text).strip()) for role, text in zip(roles, texts))
     if not turns:
         return (), "it has no turns", False
-    empty = [k for k, turn in enumerate(turns, 1) if not turn.text]
-    if empty:
-        return turns, f"turn {empty[0]} has no text", False
     if turns[0].role != "user":
         return turns, "it starts with an [assistant] turn, not a [user] turn", False
+    # Closing [assistant] turns go first, empty ones too: some replies end every chat with a bare "[assistant]:".
     dropped = False
     while turns[-1].role != "user":     # ends, since the first turn is a [user] turn
         turns, dropped = turns[:-1], True
+    empty = [k for k, turn in enumerate(turns, 1) if not turn.text]
+    if empty:
+        return turns, f"turn {empty[0]} has no text", False
     return turns, None, dropped
 
 

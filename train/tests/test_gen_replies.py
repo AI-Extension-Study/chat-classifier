@@ -37,6 +37,19 @@ def test_a_closing_assistant_turn_is_dropped_with_a_warning_and_the_cell_kept():
     assert chat.turns == plain.turns and chat.turns[-1].role == "user"
     assert "c0002 ai_mode: its closing [assistant] turn was dropped, since a conversation ends with the user's last message" in r.warnings
 
+def test_an_empty_closing_assistant_turn_is_dropped_too():
+    # DeepSeek sometimes leaves "[assistant]:" with nothing after it at the end of every chat of a reply.
+    marker = "<<<END c0002 ai_mode>>>"
+    r = parse_gen_reply(REPLY.replace(marker, "[assistant]:\n" + marker, 1), "gen-smoke-test-1", SMOKE_CELLS)
+    assert r.incomplete_cells == [] and len(r.chats) == 8
+    assert "c0002 ai_mode: its closing [assistant] turn was dropped, since a conversation ends with the user's last message" in r.warnings
+
+def test_an_empty_turn_before_the_end_still_makes_the_version_invalid():
+    marker = "<<<END c0002 ai_mode>>>"
+    r = parse_gen_reply(REPLY.replace(marker, "[assistant]:\n[user]: and one more thing\n" + marker, 1), "gen-smoke-test-1", SMOKE_CELLS)
+    assert r.incomplete_cells == ["c0002"]
+
+
 def test_a_version_that_starts_with_an_assistant_turn_is_still_invalid():
     marker = "<<<CHAT c0002 ai_mode>>>\n"
     r = parse_gen_reply(REPLY.replace(marker, marker + "[assistant]: hello first\n", 1), "gen-smoke-test-1", SMOKE_CELLS)
