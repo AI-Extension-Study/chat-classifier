@@ -59,6 +59,7 @@ def export(out: Path | None = None) -> dict:
     phases = workflow.load_phases()
     limits = workflow.load_batching()
     template = INSTRUCTIONS_FILE.read_text(encoding="utf-8")
+    _instructions(template, 0, 0, 0)        # a bad template is refused before anything is written
     events = store.read_round_events()
     k = 1 + max((event["round"] for event in events if event["event"] == "export"), default=0)
     folder = Path(out).absolute() if out is not None else store.data_dir() / "exports" / f"round-{k}"
@@ -81,11 +82,7 @@ def export(out: Path | None = None) -> dict:
     batch_ids = {kind: [b for b in ids if records[b]["kind"] == kind] for kind in ("gen", "label")}
     meta = {"round": k, "created_at": _now(), "batch_ids": batch_ids,
             "batch_sizes": {key: limits[key] for key in _SIZES}}
-    filled = (template.replace("{{ROUND}}", str(k)).replace("{{N_BATCHES}}", str(len(ids)))
-              .replace("{{N_GEN}}", str(len(batch_ids["gen"]))).replace("{{N_LABEL}}", str(len(batch_ids["label"]))))
-    if "{{" in filled:
-        raise ValueError(f"{INSTRUCTIONS_FILE} has a placeholder other than {{{{ROUND}}}}, {{{{N_BATCHES}}}}, "
-                         "{{N_GEN}} and {{N_LABEL}}")
+    filled = _instructions(template, k, len(batch_ids["gen"]), len(batch_ids["label"]))
     # store.open_batches() lists G before L, oldest first, so ids is in ALL.md's order already.
     chars = _write_folder(folder, ids, filled, meta)
     for batch_id in ids:
@@ -95,6 +92,17 @@ def export(out: Path | None = None) -> dict:
     store.append_round_event({"event": "export", **meta, "folder": str(folder), "abandoned": abandoned})
     return {"round": k, "folder": folder, "batch_ids": batch_ids, "counts": _counts(phases, records), "chars": chars,
             "abandoned": abandoned, "waiting": {}, "complete": False, "current": None}
+
+
+def _instructions(template: str, k: int, n_gen: int, n_label: int) -> str:
+    """INSTRUCTIONS.md: the template with its four placeholders filled. Raises ValueError if any other
+    {{...}} is left, such as a misspelt placeholder."""
+    filled = (template.replace("{{ROUND}}", str(k)).replace("{{N_BATCHES}}", str(n_gen + n_label))
+              .replace("{{N_GEN}}", str(n_gen)).replace("{{N_LABEL}}", str(n_label)))
+    if "{{" in filled:
+        raise ValueError(f"{INSTRUCTIONS_FILE} has a placeholder other than {{{{ROUND}}}}, {{{{N_BATCHES}}}}, "
+                         "{{N_GEN}} and {{N_LABEL}}")
+    return filled
 
 
 def _abandon_refused(events: list[dict]) -> list[str]:

@@ -104,7 +104,7 @@ def test_a_template_with_an_unknown_placeholder_writes_no_folder(small, tmp_path
     monkeypatch.setattr(rounds, "INSTRUCTIONS_FILE", template)
     with pytest.raises(ValueError, match="has a placeholder other than"):
         rounds.export()
-    assert not (tmp_path / "exports").exists() and store.read_round_events() == []
+    assert not (tmp_path / "exports").exists() and store.read_round_events() == [] and store.batch_ids() == []
 
 def test_an_existing_folder_is_refused_and_nothing_is_made(small, tmp_path):
     (tmp_path / "exports" / "round-1").mkdir(parents=True)
