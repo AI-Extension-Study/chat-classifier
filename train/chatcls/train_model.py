@@ -21,7 +21,7 @@ from typing import Sequence
 
 import numpy as np
 
-from chatcls import embed, features, model_file, store, workflow
+from chatcls import embed, features, model_file, store, wildchat, workflow
 from chatcls.embed import Base
 from chatcls.features import SCALARS
 from chatcls.gen_replies import cell_id_of
@@ -75,11 +75,7 @@ def _unit(item: Item) -> tuple[str, str]:
     cell, so that its platform versions do. Any other item is drawn alone. The kind comes first, so a hashed_ip that
     reads like a cell id is still another unit."""
     if item.source == "wildchat":
-        ip = item.meta.get("hashed_ip") if isinstance(item.meta, dict) else None
-        if not isinstance(ip, str) or not ip:
-            raise ValueError(f"WildChat item {item.item_id} has no hashed_ip, so the dev split cannot keep its user's "
-                             "items together; wildchat.sample_items always sets one, so the pool is broken")
-        return ("user", ip)
+        return ("user", wildchat.user_of(item))
     cell = cell_id_of(item)
     return ("cell", cell) if cell else ("item", item.item_id)
 

@@ -71,10 +71,11 @@ class Case:
         self.labels = []
         self.n_cells = 0
 
-    def real(self, reference, predicted=None):
+    def real(self, reference, predicted=None, user=None):
+        """A WildChat item of a user of its own, or of user (a hashed_ip) when given."""
         k = len(self.pools["real-test"])
         item = Item(f"wc-test{k:04d}-0", "wildchat", "chatgpt", turns(predicted or reference),
-                    meta={"hashed_ip": f"ip{k:04d}", "conversation_hash": f"test{k:04d}"})
+                    meta={"hashed_ip": user or f"ip{k:04d}", "conversation_hash": f"test{k:04d}"})
         return self._add("real-test", item, reference)
 
     def cell(self, versions):
@@ -261,8 +262,14 @@ def test_a_perfect_model_has_zero_share_errors_and_passes(monkeypatch, tmp_path,
         ("kappa", True), ("max_bytes", True)]
     assert rule(result, "real_share_error")["intervals"] == 10 and rule(result, "platform_gap")["intervals"] == 60
     assert result["passes"] is True
-    # An unbiased model at a disagreement rate of 0 is the reference labels, so every run passes.
-    assert result["unbiased"]["pass_share"] == {"real_share_error": 1.0, "platform_gap": 1.0, "both": 1.0}
+    # An unbiased model at a disagreement rate of 0 is the reference labels, so every run passes under both couplings,
+    # and every gap interval, the model's and the simulated ones, is 0 wide.
+    assert evaluate.COUPLINGS == ("independent", "shared")
+    for coupling in evaluate.COUPLINGS:
+        found = result["unbiased"]["couplings"][coupling]
+        assert found == {"pass_share": {"real_share_error": 1.0, "platform_gap": 1.0, "both": 1.0}, "meets_target": True,
+                         "mean_gap_width": 0.0}
+    assert result["pools"]["synthetic-test"]["mean_gap_width"] == 0.0
 
 
 def test_a_bias_equal_on_every_platform_leaves_every_platform_gap_at_zero(monkeypatch, tmp_path, quick):
@@ -386,11 +393,13 @@ def test_set_aside_and_unlabelled_items_are_left_out_and_counted(monkeypatch, tm
     faked = Faked(monkeypatch, case, aside, real_target=8)
     result = evaluate.evaluate(lookup_model(tmp_path / "model.bin"), n_boot=50)
     assert sorted(set(faked.read)) == ["real-test", "synthetic-test"]
+    # units: what a resample draws among the evaluated items, real-test's users (one item each here) and
+    # synthetic-test's cells.
     assert result["pools"]["real-test"]["counts"] == {
-        "items": 12, "evaluated": 7, "set_aside": 2, "cells_pool": None, "cells_set_aside": 0, "set_aside_by_cell": 0,
-        "unlabelled": 3, "first_labels": 8, "label_phase": "label-test", "label_target": 8}
+        "items": 12, "evaluated": 7, "units": 7, "set_aside": 2, "cells_pool": None, "cells_set_aside": 0,
+        "set_aside_by_cell": 0, "unlabelled": 3, "first_labels": 8, "label_phase": "label-test", "label_target": 8}
     assert result["pools"]["synthetic-test"]["counts"] == {
-        "items": 24, "evaluated": 18, "set_aside": 1, "cells_pool": "cells-test", "cells_set_aside": 2,
+        "items": 24, "evaluated": 18, "units": 5, "set_aside": 1, "cells_pool": "cells-test", "cells_set_aside": 2,
         "set_aside_by_cell": 4, "unlabelled": 1, "first_labels": 23, "label_phase": "label-test", "label_target": "all"}
     assert result["pools"]["real-test"]["overall"]["n"] == 7
     assert head_of(result, "real-test", "intent")["retest"]["pairs"] == 1
@@ -417,8 +426,41 @@ def test_a_test_pool_with_nothing_to_evaluate_fails_the_bar(monkeypatch, tmp_pat
     assert [(r["rule"], r.get("head")) for r in result["rules"] if not r["holds"]] == [
         ("platform_gap", None), ("kappa", "intent"), ("kappa", "topic_group")]
     assert rule(result, "platform_gap")["worst"] is None and len(rule(result, "platform_gap")["outside"]) == 60
-    assert result["unbiased"]["pass_share"]["platform_gap"] == 0.0 and result["passes"] is False
+    for coupling in evaluate.COUPLINGS:
+        found = result["unbiased"]["couplings"][coupling]
+        assert found["pass_share"]["platform_gap"] == 0.0 and found["mean_gap_width"] is None
+    assert synthetic["mean_gap_width"] is None and result["passes"] is False
     assert "| synthetic-test | 12 | 0 | 0 | 12 |" in evaluate.write_report(result, tmp_path / "out").read_text()
+
+
+def test_two_items_of_one_user_always_enter_a_resample_together(monkeypatch, tmp_path, quick):
+    case = Case()
+    for u in range(40):
+        # Each of 40 users has two items whose errors cancel: an asking item called doing, a doing item called asking.
+        case.real(("asking", "writing"), ("doing", "writing"), user=f"user{u:02d}")
+        case.real(("doing", "writing"), ("asking", "writing"), user=f"user{u:02d}")
+    for k in range(20):
+        case.real((INTENTS[k % 3], TOPIC_GROUPS[k % 7]))                     # 20 users with one item, predicted right
+    perfect(case, n_real=0)
+    result = run(monkeypatch, tmp_path, case)
+    real = result["pools"]["real-test"]
+    assert (real["counts"]["evaluated"], real["counts"]["units"]) == (100, 60)
+    intent = head_of(result, "real-test", "intent")
+    assert intent["accuracy"] == pytest.approx(0.2)                          # 80 of the 100 items are wrong
+    # A resample takes a user with both items, so the errors cancel in every resample. Drawn item by item, the two
+    # items of a user would come apart and the interval would not be a point.
+    assert intent["labels"]["asking"]["share_error"] == ZERO and intent["labels"]["doing"]["share_error"] == ZERO
+
+
+@pytest.mark.parametrize("meta", [None, {"conversation_hash": "x"}, {"hashed_ip": ""}],
+                         ids=["no meta", "no hashed_ip", "empty hashed_ip"])
+def test_a_wildchat_item_without_a_hashed_ip_is_refused(monkeypatch, tmp_path, quick, meta):
+    case = Case()
+    perfect(case)
+    case.pools["real-test"].append(Item("wc-nouser-0", "wildchat", "chatgpt", turns(("asking", "writing")), meta=meta))
+    case.labels.append(label("wc-nouser-0", ("asking", "writing")))
+    with pytest.raises(ValueError, match="wc-nouser-0"):
+        run(monkeypatch, tmp_path, case)
 
 
 def test_a_test_pool_short_of_its_label_target_says_so(monkeypatch, tmp_path, quick):
@@ -474,20 +516,87 @@ def test_a_file_over_the_size_budget_fails_the_bar(monkeypatch, tmp_path, quick)
 
 # The unbiased model
 
+def synthetic_pool(reference, predicted):
+    """A synthetic-test _Pool of n cells written for every platform, from reference and predicted labels by head, each
+    an int array [n, 4] of (cell, platform in PLATFORMS order). The items run cell by cell, as the generator writes them."""
+    n = len(reference["intent"])
+    heads = model_file.CLASSIFIERS
+    return evaluate._Pool("synthetic-test", {}, {head: reference[head].ravel() for head in heads},
+                          {head: predicted[head].ravel() for head in heads},
+                          {head: np.full(4 * n, -1) for head in heads}, np.tile(np.arange(4), n), np.repeat(np.arange(n), 4), n)
+
+
 def test_the_unbiased_model_keeps_the_reference_shares_and_disagrees_at_the_measured_rate():
     shares = np.array([0.5, 0.3, 0.2])
     reference = np.random.default_rng(1).choice(3, size=200_000, p=shares)
     observed = np.bincount(reference, minlength=3) / len(reference)
-    # Replacing with r = d / (1 - sum p^2) by a draw from p, own label included, disagrees at d. A d above 1 - sum p^2
-    # (0.62 here) caps r at 1: every label is a fresh draw.
+    rng = np.random.default_rng(2)
+    # Replacing where u < r = d / (1 - sum p^2) by the label at v of p, own label included, disagrees at d. A d above
+    # 1 - sum p^2 (0.62 here) caps r at 1: every label is a fresh draw.
     for d, disagreement in ((0.15, 0.15), (0.9, 0.62)):
-        simulated = evaluate._unbiased(reference, d, shares, np.random.default_rng(2))
+        simulated = evaluate._unbiased(reference, d, shares, rng.random(len(reference)), rng.random(len(reference)))
         assert np.mean(simulated != reference) == pytest.approx(disagreement, abs=0.005)
         assert np.bincount(simulated, minlength=3) / len(reference) == pytest.approx(observed, abs=0.005)
-    assert (evaluate._unbiased(reference, 0.0, shares, np.random.default_rng(3)) == reference).all()
-    # One label only: no division by zero, and nothing to disagree with.
+    u, v = rng.random(len(reference)), rng.random(len(reference))
+    assert (evaluate._unbiased(reference, 0.0, shares, u, v) == reference).all()
+    # One label only: no division by zero, and nothing to disagree with. A label with no share is never drawn, even at
+    # the edge of the inverse CDF.
     one = np.zeros(10, dtype=int)
-    assert (evaluate._unbiased(one, 0.0, np.array([1.0, 0.0, 0.0]), np.random.default_rng(4)) == one).all()
+    assert (evaluate._unbiased(one, 0.0, np.array([1.0, 0.0, 0.0]), u[:10], v[:10]) == one).all()
+    edge = evaluate._unbiased(np.zeros(4, dtype=int), 1.0, np.array([0.5, 0.5, 0.0]), np.zeros(4),
+                              np.array([0.0, 0.5, 1 - 1e-17, 0.9999999999999999]))
+    assert edge.tolist() == [0, 1, 1, 1]
+
+
+def test_both_couplings_keep_each_platforms_shares_and_disagreement_rate():
+    rng = np.random.default_rng(3)
+    n = 50_000
+    # Each platform has reference shares of its own, and the model disagrees on platform j at a rate of its own.
+    intent_shares = [[0.5, 0.3, 0.2], [0.2, 0.5, 0.3], [0.34, 0.33, 0.33], [0.6, 0.3, 0.1]]
+    reference = {"intent": np.column_stack([rng.choice(3, n, p=intent_shares[j]) for j in range(4)]),
+                 "topic_group": rng.integers(0, 7, (n, 4))}
+    flip = 0.1 * (np.arange(4) + 1)
+    predicted = {head: np.where(rng.random((n, 4)) < flip, rng.integers(0, len(labels), (n, 4)), reference[head])
+                 for head, labels in model_file.CLASSIFIERS.items()}
+    pool = synthetic_pool(reference, predicted)
+    plan = evaluate._plan(pool)
+    for coupling in evaluate.COUPLINGS:
+        simulated = evaluate._simulate(pool, plan, coupling, np.random.default_rng(4))
+        for head, labels in model_file.CLASSIFIERS.items():
+            assert [code for code, _, _, _ in plan[head]] == [0, 1, 2, 3]
+            for code, mask, d, shares in plan[head]:
+                ref = pool.reference[head][mask]
+                assert d == pytest.approx(np.mean(pool.predicted[head][mask] != ref))
+                assert shares == pytest.approx(np.bincount(ref, minlength=len(labels)) / len(ref))
+                assert np.mean(simulated[head][mask] != ref) == pytest.approx(d, abs=0.01)
+                assert np.bincount(simulated[head][mask], minlength=len(labels)) / len(ref) == pytest.approx(shares,
+                                                                                                            abs=0.01)
+
+
+def test_the_shared_coupling_leaves_every_gap_at_zero_where_a_cells_versions_agree():
+    rng = np.random.default_rng(5)
+    n = 300
+    # Every version of a cell has the same reference label, and the measured predictions agree across them too, so
+    # every platform has the same d and p, and so the same r.
+    reference = {head: np.repeat(rng.integers(0, len(labels), (n, 1)), 4, axis=1)
+                 for head, labels in model_file.CLASSIFIERS.items()}
+    predicted = {head: np.repeat(np.where(rng.random((n, 1)) < 0.3, rng.integers(0, len(labels), (n, 1)),
+                                          reference[head][:, :1]), 4, axis=1)
+                 for head, labels in model_file.CLASSIFIERS.items()}
+    pool = synthetic_pool(reference, predicted)
+    plan = evaluate._plan(pool)
+    counts = evaluate._resample(np.random.default_rng(6), pool.n_units, 200)
+    shared = evaluate._simulate(pool, plan, "shared", np.random.default_rng(7))
+    for head in model_file.CLASSIFIERS:
+        by_cell = shared[head].reshape(n, 4)
+        assert (by_cell == by_cell[:, :1]).all()                  # one label for every version of a cell
+        assert (shared[head] != pool.reference[head]).any()       # and some were replaced
+    low, high = evaluate._gap_intervals(pool, shared, counts)
+    assert low.shape == high.shape == (6, 10) and (low == 0).all() and (high == 0).all()
+    # Drawn independently, the versions part ways and the gaps open.
+    low, high = evaluate._gap_intervals(pool, evaluate._simulate(pool, plan, "independent", np.random.default_rng(7)),
+                                        counts)
+    assert (high - low > 0).all()
 
 
 def test_the_unbiased_pass_probability_is_reproducible_and_between_0_and_1(monkeypatch, tmp_path):
@@ -510,30 +619,56 @@ def test_the_unbiased_pass_probability_is_reproducible_and_between_0_and_1(monke
     Faked(monkeypatch, case)
     calls, draw = [], evaluate._unbiased
 
-    def recording(reference, d, shares, rng):
-        calls.append((len(reference), d, shares))
-        return draw(reference, d, shares, rng)
+    def recording(reference, d, shares, u, v):
+        calls.append((len(reference), d, shares, u, v))
+        return draw(reference, d, shares, u, v)
 
     monkeypatch.setattr(evaluate, "_unbiased", recording)
     path = lookup_model(tmp_path / "model.bin")
     result = evaluate.evaluate(path, n_boot=100)
     unbiased = result["unbiased"]
     assert (unbiased["runs"], unbiased["resamples"], unbiased["target"]) == (200, 500, 0.8)
-    # Each run draws within each pool, platform and head, from that group's measured disagreement rate and reference
-    # shares: real-test's ChatGPT items, then each platform of synthetic-test, each head in turn.
-    groups = [("real-test", None, 600)] + [("synthetic-test", p, 150) for p in PLATFORMS]
-    expected = [(n, 1 - found["accuracy"], [found["labels"][label]["reference_share"] for label in labels])
-                for pool, platform, n in groups for head, labels in model_file.CLASSIFIERS.items()
-                for found in [head_of(result, pool, head, platform)]]
+    # Each run draws within each pool, head and platform, from that group's measured disagreement rate and reference
+    # shares: real-test's ChatGPT items, then synthetic-test's platforms under each coupling.
+    def group(pool, head, platform, n):
+        found = head_of(result, pool, head, platform)
+        return n, 1 - found["accuracy"], [found["labels"][label]["reference_share"] for label in model_file.CLASSIFIERS[head]]
+    expected = [group("real-test", head, None, 600) for head in model_file.CLASSIFIERS]
+    expected += [group("synthetic-test", head, p, 150) for _ in evaluate.COUPLINGS for head in model_file.CLASSIFIERS
+                 for p in PLATFORMS]
     assert len(calls) == 200 * len(expected)
-    for (n, d, shares), (n_expected, d_expected, shares_expected) in zip(calls[:len(expected)], expected):
+    for (n, d, shares, _, _), (n_expected, d_expected, shares_expected) in zip(calls[:len(expected)], expected):
         assert (n, d, list(shares)) == (n_expected, pytest.approx(d_expected), pytest.approx(shares_expected))
-    shares = unbiased["pass_share"]
-    # The case is sized so that an unbiased model passes each rule in some runs and fails it in others (seeds 0 to 2
-    # gave 0.76 to 0.86 for the real rule, 0.47 for the gaps, 0.36 to 0.41 for both).
-    assert all(0 < share < 1 for share in shares.values())
-    assert shares["both"] <= min(shares["real_share_error"], shares["platform_gap"])
-    assert unbiased["meets_target"] == (shares["both"] >= 0.8)
+    # Independent: each version its own uniforms. Shared: one "replaced?" and one label uniform per cell and head, so
+    # the four platforms' calls of a head get the same ones, cell by cell.
+    independent, shared = calls[2:10], calls[10:18]
+    for chunk, alike in ((independent, False), (shared, True)):
+        for head_calls in (chunk[:4], chunk[4:]):
+            for k in (3, 4):
+                assert all(np.array_equal(call[k], head_calls[0][k]) for call in head_calls[1:]) is alike
+    assert not np.array_equal(shared[0][3], shared[4][3])               # the two heads draw their own
+    couplings = unbiased["couplings"]
+    for coupling, found in couplings.items():
+        shares = found["pass_share"]
+        assert shares["both"] <= min(shares["real_share_error"], shares["platform_gap"])
+        assert found["meets_target"] == (shares["both"] >= 0.8)
+    # real-test is drawn once a run for both couplings; only the gaps differ. The case is sized so that the
+    # independent coupling passes each rule in some runs and fails it in others (seeds 0 to 2: real rule 0.82 to 0.88,
+    # gaps 0.47 to 0.51, both 0.37 to 0.41; shared gaps 0.97 to 1.0).
+    assert couplings["independent"]["pass_share"]["real_share_error"] == couplings["shared"]["pass_share"]["real_share_error"]
+    assert all(0 < share < 1 for share in couplings["independent"]["pass_share"].values())
+    # The versions of a cell here share their reference labels, so shared errors cancel in the gaps: they pass more
+    # often, and their intervals are narrower.
+    assert couplings["shared"]["pass_share"]["platform_gap"] > couplings["independent"]["pass_share"]["platform_gap"]
+    assert 0 < couplings["shared"]["mean_gap_width"] < couplings["independent"]["mean_gap_width"]
+    # This model's own errors were drawn version by version, so its gap intervals are about as wide as the independent
+    # coupling's (0.028 to 0.029 against 0.029, the shared ones 0.008): the widths show which bound a model is near.
+    model_width = result["pools"]["synthetic-test"]["mean_gap_width"]
+    assert abs(model_width - couplings["independent"]["mean_gap_width"]) < abs(model_width - couplings["shared"]["mean_gap_width"])
+    # The model's width is the mean over its 60 reported gap intervals.
+    reported = [gap["high"] - gap["low"] for labels in result["pools"]["synthetic-test"]["gaps"].values()
+                for pairs in labels.values() for gap in pairs.values()]
+    assert len(reported) == 60 and model_width == pytest.approx(sum(reported) / 60)
     # It simulates the measured disagreement rate of each head, pool and platform.
     assert unbiased["disagreement"]["real-test"] == {
         "chatgpt": {head: pytest.approx(1 - head_of(result, "real-test", head)["accuracy"])
@@ -542,9 +677,10 @@ def test_the_unbiased_pass_probability_is_reproducible_and_between_0_and_1(monke
         p: {head: pytest.approx(1 - head_of(result, "synthetic-test", head, p)["accuracy"])
             for head in model_file.CLASSIFIERS} for p in PLATFORMS}
     # Seeded: the same seed gives the same result, another seed other draws.
+    monkeypatch.setattr(evaluate, "_unbiased", draw)
     assert evaluate.evaluate(path, n_boot=100) == result
     other = evaluate.evaluate(path, n_boot=100, seed=1)
-    assert other["unbiased"]["pass_share"] != shares
+    assert other["unbiased"]["couplings"] != couplings
     assert other["pools"]["real-test"]["overall"] != result["pools"]["real-test"]["overall"]
 
 
@@ -577,6 +713,9 @@ def test_the_report_holds_aggregates_only_and_its_json_no_nan(monkeypatch, tmp_p
         assert "\u2014" not in text and "\u2013" not in text
     report = (tmp_path / "out" / "report.md").read_text(encoding="utf-8")
     assert report.startswith("# Classifier v1 on the test pools\n\nv1 fails the bar")
+    # The simulation under both couplings, next to the model's own gap intervals.
+    assert "| independently (lower bound) |" in report and "| together (upper bound) |" in report
+    assert "The model's own 60 platform-gap intervals are" in report and "real-test resamples its 5 users" in report
     # A result holding NaN is refused, and nothing is written.
     result["pools"]["real-test"]["overall"]["heads"]["intent"]["accuracy"] = float("nan")
     with pytest.raises(ValueError):
@@ -600,7 +739,11 @@ def test_model_eval_prints_the_verdict_and_writes_the_report_under_its_version(m
     assert out.startswith("v7 passes the bar.\n")
     for row in evaluate.bar_rows(metrics):
         assert row[0] in out
-    assert "passes both interval rules in 100.0% of 10 simulated runs" in out
+    assert ("Unbiased model, 10 runs of 50 resamples (real-test share errors / platform gaps / both, then whether both "
+            "reach 80%): independent draws 100.0% / 100.0% / 100.0%, met; draws shared within a cell 100.0% / 100.0% / "
+            "100.0%, met.\n") in out
+    assert ("Mean width of the 60 platform-gap intervals: the model 0.0 points; unbiased with independent draws 0.0, "
+            "with draws shared within a cell 0.0.\n") in out
     assert out.endswith(f"Wrote {folder / 'report.md'}, metrics.json and confusion.json.\n")
     # The same file again writes the same report: evaluation is seeded.
     before = {p.name: p.read_bytes() for p in folder.iterdir()}

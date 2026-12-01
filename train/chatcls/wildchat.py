@@ -131,6 +131,17 @@ def _turn(conversation_hash: str, turn: dict) -> Turn:
     return Turn(role, text)
 
 
+def user_of(item: Item) -> str:
+    """The user of a WildChat item: the hashed_ip that sample_items puts in its meta. Training's dev split and the test
+    pools' resamples keep a user's items together by it. Raises ValueError for an item with no hashed_ip, which
+    sample_items always sets, so its pool is broken."""
+    ip = item.meta.get("hashed_ip") if isinstance(item.meta, dict) else None
+    if not isinstance(ip, str) or not ip:
+        raise ValueError(f"WildChat item {item.item_id} has no hashed_ip, so its user's items cannot be kept together; "
+                         "wildchat.sample_items always sets one, so the pool is broken")
+    return ip
+
+
 def split_pools(sampled: Sequence[tuple[str, Item]], n_test: int, n_train: int, seed: int,
                 per_ip_cap: int = 2) -> tuple[list[Item], list[Item]]:
     """A test pool of n_test items and a train pool of n_train items with no hashed_ip in both.

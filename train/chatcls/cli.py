@@ -319,7 +319,7 @@ def _model_eval(args: argparse.Namespace) -> None:
     print(evaluate.verdict(result))
     for what, needs, found, holds in evaluate.bar_rows(result):
         print(f"  {what}: {found}; needs {needs}. {'Holds' if holds else 'Fails'}.")
-    print(evaluate.unbiased_line(result["unbiased"]))
+    print("\n".join(evaluate.unbiased_lines(result)))
     counts = [(name, pool["counts"]) for name, pool in result["pools"].items()]
     print("Evaluated: " + "; ".join(f"{name} {c['evaluated']:,} of {c['items']:,} items ({c['set_aside'] + c['set_aside_by_cell']:,} "
                                     f"set aside, {c['unlabelled']:,} unlabelled)" for name, c in counts) + ".")

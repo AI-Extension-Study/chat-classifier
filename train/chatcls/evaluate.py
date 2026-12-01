@@ -9,11 +9,12 @@ writes it: cells-test for synthetic-test), or when the item has no first label. 
 set-asides are a selection on a frozen sample.
 
 A label's share error is its share under the model minus its share under the reference labels. Its 90% interval is
-the 5th to the 95th percentile of the statistic over n_boot bootstrap resamples: real-test resamples items (one message
-per WildChat conversation), synthetic-test resamples cells, each with all its platform versions. On a platform, a share
-is taken over that platform's items in the resample, so a cell that lacks a platform still counts for the others, and a
-bias that is the same on every platform leaves every platform gap at zero in every resample. The gap of a pair "p-q" is
-the share error on p minus the share error on q.
+the 5th to the 95th percentile of the statistic over n_boot bootstrap resamples: real-test resamples users (a WildChat
+item's hashed_ip, wildchat.user_of), each with all its items, since real-test allows two items per user and they are
+not independent; synthetic-test resamples cells, each with all its platform versions. On a platform, a share is taken
+over that platform's items in the resample, so a cell that lacks a platform still counts for the others, and a bias
+that is the same on every platform leaves every platform gap at zero in every resample. The gap of a pair "p-q" is the
+share error on p minus the share error on q.
 
 The bar (BAR), rule by rule:
     real_share_error   on real-test, every label's share error has its interval within +-3 points (10 labels);
@@ -26,13 +27,19 @@ The bar (BAR), rule by rule:
 An interval lies within +-x when both its ends lie in [-x, x]; one that cannot be computed does not. Joint shares of
 topic group by intent are reported, not gated.
 
-The chance that an unbiased model passes the two interval rules is simulated. Within each pool, platform and head, d
-is the model's measured disagreement rate with the reference labels and p the reference label shares. A run replaces
-each item's reference label, with probability r = min(1, d / (1 - sum p^2)), by a label drawn from p, its own label
-included: every expected share is then the reference share, and the expected disagreement is d. Each of SIM_RUNS runs
-checks both rules with SIM_BOOT resamples. Kappa follows from d, and the size is fixed, so neither is simulated. The
-draws are independent across a cell's platform versions, so a simulated error never repeats across them, as a real
-model's error may.
+The chance that an unbiased model passes the two interval rules is simulated, as a diagnostic of the test sets' size;
+the verdict is the model's alone. Within each pool, platform and head, d is the model's measured disagreement rate with
+the reference labels and p the reference label shares. A run replaces an item's reference label where a uniform u is
+below r = min(1, d / (1 - sum p^2)), by the label at a uniform v of p's inverse CDF, its own label included: every
+expected share is then the reference share, and the expected disagreement is d. Each of SIM_RUNS runs checks both rules
+with SIM_BOOT resamples. Kappa follows from d, and the size is fixed, so neither is simulated.
+
+synthetic-test is simulated under two couplings of a cell's platform versions (COUPLINGS), with the same marginal for
+every version. "independent": each version draws its own u and v, so errors never cancel in a gap; the lower bound.
+"shared": a cell draws one u and one v per head, which all its versions use, so errors cancel in a gap wherever the
+versions' reference labels agree, as the spec's sizing guide assumed; the upper bound. real-test has no cells and is
+drawn once a run for both. Each coupling reports its pass shares and its mean gap interval width, which reads against
+the model's own (mean_gap_width in synthetic-test's results).
 
 An undefined metric (the precision of a label never predicted, a kappa of one class against itself) is None, so the
 JSON files hold null, never NaN.
@@ -47,7 +54,7 @@ from pathlib import Path
 
 import numpy as np
 
-from chatcls import model_file, store, train_model, workflow
+from chatcls import model_file, store, train_model, wildchat, workflow
 from chatcls.gen_replies import cell_id_of
 from chatcls.stats import cohen_kappa
 from chatcls.store import LabelRecord
@@ -56,7 +63,9 @@ from chatcls.taxonomy import PLATFORMS, REPO_ROOT
 BAR = {"real_share_error": 0.03, "platform_gap": 0.05, "kappa": {"intent": 0.60, "topic_group": 0.47},
        "max_bytes": train_model.MAX_BYTES}
 # The frozen test pools, and what a bootstrap resample draws from each.
-TEST_POOLS = {"real-test": "item", "synthetic-test": "cell"}
+TEST_POOLS = {"real-test": "user", "synthetic-test": "cell"}
+# How a cell's platform versions draw their errors in the unbiased simulation: the lower and the upper bound.
+COUPLINGS = ("independent", "shared")
 HEADS = model_file.CLASSIFIERS
 PAIRS = tuple(itertools.combinations(range(len(PLATFORMS)), 2))      # as indexes into PLATFORMS
 LOW, HIGH = 5, 95                  # the percentiles that bound a 90% interval
@@ -158,7 +167,7 @@ def _load(name: str, model: model_file.ModelFile, first: dict[str, LabelRecord],
                           if phase["kind"] == "label" and name in phase["pools"]), (None, None))
     items = store.read_pool(name)
     own, own_cells = aside.get(name, {}), (aside.get(cells, {}) if cells else {})
-    counts = {"items": len(items), "evaluated": 0, "set_aside": 0, "cells_pool": cells,
+    counts = {"items": len(items), "evaluated": 0, "units": 0, "set_aside": 0, "cells_pool": cells,
               "cells_set_aside": len(own_cells), "set_aside_by_cell": 0, "unlabelled": 0,
               "first_labels": sum(item.item_id in first for item in items), "label_phase": phase,
               "label_target": target}
@@ -182,8 +191,9 @@ def _load(name: str, model: model_file.ModelFile, first: dict[str, LabelRecord],
             raise ValueError(f"{name}: {len(lost)} items, {', '.join(lost[:3])} first, have no cell in their id "
                              "(syn-<cell>-<platform>), so a resample could not keep a cell's versions together")
     else:
-        keys = [item.item_id for item in kept]
+        keys = [wildchat.user_of(item) for item in kept]
     units = {key: k for k, key in enumerate(dict.fromkeys(keys))}       # in pool order
+    counts["units"] = len(units)
     predicted = model.predict_many(kept)
     reference, codes, repeat = {}, {}, {}
     for head, labels in HEADS.items():
@@ -224,6 +234,7 @@ def _score(pool: _Pool, n_boot: int, rng: np.random.Generator) -> tuple[dict, di
                                         for p, (i, j) in enumerate(PAIRS)}
                                 for label in labels for c in [_SINGLE.index((head, label))]}
                          for head, labels in HEADS.items()}
+        found["mean_gap_width"] = _mean_width(low[:, :len(_SINGLE)], high[:, :len(_SINGLE)])
     return found, confusion
 
 
@@ -377,55 +388,106 @@ def _interval_rule(rule: str, pool: str, found: list[tuple[dict, dict]]) -> dict
 # The unbiased model
 
 def _unbiased_pass(pools: dict[str, _Pool], rng: np.random.Generator) -> dict:
-    """The share of SIM_RUNS runs of an unbiased model that pass each interval rule, and both."""
-    plan, disagreement = [], {}
-    for name, pool in pools.items():
-        for code, platform in enumerate(PLATFORMS):
-            mask = pool.platform == code
-            if not mask.any():
-                continue
-            for head, labels in HEADS.items():
-                reference = pool.reference[head][mask]
-                d = float(np.mean(pool.predicted[head][mask] != reference))
-                plan.append((name, head, mask, d, np.bincount(reference, minlength=len(labels)) / len(reference)))
-                disagreement.setdefault(name, {}).setdefault(platform, {})[head] = d
-    held = np.zeros((SIM_RUNS, 2), dtype=bool)
+    """The share of SIM_RUNS runs of an unbiased model that pass each interval rule, and both, under each coupling of
+    COUPLINGS, with the mean width of the simulated gap intervals."""
+    real, synthetic = pools["real-test"], pools["synthetic-test"]
+    plans = {name: _plan(pool) for name, pool in pools.items()}
+    held = {coupling: np.zeros((SIM_RUNS, 2), dtype=bool) for coupling in COUPLINGS}
+    widths: dict[str, list] = {coupling: [] for coupling in COUPLINGS}
     for run in range(SIM_RUNS):
-        simulated = {name: {head: pool.reference[head].copy() for head in HEADS} for name, pool in pools.items()}
-        for name, head, mask, d, shares in plan:
-            simulated[name][head][mask] = _unbiased(pools[name].reference[head][mask], d, shares, rng)
-        held[run] = _interval_rules_hold(pools, simulated, SIM_BOOT, rng)
-    shares = {"real_share_error": float(held[:, 0].mean()), "platform_gap": float(held[:, 1].mean()),
-              "both": float(held.all(axis=1).mean())}
+        # One real-test draw and one set of cell resamples serve both couplings, so that within a run they differ only
+        # in how a cell's versions draw.
+        low, high = _real_intervals(real, _simulate(real, plans["real-test"], "independent", rng),
+                                    _resample(rng, real.n_units, SIM_BOOT))
+        real_holds = all(_within(lo, hi, BAR["real_share_error"]) for lo, hi in zip(low, high))
+        counts = _resample(rng, synthetic.n_units, SIM_BOOT)
+        for coupling in COUPLINGS:
+            low, high = _gap_intervals(synthetic, _simulate(synthetic, plans["synthetic-test"], coupling, rng), counts)
+            held[coupling][run] = (real_holds,
+                                   all(_within(lo, hi, BAR["platform_gap"]) for lo, hi in zip(low.ravel(), high.ravel())))
+            widths[coupling].append(_mean_width(low, high))
+    couplings = {}
+    for coupling in COUPLINGS:
+        shares = {"real_share_error": float(held[coupling][:, 0].mean()),
+                  "platform_gap": float(held[coupling][:, 1].mean()), "both": float(held[coupling].all(axis=1).mean())}
+        defined = [width for width in widths[coupling] if width is not None]
+        couplings[coupling] = {"pass_share": shares, "meets_target": shares["both"] >= PASS_TARGET,
+                               "mean_gap_width": sum(defined) / len(defined) if defined else None}
+    disagreement: dict = {}
+    for name, plan in plans.items():
+        for head, groups in plan.items():
+            for code, _, d, _ in groups:
+                disagreement.setdefault(name, {}).setdefault(PLATFORMS[code], {})[head] = d
     return {"runs": SIM_RUNS, "resamples": SIM_BOOT, "target": PASS_TARGET, "disagreement": disagreement,
-            "pass_share": shares, "meets_target": shares["both"] >= PASS_TARGET}
+            "couplings": couplings}
 
 
-def _unbiased(reference: np.ndarray, d: float, shares: np.ndarray, rng: np.random.Generator) -> np.ndarray:
-    """reference, each label replaced with probability r = min(1, d / (1 - sum shares^2)) by a label drawn from
-    shares, its own label included: a model with no bias whose expected disagreement with reference is d (at most
+def _plan(pool: _Pool) -> dict[str, list[tuple[int, np.ndarray, float, np.ndarray]]]:
+    """For each head, the platforms the pool's items are on, in PLATFORMS order, each as (its index in PLATFORMS, its
+    items' mask, d, p): the model's disagreement rate with the reference labels there, and the reference shares."""
+    plan: dict = {}
+    for head, labels in HEADS.items():
+        plan[head] = []
+        for code in range(len(PLATFORMS)):
+            mask = pool.platform == code
+            if mask.any():
+                reference = pool.reference[head][mask]
+                plan[head].append((code, mask, float(np.mean(pool.predicted[head][mask] != reference)),
+                                   np.bincount(reference, minlength=len(labels)) / len(reference)))
+    return plan
+
+
+def _simulate(pool: _Pool, plan: dict, coupling: str, rng: np.random.Generator) -> dict[str, np.ndarray]:
+    """One run's unbiased predictions for the pool's items, by head (plan as _plan gives it). "independent": each item
+    draws its own u and v. "shared": each unit (a cell) draws one u and one v per head, which all its items use."""
+    if coupling not in COUPLINGS:
+        raise ValueError(f"coupling {coupling!r}: one of {', '.join(COUPLINGS)}")
+    simulated = {}
+    for head in HEADS:
+        codes = pool.reference[head].copy()
+        if coupling == "shared":
+            u, v = rng.random(pool.n_units), rng.random(pool.n_units)
+        for _, mask, d, shares in plan[head]:
+            if coupling == "shared":
+                own_u, own_v = u[pool.unit[mask]], v[pool.unit[mask]]
+            else:
+                own_u, own_v = rng.random(int(mask.sum())), rng.random(int(mask.sum()))
+            codes[mask] = _unbiased(pool.reference[head][mask], d, shares, own_u, own_v)
+        simulated[head] = codes
+    return simulated
+
+
+def _unbiased(reference: np.ndarray, d: float, shares: np.ndarray, u: np.ndarray, v: np.ndarray) -> np.ndarray:
+    """reference, each label replaced where u is below r = min(1, d / (1 - sum shares^2)) by the label at v of shares'
+    inverse CDF (labels in HEADS order), its own label included. With u and v uniform this is a model with no bias:
+    every expected share is the reference share, and the expected disagreement with reference is d (at most
     1 - sum shares^2, where r reaches 1)."""
     spread = 1.0 - float(np.sum(np.square(shares)))     # the chance that a draw from shares differs from another
     r = 0.0 if spread <= 0 else min(1.0, d / spread)
-    replaced = rng.random(len(reference)) < r
-    drawn = rng.choice(len(shares), size=len(reference), p=shares)
-    return np.where(replaced, drawn, reference)
+    # A v at or past the last cumulative share (which float rounding can put below 1) takes the last label with a
+    # share, so a label with no share is never drawn.
+    drawn = np.minimum(np.searchsorted(np.cumsum(shares), v, side="right"), np.flatnonzero(shares > 0)[-1])
+    return np.where(u < r, drawn, reference)
 
 
-def _interval_rules_hold(pools: dict[str, _Pool], predicted: dict[str, dict[str, np.ndarray]], n_boot: int,
-                         rng: np.random.Generator) -> tuple[bool, bool]:
-    """Whether the real share error rule and the platform gap rule hold for these predictions (pool to head to
-    codes), with n_boot resamples; the same computation as the reported intervals, without the joint columns."""
-    real, synthetic = pools["real-test"], pools["synthetic-test"]
-    boot, _ = _share_errors(real, _differences(real, predicted["real-test"], joint=False),
-                            _resample(rng, real.n_units, n_boot))
-    low, high = _intervals(boot)
-    real_holds = all(_within(lo, hi, BAR["real_share_error"]) for lo, hi in zip(low, high))
-    _, boot = _share_errors(synthetic, _differences(synthetic, predicted["synthetic-test"], joint=False),
-                            _resample(rng, synthetic.n_units, n_boot))
-    low, high = _intervals(_gaps(boot).transpose(1, 0, 2))
-    gaps_hold = all(_within(lo, hi, BAR["platform_gap"]) for lo, hi in zip(low.ravel(), high.ravel()))
-    return real_holds, gaps_hold
+def _real_intervals(pool: _Pool, predicted: dict[str, np.ndarray], counts: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """The intervals of the pool's share errors over all its items, for these predictions (head to codes) and these
+    resamples: low and high, one per label of _SINGLE."""
+    boot, _ = _share_errors(pool, _differences(pool, predicted, joint=False), counts)
+    return _intervals(boot)
+
+
+def _gap_intervals(pool: _Pool, predicted: dict[str, np.ndarray], counts: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """The intervals of a pool's platform gaps, for these predictions and these resamples: low and high, each
+    [len(PAIRS), len(_SINGLE)]."""
+    _, by_group = _share_errors(pool, _differences(pool, predicted, joint=False), counts)
+    return _intervals(_gaps(by_group).transpose(1, 0, 2))
+
+
+def _mean_width(low: np.ndarray, high: np.ndarray) -> float | None:
+    """The mean width of the intervals whose ends are defined; None when none is."""
+    widths = (high - low)[~(np.isnan(low) | np.isnan(high))]
+    return float(widths.mean()) if widths.size else None
 
 
 # The report
@@ -472,12 +534,38 @@ def bar_rows(result: dict) -> list[tuple[str, str, str, bool]]:
     return rows
 
 
-def unbiased_line(unbiased: dict) -> str:
-    shares = unbiased["pass_share"]
-    return (f"An unbiased model at the measured disagreement rates passes both interval rules in {shares['both']:.1%} "
-            f"of {unbiased['runs']} simulated runs of {unbiased['resamples']} resamples each (real-test share errors "
-            f"{shares['real_share_error']:.1%}, platform gaps {shares['platform_gap']:.1%}). The test sets were sized for "
-            f"at least {unbiased['target']:.0%}: {'met' if unbiased['meets_target'] else 'not met'}.")
+# How the report (first) and the CLI (second) name each coupling.
+_COUPLING_NAMES = {"independent": ("independently (lower bound)", "independent draws"),
+                   "shared": ("together (upper bound)", "draws shared within a cell")}
+
+
+def unbiased_lines(result: dict) -> list[str]:
+    """The unbiased simulation in two lines, for the CLI: each coupling's pass shares, then the mean gap widths."""
+    found = result["unbiased"]
+    shares = [f"{_COUPLING_NAMES[coupling][1]} {_percent(share['real_share_error'])} / {_percent(share['platform_gap'])} "
+              f"/ {_percent(share['both'])}, {'met' if values['meets_target'] else 'not met'}"
+              for coupling, values in found["couplings"].items() for share in [values["pass_share"]]]
+    widths = [f"with {_COUPLING_NAMES[coupling][1]} {_points(values['mean_gap_width'])}"
+              for coupling, values in found["couplings"].items()]
+    return [f"Unbiased model, {found['runs']} runs of {found['resamples']} resamples (real-test share errors / platform "
+            f"gaps / both, then whether both reach {found['target']:.0%}): {'; '.join(shares)}.",
+            f"Mean width of the {len(_SINGLE) * len(PAIRS)} platform-gap intervals: the model "
+            f"{_points(result['pools']['synthetic-test']['mean_gap_width'])} points; unbiased {', '.join(widths)}."]
+
+
+def _unbiased_section(result: dict) -> list[str]:
+    found = result["unbiased"]
+    rows = [[_COUPLING_NAMES[coupling][0], _percent(share["real_share_error"]), _percent(share["platform_gap"]),
+             _percent(share["both"]), "yes" if values["meets_target"] else "no", _width(values["mean_gap_width"])]
+            for coupling, values in found["couplings"].items() for share in [values["pass_share"]]]
+    return [f"A model with no bias, at the measured disagreement rates, was simulated in {found['runs']} runs of "
+            f"{found['resamples']} resamples each, to show whether the test sets are large enough for such a model to "
+            "pass; the verdict above is the model's alone. A cell's platform versions draw the simulated errors either "
+            "independently or together, which bound what a real model's errors do:", "",
+            *_table(["A cell's versions draw their errors", "Real-test share errors", "Platform gaps", "Both",
+                     f"Both in at least {found['target']:.0%}", "Mean gap interval width"], rows), "",
+            f"The model's own {len(_SINGLE) * len(PAIRS)} platform-gap intervals are "
+            f"{_width(result['pools']['synthetic-test']['mean_gap_width'])} wide on average.", ""]
 
 
 def _worst(rule: dict) -> str:
@@ -494,15 +582,21 @@ def _markdown(result: dict) -> str:
     lines = [f"# Classifier v{model['classifier_version']} on the test pools", "", verdict(result), "",
              f"Model file `{model['file']}`: base {model['base']}, {model['bytes']:,} bytes, sha256 {model['sha256']}. "
              f"Reference labels: each item's first label. Intervals: the {LOW}th to {HIGH}th percentile of "
-             f"{result['n_boot']:,} bootstrap resamples (seed {result['seed']}); real-test resamples items, synthetic-test "
-             "resamples cells with all their platform versions. Shares and share errors are in percentage points.", "",
+             f"{result['n_boot']:,} bootstrap resamples (seed {result['seed']}); {_units(result)}, each with all its "
+             "evaluated items. Shares and share errors are in percentage points.", "",
              "## The bar", "",
              *_table(["Rule", "Needs", "Found", "Holds"],
                      [[what, needs, found, "yes" if holds else "no"] for what, needs, found, holds in bar_rows(result)]),
-             "", unbiased_line(result["unbiased"]), "", *_items(result)]
+             "", *_unbiased_section(result), *_items(result)]
     for head in HEADS:
         lines += _head(result, head)
     return "\n".join(lines + _joint(result)) + "\n"
+
+
+def _units(result: dict) -> str:
+    """What each pool's resamples draw: "real-test resamples its 2,123 users and synthetic-test its 1,000 cells"."""
+    return " and ".join(f"{name} {'resamples its ' if k == 0 else 'its '}{_count(pool['counts']['units'], pool['unit'])}"
+                        for k, (name, pool) in enumerate(result["pools"].items()))
 
 
 def _items(result: dict) -> list[str]:
@@ -613,6 +707,10 @@ def _interval_text(interval: dict) -> str:
     if interval["low"] is None or interval["high"] is None:
         return _signed(interval["estimate"])
     return f"{_signed(interval['estimate'])} [{_signed(interval['low'])}, {_signed(interval['high'])}]"
+
+
+def _width(x: float | None) -> str:
+    return "n/a" if x is None else f"{100 * x:.1f} points"
 
 
 def _percent(x: float | None) -> str:
