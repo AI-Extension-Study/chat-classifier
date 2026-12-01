@@ -79,7 +79,7 @@ Rules the tests pin:
 - [ ] **Step 1: Write the failing tests** (toy base from Task 1's helpers, moved to `tests/helpers.py`):
   - `test_quantization_is_per_row_and_round_trips_within_half_a_step`: `abs(dequantize(*quantize(v)) - v) <= scale/2 + 1e-7` row by row; an all-zero row stays zero.
   - `test_pool_is_the_normalized_mean_of_token_rows_and_zero_for_no_tokens`: exact values on a 2-token text; `pool([""])` is all zeros and has no NaN.
-  - `test_features_use_the_last_turn_as_target_and_at_most_ten_turns_of_context_cut_as_labelled`: a 13-turn item uses only turns 2 to 12 as context; a 6,000-character assistant turn is pooled from its first 1,500 characters (`_shown_text`).
+  - `test_features_use_the_last_turn_as_target_and_at_most_ten_turns_of_context_cut_as_labelled`: a 13-turn item uses only the 10 turns before the target as context (turns 3 to 12, counting from 1); a 6,000-character assistant turn is pooled from its first 1,500 characters (`_shown_text`).
   - `test_the_scalars_are_log_words_and_log_user_turns_before`: exact values for a 3-word target after two user turns.
 - [ ] **Step 2: Run them** (fail: no module), **Step 3: implement**, **Step 4: run them and the suite** (pass), **Step 5: commit.**
 
@@ -119,7 +119,7 @@ Rules the tests pin:
 - Heads: `sklearn.linear_model.LogisticRegression(C=C, max_iter=5000)` (multinomial with lbfgs), no `class_weight`; scalars standardized with the training rows' mean and std before fitting.
 - C: the best dev κ for each head over `C_GRID`; a tie goes to the smaller C.
 - Learning curve: dev κ when training on seeded random subsets of 400, 800, 1,600 items and on all training items; the report gives the κ gain of the last doubling (the spec's stopping rule: more labels when doubling raises κ by 0.01 or more).
-- Base: for each candidate that passed Task 1, the mean of the two heads' dev κ (each at its chosen C); the best wins, but a smaller candidate within 0.01 of it wins instead; a candidate whose file would pass 10 MB is out unless pruning brings it under (prune only then: keep the tokens seen in the training items plus the tokenizer's special tokens, and say so in the report).
+- Base: for each candidate that passed Task 1, the mean of the two heads' dev κ (each at its chosen C); the best wins, but a smaller candidate within 0.01 of it wins instead; a candidate whose file would pass 10 MB is dropped, with the reason in the report (vocabulary pruning is not built in this plan).
 - `build` refits each head on train plus dev at its chosen C and writes the file.
 
 - [ ] **Step 1: Write the failing tests** (toy pools and labels through `monkeypatch` of `store.read_pool`, `store.read_labels`, `workflow.set_aside`, as `test_relabel.py` does):
