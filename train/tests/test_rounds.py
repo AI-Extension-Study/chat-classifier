@@ -1,6 +1,6 @@
 # test_rounds.py  (conftest.py points CHATCLS_DATA at tmp_path and CHATCLS_BATCHING at helpers.BATCHING;
 # each test writes its own phases file)
-import dataclasses, json, re
+import dataclasses, hashlib, json, re
 import pytest
 from chatcls import cli, rounds, store, taxonomy as t, workflow
 from chatcls.cells import cell_to_dict
@@ -127,6 +127,25 @@ def test_an_export_with_no_import_since_the_last_one_is_waiting_on_an_import(sma
     assert capsys.readouterr().out == ("Nothing to export: the 5 batches of round 1 are waiting on an import "
                                        "(./bin/paste import FILE).\n")
 
+def test_one_export_takes_a_repeat_that_falls_due_while_it_runs(tmp_path, monkeypatch):
+    # The review's probe. The repeat gap counts label batch numbers, so label-test's batches make label-train's repeat
+    # due after label-train's turn has passed; the export goes over the phases again until a pass makes nothing.
+    use_phases(tmp_path, monkeypatch, LABEL_REAL, GEN_TEST,
+               {"name": "label-test", "kind": "label", "pools": {"synthetic-test": "all"}})
+    pool = items(4)
+    (rid,) = store.repeat_set(pool)
+    store.freeze_pool("real-train", sorted(pool, key=lambda item: item.item_id == rid))   # rid last, so in L0002
+    store.freeze_records("cells-test", [cell_to_dict(c) for c in cells(2, "t")])
+    use_batching(tmp_path / "batching.json", monkeypatch, max_label_items=2)
+    assert round_ids(rounds.export()["folder"]) == ["G0001", "L0001", "L0002"]
+    # L0001 comes back absent, so real-train's target is not met and rid's repeat waits 3 batches after L0002.
+    rounds.import_file(write_file(tmp_path, "r1.txt", gen_reply("G0001"), label_reply("L0002")))
+    out = rounds.export()             # L0001 again, synthetic-test in L0003 to L0006, and rid's repeat in L0007
+    made = {b: store.load_manifest(b) for b in round_ids(out["folder"])}
+    assert list(made) == ["L0001", "L0003", "L0004", "L0005", "L0006", "L0007"]
+    assert (made["L0007"]["item_ids"], made["L0007"]["repeat_ids"]) == ([rid], [rid])
+    assert rounds.export()["waiting"] == {2: list(made)}            # so no third round with only the repeat
+
 def test_open_batches_go_again_unchanged_and_one_refused_at_two_imports_is_abandoned(tmp_path, monkeypatch):
     use_phases(tmp_path, monkeypatch, LABEL_REAL)
     store.freeze_pool("real-train", items(6))
@@ -153,7 +172,7 @@ def test_a_bare_refused_line_at_two_imports_abandons_the_batch(tmp_path, monkeyp
     store.freeze_pool("real-train", items(3))
     rounds.export()
     for k, abandoned, again in ((1, [], ["L0001"]), (2, ["L0001"], ["L0002"])):
-        out = rounds.import_file(write_file(tmp_path, f"r{k}.txt", "REFUSED,L0001"))
+        out = rounds.import_file(write_file(tmp_path, f"r{k}.txt", f"Take {k}.", "REFUSED,L0001"))
         assert [(o["batch_id"], o["outcome"]) for o in out["outcomes"]] == [("L0001", "chatbot_refused")]
         out = rounds.export()
         assert (out["abandoned"], round_ids(out["folder"])) == (abandoned, again)
@@ -194,24 +213,26 @@ def test_a_numbered_refused_line_sets_a_generator_cell_aside(tmp_path, monkeypat
     out = rounds.export()
     assert round_ids(out["folder"]) == ["G0003"] and store.load_manifest("G0003")["cell_ids"] == ["c0001"]
 
-def test_a_numbered_refused_line_that_cannot_apply_changes_nothing(tmp_path, monkeypatch, capsys):
+def test_a_numbered_refused_line_that_cannot_apply_counts_as_a_bare_one(tmp_path, monkeypatch, capsys):
     use_phases(tmp_path, monkeypatch, LABEL_REAL)
     store.freeze_pool("real-train", items(3))
     rounds.export()                                                  # L0001: wc00-wc02
-    for k in (1, 2):
-        path = write_file(tmp_path, f"r{k}.txt", "REFUSED,L0001,9", "REFUSED,L0001,item 2", "REFUSED,L0001,0")
-        assert cli.main(["import", str(path)]) == 0
-        assert capsys.readouterr().out.splitlines()[2:] == [
-            "L0001: its REFUSED lines changed nothing; still open, so in the next export.",
-            "  REFUSED,L0001,9: L0001 has 3 items, numbered 1 to 3; there is no 9.",
-            "  REFUSED,L0001,item 2: 'item 2' is not a number.",
-            "  REFUSED,L0001,0: L0001 has 3 items, numbered 1 to 3; there is no 0.",
-            "Totals: 0 stored, 0 refused, 0 refused by the chatbot, 0 exported but absent from the file, 0 unknown ids, "
-            "1 named by REFUSED lines that changed nothing (L0001)."]
-        out = rounds.export()                                        # never counted as a refusal
-        assert (out["abandoned"], round_ids(out["folder"])) == ([], ["L0001"])
-    assert workflow.set_aside() == {} and store.read_set_aside() == [] and store.open_batches() == ["L0001"]
-    assert events("import")[-1]["unchanged"] == ["L0001"] and events("import")[-1]["chatbot_refused"] == []
+    path = write_file(tmp_path, "r1.txt", "REFUSED,L0001,9", "REFUSED,L0001,item 2", "REFUSED,L0001,0")
+    assert cli.main(["import", str(path)]) == 0
+    assert capsys.readouterr().out.splitlines()[2:] == [
+        "L0001: the chatbot refused it (a REFUSED line); still open, so in the next export.",
+        "  REFUSED,L0001,9: L0001 has 3 items, numbered 1 to 3; there is no 9; it sets nothing aside.",
+        "  REFUSED,L0001,item 2: 'item 2' is not a number; it sets nothing aside.",
+        "  REFUSED,L0001,0: L0001 has 3 items, numbered 1 to 3; there is no 0; it sets nothing aside.",
+        "Totals: 0 stored, 0 refused, 1 refused by the chatbot, 0 exported but absent from the file, 0 unknown ids."]
+    assert events("import")[0]["chatbot_refused"] == ["L0001"]
+    out = rounds.export()                                            # one refusal so far
+    assert (out["abandoned"], round_ids(out["folder"])) == ([], ["L0001"])
+    rounds.import_file(write_file(tmp_path, "r2.txt", "REFUSED,L0001,7"))
+    out = rounds.export()                                            # the second: abandoned, nothing set aside
+    assert (out["abandoned"], round_ids(out["folder"])) == (["L0001"], ["L0002"])
+    assert workflow.set_aside() == {} and store.read_set_aside() == []
+    assert store.load_manifest("L0002")["item_ids"] == store.load_manifest("L0001")["item_ids"]
 
 def test_nothing_to_export_once_every_phase_is_complete(tmp_path, monkeypatch, capsys):
     use_phases(tmp_path, monkeypatch, LABEL_REAL)
@@ -279,10 +300,71 @@ def test_import_one_file_with_noise_copies_an_unknown_id_and_a_missing_batch(tmp
     assert (replies / "L0001.txt").read_bytes() == ("BATCH,L0001\n" + good + "\n```\n").replace("\n", "\r\n").encode()
     (event,) = events("import")
     assert event.pop("at") and event == {
-        "event": "import", "file": str(path), "copy": str(copy), "labeller": MODEL,
+        "event": "import", "file": str(path), "copy": str(copy), "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+        "labeller": MODEL, "counts": True,
         "stored": ["G0001", "L0001", "L0003"], "refused": {}, "not_stored": {}, "chatbot_refused": ["L0002"],
-        "set_aside": {}, "unchanged": [], "notes": {}, "absent": ["L0004"], "unknown": ["L0042"], "closed": [],
-        "abandoned": []}
+        "set_aside": {}, "notes": {}, "absent": ["L0004"], "unknown": ["L0042"], "closed": [], "abandoned": []}
+
+def test_the_same_file_imported_again_is_refused(tmp_path, monkeypatch):
+    use_phases(tmp_path, monkeypatch, LABEL_REAL)
+    store.freeze_pool("real-train", items(3))
+    rounds.export()
+    path = write_file(tmp_path, "r1.txt", label_reply("L0001", rows=1))     # refused: rows stop at 1 of 3
+    rounds.import_file(path)
+    (event,) = events("import")
+    assert event["sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
+    again = tmp_path / "copy-of-r1.txt"                                     # the same bytes under another name
+    again.write_bytes(path.read_bytes())
+    with pytest.raises(ValueError) as refused:
+        rounds.import_file(again)
+    assert str(refused.value) == (f"{again} was imported already, at {event['at']} (kept as {event['copy']}): "
+                                  "importing it again would count it twice")
+    assert len(events("import")) == 1 and len(list((tmp_path / "imports").iterdir())) == 1
+    assert rounds.export()["abandoned"] == []                               # refused at one import, not two
+
+def test_an_import_that_stops_halfway_can_be_run_again(tmp_path, monkeypatch):
+    # The sha256 is logged only when an import completes.
+    use_phases(tmp_path, monkeypatch, LABEL_REAL)
+    store.freeze_pool("real-train", items(6))
+    use_batching(tmp_path / "batching.json", monkeypatch, max_label_items=3)
+    rounds.export()                                                         # L0001, L0002
+    path = write_file(tmp_path, "r1.txt", label_reply("L0001"), label_reply("L0002"))
+    real = workflow.ingest
+    def stop_at_l0002(text, labeller):
+        if text.startswith("BATCH,L0002"):
+            raise RuntimeError("stopped halfway")
+        return real(text, labeller)
+    monkeypatch.setattr(workflow, "ingest", stop_at_l0002)
+    with pytest.raises(RuntimeError):
+        rounds.import_file(path)
+    assert events("import") == [] and store.open_batches() == ["L0002"]
+    monkeypatch.setattr(workflow, "ingest", real)
+    out = rounds.import_file(path)
+    assert [(o["batch_id"], o["outcome"]) for o in out["outcomes"]] == [("L0001", "closed"), ("L0002", "stored")]
+
+def test_an_import_that_names_no_batch_out_does_not_count_as_the_round_coming_back(tmp_path, monkeypatch, capsys):
+    use_phases(tmp_path, monkeypatch, LABEL_REAL)
+    store.freeze_pool("real-train", items(6))
+    use_batching(tmp_path / "batching.json", monkeypatch, max_label_items=3)
+    rounds.export()                                                         # round 1: L0001, L0002
+    out = rounds.import_file(write_file(tmp_path, "r1.txt", label_reply("L0001"), label_reply("L0002", rows=1)))
+    assert events("import")[0]["counts"] and [o["outcome"] for o in out["outcomes"]] == ["stored", "refused"]
+    # A second file for round 1: round 1 came back already, so nothing in this file is out, and its refusal of L0002
+    # does not count.
+    rounds.import_file(write_file(tmp_path, "r1b.txt", label_reply("L0002", rows=2)))
+    assert not events("import")[1]["counts"]
+    out = rounds.export()                                                   # round 2: L0002 again, refused once
+    assert (out["abandoned"], round_ids(out["folder"])) == ([], ["L0002"])
+    # A stray file that names only a closed and an unknown batch: round 2 stays out.
+    stray = write_file(tmp_path, "stray.txt", label_reply("L0001"), "BATCH,L0042\n1,0,asking,specific_info\nEND,1")
+    assert cli.main(["import", str(stray)]) == 0
+    assert capsys.readouterr().out.splitlines()[-2:] == [
+        "Totals: 0 stored, 0 refused, 0 refused by the chatbot, 1 exported but absent from the file (still open: "
+        "L0002), 1 unknown id (L0042), 1 stored before (L0001).",
+        "This file names no batch that is out (exported since the last import that counted), so it does not count as "
+        "a round coming back: the batches out stay out, and no refusal in it counts toward abandoning."]
+    assert not events("import")[2]["counts"]
+    assert rounds.export()["waiting"] == {2: ["L0002"]}
 
 def test_a_batch_whose_every_copy_is_refused_stays_open_and_counts_once(tmp_path, monkeypatch, capsys):
     use_phases(tmp_path, monkeypatch, LABEL_REAL)
@@ -313,9 +395,9 @@ def test_when_the_last_copy_is_good_it_is_stored_and_the_others_are_left_unused(
         "  Copy 1 was left unused, since a later copy was stored."]
     assert {l.work for l in store.read_labels()} == {"work"} and not (tmp_path / "replies" / "L0001.replaced-1.txt").exists()
 
-def test_a_reply_not_stored_for_another_reason_never_counts_toward_abandoning(tmp_path, monkeypatch, capsys):
-    # After a crash between storing a label batch's labels and closing it, its reply cannot be stored again: that is
-    # no fault of the reply, so two such imports do not abandon the batch.
+def test_a_label_batch_whose_labels_an_interrupted_ingest_stored_is_to_be_abandoned(tmp_path, monkeypatch, capsys):
+    # After a crash between storing a label batch's labels and closing it, its reply cannot be stored again. That is
+    # no fault of the reply, so it never counts toward abandoning; the summary says to abandon the batch by hand.
     use_phases(tmp_path, monkeypatch, LABEL_REAL)
     store.freeze_pool("real-train", items(3))
     rounds.export()
@@ -327,10 +409,11 @@ def test_a_reply_not_stored_for_another_reason_never_counts_toward_abandoning(tm
     with pytest.raises(RuntimeError):
         workflow.ingest(label_reply("L0001"))
     for k in (1, 2):
-        assert cli.main(["import", str(write_file(tmp_path, f"r{k}.txt", label_reply("L0001")))]) == 0
-        assert capsys.readouterr().out.splitlines()[2:5] == [
-            "L0001: not stored; still open, so in the next export.",
-            "  wc00 already has a label from batch L0001.",
+        path = write_file(tmp_path, f"r{k}.txt", f"Take {k}.", label_reply("L0001"))
+        assert cli.main(["import", str(path)]) == 0
+        assert capsys.readouterr().out.splitlines()[2:4] == [
+            "L0001: its labels were stored by an ingest or import that stopped before closing it, so this reply is "
+            "not stored; abandon it (./bin/paste abandon L0001), and its labels stay.",
             "Totals: 0 stored, 0 refused, 0 refused by the chatbot, 0 exported but absent from the file, 0 unknown ids, "
             "1 not stored for another reason (L0001)."]
         assert rounds.export()["abandoned"] == []

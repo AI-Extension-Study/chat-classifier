@@ -205,21 +205,27 @@ def _import(args: argparse.Namespace) -> None:
     for outcome in out["outcomes"]:
         print("\n".join(_outcome_lines(outcome)))
     found = {kind: [o["batch_id"] for o in out["outcomes"] if o["outcome"] == kind]
-             for kind in ("stored", "refused", "not_stored", "chatbot_refused", "set_aside", "unchanged", "unknown",
-                          "closed", "abandoned")}
-    absent = f" (still open, so in the next export: {', '.join(out['absent'])})" if out["absent"] else ""
+             for kind in ("stored", "refused", "not_stored", "chatbot_refused", "set_aside", "unknown", "closed",
+                          "abandoned")}
+    # After an import that counts, every batch still open goes in the next export; after one that does
+    # not, the batches out with the user stay out.
+    absent = ""
+    if out["absent"]:
+        absent = f" (still open{', so in the next export' if out['counts'] else ''}: {', '.join(out['absent'])})"
     unknown = f" ({', '.join(found['unknown'])})" if found["unknown"] else ""
     totals = [f"{len(found['stored'])} stored", f"{len(found['refused'])} refused",
               f"{len(found['chatbot_refused'])} refused by the chatbot",
               f"{len(out['absent'])} exported but absent from the file{absent}",
               f"{_plural(len(found['unknown']), 'unknown id', 'unknown ids')}{unknown}"]
     for kind, words in (("set_aside", "abandoned by a numbered REFUSED line"),
-                        ("unchanged", "named by REFUSED lines that changed nothing"),
                         ("not_stored", "not stored for another reason"), ("closed", "stored before"),
                         ("abandoned", "abandoned before")):
         if found[kind]:
             totals.append(f"{len(found[kind])} {words} ({', '.join(found[kind])})")
     print(f"Totals: {', '.join(totals)}.")
+    if not out["counts"]:
+        print("This file names no batch that is out (exported since the last import that counted), so it does not "
+              "count as a round coming back: the batches out stay out, and no refusal in it counts toward abandoning.")
 
 
 def _outcome_lines(outcome: dict) -> list[str]:
@@ -237,6 +243,9 @@ def _outcome_lines(outcome: dict) -> list[str]:
         lines += [f"  Copy {f['copy']} was not stored: {_sentence(f['why'])}" for f in outcome["failed"]]
         lines += [f"  Copy {n} was left unused, since a later copy was stored." for n in range(1, outcome["used"])]
         return lines + notes
+    if kind == "not_stored" and outcome["labels_stored"]:
+        return [f"{batch_id}: its labels were stored by an ingest or import that stopped before closing it, so this "
+                f"reply is not stored; abandon it (./bin/paste abandon {batch_id}), and its labels stay."] + notes
     if kind in ("refused", "not_stored"):
         head = "refused, so nothing is stored" if kind == "refused" else "not stored"
         return [f"{batch_id}: {head}; {still_open}"] + failed + notes
@@ -247,9 +256,6 @@ def _outcome_lines(outcome: dict) -> list[str]:
         return [f"{batch_id}: the chatbot refused it over {what}{'' if len(numbers) == 1 else 's'} {_and(numbers)}: "
                 f"{_and(ids)} {'is' if len(ids) == 1 else 'are'} set aside, and {batch_id} is abandoned, so the next "
                 "export re-batches the rest."] + failed + notes
-    if kind == "unchanged":
-        lines = "line" if len(notes) == 1 else "lines"
-        return [f"{batch_id}: its REFUSED {lines} changed nothing; {still_open}"] + notes
     return [{"chatbot_refused": f"{batch_id}: the chatbot refused it (a REFUSED line); {still_open}",
              "unknown": f"{batch_id}: unknown batch; nothing stored.",
              "closed": f"{batch_id}: its reply was stored before; nothing more is stored.",

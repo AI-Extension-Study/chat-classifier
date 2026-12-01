@@ -43,8 +43,8 @@ from chatcls.taxonomy import GROUP_OF, PLATFORMS, PROMPT_OPENINGS, REPO_ROOT, lo
 PHASES_FILE = REPO_ROOT / "train" / "config" / "phases.json"
 BATCHING_FILE = REPO_ROOT / "train" / "config" / "batching.json"
 LABEL_TEMPLATE = "label-batch-prompt.txt"
-# What ingest records as the labeller (and a generator batch's generator) when it is given no name. The
-# runner passes the exact model name that claude.ai's model menu shows instead.
+# What ingest records as the labeller (and a generator batch's generator) when a single ingest is given no
+# --labeller. An import never uses it: it takes the model's name from the file's MODEL: line, or --labeller.
 DEFAULT_LABELLER = "claude-web-sonnet"
 REPEAT_GAP = 3          # a repeat comes at least this many batches after the item's first label
 KAPPA_MIN_PAIRS = 30

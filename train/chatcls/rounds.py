@@ -6,14 +6,16 @@ an export, and max_open_batches does not apply). The user runs those batches on 
 own new chat, and brings back one text file with every reply. `import` splits that file at its BATCH,
 lines and ingests each reply with workflow.ingest and all its checks.
 
-data/rounds.jsonl logs both, in order: an "export" line per round and an "import" line per file. From it
-come the next round's number; the open batches still out with the user (exported since the latest
-import), which an export leaves out, since their replies are still to come; and the batches refused at
-two imports, by a reply that failed its checks or by a bare REFUSED,<id> line, which the next export
-abandons, so that their work goes back in the queue. A line REFUSED,<id>,<n> names the item or cell the
-chatbot would not do: the import sets it aside and abandons the batch at once.
+data/rounds.jsonl logs both, in order: an "export" line per round and an "import" line per file, with
+the file's sha256, so the same file is never imported twice. From it come the next round's number; the
+open batches still out with the user (exported since the latest import that counted, one naming at
+least one of them), which an export leaves out, since their replies are still to come; and the batches
+refused at two imports that counted, by a reply that failed its checks or by a REFUSED,<id> line, which
+the next export abandons, so that their work goes back in the queue. A line REFUSED,<id>,<n> names the
+item or cell the chatbot would not do: the import sets it aside and abandons the batch at once.
 """
 
+import hashlib
 import json
 import os
 import re
@@ -73,8 +75,13 @@ def export(out: Path | None = None) -> dict:
         raise FileExistsError(f"{folder} exists, and a round's folder is never overwritten. If an export stopped "
                               "before it logged the round, remove the folder and export again.")
     abandoned = _abandon_refused(events)
-    for phase in phases:
-        _make_all(phase["name"])
+    # Passes over the phases until one makes no batch. The repeat gap counts label batch numbers, so the
+    # batches of a later phase can make an earlier phase's repeat due after that phase's turn has passed.
+    made = True
+    while made:
+        made = False
+        for phase in phases:
+            made = _make_all(phase["name"]) or made
     sent = _sent(events)
     ids = [batch_id for batch_id in store.open_batches() if batch_id not in sent]
     if not ids:
@@ -112,10 +119,10 @@ def _instructions(template: str, k: int, n_gen: int, n_label: int) -> str:
 
 
 def _abandon_refused(events: list[dict]) -> list[str]:
-    """Abandon the open batches refused at REFUSALS_TO_ABANDON imports, and return their ids. An import
-    refuses a batch when its reply there failed the checks, or when a bare REFUSED line names it; it
-    counts once per import either way."""
-    refusals = Counter(batch_id for event in events if event["event"] == "import"
+    """Abandon the open batches refused at REFUSALS_TO_ABANDON imports that counted, and return their ids.
+    An import refuses a batch when its reply there failed the checks, or when a bare REFUSED line (or a
+    numbered one that cannot apply) names it; it counts once per import either way."""
+    refusals = Counter(batch_id for event in events if event["event"] == "import" and event["counts"]
                        for batch_id in set(event["refused"]) | set(event["chatbot_refused"]))
     abandoned = [batch_id for batch_id in store.open_batches() if refusals[batch_id] >= REFUSALS_TO_ABANDON]
     for batch_id in abandoned:
@@ -123,26 +130,31 @@ def _abandon_refused(events: list[dict]) -> list[str]:
     return abandoned
 
 
-def _make_all(phase: str) -> None:
+def _make_all(phase: str) -> bool:
     """Make batches of the phase, whatever max_open_batches says, until it has nothing more to hand out:
     the rest of its work is in open batches, waits for a gen phase or a repeat gap, or the phase is
-    complete. Each batch takes at least one item or cell that nothing else holds, so this ends."""
+    complete. Returns whether it made any. Each batch takes at least one item or cell that nothing else
+    holds, so this ends, and so do export's passes."""
+    made = False
     while True:
         try:
             workflow.next_batch(phase=phase, cap_open=False)
         except (workflow.WaitForOpen, workflow.PhaseComplete):
-            return
+            return made
+        made = True
 
 
 def _sent(events: list[dict]) -> dict[str, int]:
-    """The batches exported since the latest import, with the round that last exported each: their
-    replies are still to come, so an export leaves them out while they stay open."""
+    """The batches out with the user: exported since the latest import that counted, with the round that
+    last exported each. Their replies are still to come, so an export leaves them out while they stay
+    open. An import counts when it names at least one of them; one that names none (a second file for a
+    round that came back, or the wrong file) leaves them out."""
     sent: dict[str, int] = {}
     for event in events:
-        if event["event"] == "import":
-            sent = {}
-        else:
+        if event["event"] == "export":
             sent.update({batch_id: event["round"] for ids in event["batch_ids"].values() for batch_id in ids})
+        elif event["counts"]:
+            sent = {}
     return sent
 
 
@@ -201,17 +213,30 @@ def import_file(path: Path, labeller: str | None = None) -> dict:
     REFUSED lines are the user's notes that the chatbot refused a batch; they apply to a batch that is
     open and that no reply in the file stored. A bare REFUSED,<id> leaves it open and counts as a refusal
     toward the export's two-import rule. REFUSED,<id>,<n> sets item or cell n aside, as workflow.skip
-    does, and abandons the batch, so the next export re-batches the rest. A line that cannot apply (n out
-    of range or not a number, or a batch that is not open) is reported and changes nothing.
+    does, and abandons the batch, so the next export re-batches the rest; one whose n cannot apply (out
+    of range, or no number) is reported, sets nothing aside and counts as a bare line. A REFUSED line
+    for a batch that is not open is reported and changes nothing.
 
-    Returns {"labeller", "source", "copy", "outcomes", "absent"}: copy is the byte copy kept in
-    data/imports/, outcomes one dict per batch the file names (see _outcome), known batches G before L
+    The import counts as its round coming back only if it names a batch that is out (exported since the
+    latest import that counted). One that names none, such as a second file for a round that came back
+    or the wrong file, leaves the batches out where they are, and no refusal in it counts.
+
+    Returns {"labeller", "source", "copy", "outcomes", "absent", "counts"}: copy is the byte copy kept
+    in data/imports/, outcomes one dict per batch the file names (see _outcome), known batches G before L
     and then unknown ids, and absent the open batches an export sent out that the file does not name.
-    Refuses (ValueError), writing nothing, a file that is not UTF-8, has no model name, or holds no
-    BATCH, or REFUSED, line.
+    Refuses (ValueError), writing nothing, a file whose bytes a completed import read already (the log
+    keeps each import's sha256), a file that is not UTF-8, has no model name, or holds no BATCH, or
+    REFUSED, line.
     """
     path = Path(path)
     data = path.read_bytes()
+    digest = hashlib.sha256(data).hexdigest()
+    events = store.read_round_events()
+    # Only a completed import is logged, so one that stopped halfway can be run again.
+    earlier = next((e for e in events if e["event"] == "import" and e["sha256"] == digest), None)
+    if earlier is not None:
+        raise ValueError(f"{path} was imported already, at {earlier['at']} (kept as {earlier['copy']}): importing it "
+                         "again would count it twice")
     try:
         # utf-8-sig drops a byte order mark, which some editors write first and which would hide MODEL:.
         text = data.decode("utf-8-sig")
@@ -231,12 +256,14 @@ def import_file(path: Path, labeller: str | None = None) -> dict:
     pieces, refusals = _split(lines)
     if not pieces and not refusals:
         raise ValueError(f"{path} has no BATCH, line and no REFUSED, line, so it holds no reply")
+    # The import counts as its round coming back only if it names a batch that is out.
+    counts = bool(set(_sent(events)) & (set(pieces) | set(refusals)))
     copy = store.keep_import(path.name, data)
     found = {batch_id: _ingest_copies(batch_id, copies, labeller) for batch_id, copies in pieces.items()}
     # The REFUSED lines after the replies, so that they apply only to a batch no reply in the file stored.
     for batch_id, marks in refusals.items():
         found[batch_id] = _apply_refused(batch_id, marks, found.get(batch_id))
-    exported = {batch_id for event in store.read_round_events() if event["event"] == "export"
+    exported = {batch_id for event in events if event["event"] == "export"
                 for ids in event["batch_ids"].values() for batch_id in ids}
     absent = [batch_id for batch_id in store.open_batches() if batch_id in exported and batch_id not in found]
     known = sorted((o for o in found.values() if o["outcome"] != "unknown"),
@@ -250,13 +277,15 @@ def import_file(path: Path, labeller: str | None = None) -> dict:
         return {o["batch_id"]: [f["why"] for f in o["failed"]] for o in outcomes if o["outcome"] == kind}
 
     store.append_round_event({
-        "event": "import", "at": _now(), "file": str(path.absolute()), "copy": str(copy), "labeller": labeller,
+        "event": "import", "at": _now(), "file": str(path.absolute()), "copy": str(copy), "sha256": digest,
+        "labeller": labeller, "counts": counts,
         "stored": ids("stored"), "refused": whys("refused"), "not_stored": whys("not_stored"),
-        "chatbot_refused": ids("chatbot_refused"),
+        "chatbot_refused": [o["batch_id"] for o in outcomes if o["refused_line"]],
         "set_aside": {o["batch_id"]: o["set_aside"] for o in outcomes if o["outcome"] == "set_aside"},
-        "unchanged": ids("unchanged"), "notes": {o["batch_id"]: o["notes"] for o in outcomes if o["notes"]},
+        "notes": {o["batch_id"]: o["notes"] for o in outcomes if o["notes"]},
         "absent": absent, "unknown": ids("unknown"), "closed": ids("closed"), "abandoned": ids("abandoned")})
-    return {"labeller": labeller, "source": source, "copy": copy, "outcomes": outcomes, "absent": absent}
+    return {"labeller": labeller, "source": source, "copy": copy, "outcomes": outcomes, "absent": absent,
+            "counts": counts}
 
 
 def _model_name(lines: list[str]) -> str | None:
@@ -292,15 +321,16 @@ def _split(lines: list[str]) -> tuple[dict[str, list[str]], dict[str, list[str |
 
 def _outcome(batch_id: str, outcome: str, copies: int = 0) -> dict:
     """What the import did with one batch. outcome is "stored", "refused" (every copy failed the reply
-    checks), "not_stored" (a copy failed for another reason), "chatbot_refused" (a bare REFUSED line and
-    no reply), "set_aside" (a numbered REFUSED line set its item or cell aside and abandoned it),
-    "unchanged" (numbered REFUSED lines only, none of which could apply), "unknown", "closed" or
-    "abandoned". report is ingest's report for the copy stored, used that copy's number (counting from 1
-    in file order), failed one {"copy", "why", "refused"} per copy tried and not stored, in the order
-    tried, set_aside one {"n", "id"} per item or cell set aside, and notes the REFUSED lines that changed
-    nothing, with why."""
+    checks), "not_stored" (a copy failed for another reason), "chatbot_refused" (REFUSED lines and no
+    reply), "set_aside" (a numbered REFUSED line set its item or cell aside and abandoned it), "unknown",
+    "closed" or "abandoned". report is ingest's report for the copy stored, used that copy's number
+    (counting from 1 in file order), failed one {"copy", "why", "refused"} per copy tried and not stored,
+    in the order tried, set_aside one {"n", "id"} per item or cell set aside, and notes the REFUSED lines
+    that could not do what they asked, with why. refused_line is true when a bare REFUSED line, or a
+    numbered one that cannot apply, names the batch while it stays open: it counts as a refusal.
+    labels_stored is true for a label batch whose labels an interrupted ingest or import stored."""
     return {"batch_id": batch_id, "outcome": outcome, "copies": copies, "used": None, "report": None, "failed": [],
-            "set_aside": [], "notes": []}
+            "set_aside": [], "notes": [], "refused_line": False, "labels_stored": False}
 
 
 def _apply_refused(batch_id: str, marks: list[str | None], outcome: dict | None) -> dict:
@@ -315,23 +345,26 @@ def _apply_refused(batch_id: str, marks: list[str | None], outcome: dict | None)
             outcome["notes"] += [f"{_refused_line(batch_id, mark)}: a reply in the file was stored, so it changes "
                                  "nothing" for mark in marks]
         return outcome
+    # A numbered line whose number cannot apply still says the chatbot refused the batch: it sets nothing
+    # aside and counts as a bare line.
+    bare = None in marks
     for mark in (mark for mark in marks if mark is not None):
         line = _refused_line(batch_id, mark)
         if not _NUMBER.fullmatch(mark):
-            outcome["notes"].append(f"{line}: {mark!r} is not a number")
+            outcome["notes"].append(f"{line}: {mark!r} is not a number; it sets nothing aside")
+            bare = True
             continue
         try:
             done = workflow.skip(batch_id, int(mark))
         except ValueError as error:           # n out of range, or a cell whose chats are stored
-            outcome["notes"].append(f"{line}: {error}")
+            outcome["notes"].append(f"{line}: {error}; it sets nothing aside")
+            bare = True
             continue
         outcome["set_aside"].append({"n": int(mark), "id": done["id"]})
     if outcome["set_aside"]:
         workflow.abandon(batch_id)
         return {**outcome, "outcome": "set_aside"}
-    if outcome["outcome"] == "chatbot_refused" and None not in marks:
-        return {**outcome, "outcome": "unchanged"}
-    return outcome
+    return {**outcome, "refused_line": bare}
 
 
 def _refused_line(batch_id: str, mark: str | None) -> str:
@@ -367,7 +400,12 @@ def _ingest_copies(batch_id: str, copies: list[str], labeller: str) -> dict:
         else:
             return {**outcome, "outcome": "stored", "used": n, "report": report}
     # Only a reply that failed its checks counts toward abandoning the batch, never a store error.
-    return {**outcome, "outcome": "refused" if all(f["refused"] for f in outcome["failed"]) else "not_stored"}
+    if all(f["refused"] for f in outcome["failed"]):
+        return {**outcome, "outcome": "refused"}
+    # A label batch whose labels are stored already: an ingest or import stopped between storing them and
+    # closing the batch, and abandoning it is the way out (its labels stay).
+    stored = any(label.batch_id == batch_id for label in store.read_labels())
+    return {**outcome, "outcome": "not_stored", "labels_stored": stored}
 
 
 def _now() -> str:
