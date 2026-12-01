@@ -101,6 +101,7 @@ def test_a_version_given_twice_drops_its_cell():
 
 @pytest.mark.parametrize("old, new", [
     ("END,8", "SKIP c0003 gemini\nEND,8"),                            # a cell outside the batch
+    ("END,8", "<<<CHAT c0003 gemini>>>\n[user]: hi\n<<<END c0003 gemini>>>\nEND,9"),   # a whole chat for one
     ("END,8", "SKIP c0001 bard\nEND,8"),                              # a platform outside PLATFORMS
     ("<<<CHAT c0002 chatgpt>>>", "Cell 2:\n<<<CHAT c0002 chatgpt>>>"),                       # text between blocks
     ("<<<END c0001 claude>>>", "<<<END c0001 claude>>>\n<<<END c0001 claude>>>"),           # an end marker with no block
@@ -109,9 +110,16 @@ def test_stray_lines_are_errors_that_drop_nothing(old, new):
     r = parse_gen_reply(REPLY.replace(old, new), BATCH, SMOKE_CELLS)
     assert len(r.chats) == 8 and r.incomplete_cells == [] and r.skips == [] and len(r.errors) == 1
 
+CLAUDE_REST = REPLY[REPLY.index("[assistant]: I can help you put together"):
+                    REPLY.index("<<<END c0001 claude>>>\n") + len("<<<END c0001 claude>>>\n")]
+
 @pytest.mark.parametrize("old, new, cell, error", [
     # ChatGPT closes c0001 claude after its first user turn and writes the rest of it outside the block.
     ("\n[assistant]: I can help you put together", "\n<<<END c0001 claude>>>\n[assistant]: I can help you put together",
+     "c0001", "line 21: c0001 claude: a turn outside any block follows it on line 24"),
+    # The same with no second END marker, so only the turn outside the block can show it: one user turn
+    # alone would be a valid chat.
+    (CLAUDE_REST, "<<<END c0001 claude>>>\n" + CLAUDE_REST.removesuffix("<<<END c0001 claude>>>\n"),
      "c0001", "line 21: c0001 claude: a turn outside any block follows it on line 24"),
     # A SKIP line, then the chat it skipped anyway.
     ("<<<CHAT c0001 ai_mode>>>\n", "SKIP c0001 ai_mode\n", "c0001",
@@ -165,3 +173,34 @@ def test_cell_id_of_reads_the_cell_from_a_synthetic_items_id():
                   Item("syn--claude", "synthetic", "claude", chat),         # no cell
                   Item("syn-c0001-claude", "wildchat", "claude", chat)):    # not synthetic
         assert cell_id_of(other) is None
+
+FIRMER = "[user]: Can you make it a little firmer"    # the last user turn of c0001 chatgpt
+
+@pytest.mark.parametrize("line", [
+    "END,2024-01-31,shipped",         # a pasted CSV line
+    "END,",
+    "SKIP that part",                 # a user's sentence
+    "SKIP c0003 gemini",              # a cell outside the batch
+    "SKIP c0001 bard",                # a platform outside PLATFORMS
+    "<<<CHAT c0003 gemini>>>",
+    "<<<CHAT c0002 bard>>>",
+])
+def test_a_line_inside_a_chat_that_names_no_version_of_the_batch_stays_in_the_chat(line):
+    text = REPLY.replace(FIRMER, "[user]: here is the log\n" + line + "\n" + FIRMER[len("[user]: "):], 1)
+    r = parse_gen_reply(text, BATCH, SMOKE_CELLS)
+    assert r.errors == [] and r.incomplete_cells == [] and len(r.chats) == 8 and r.ended
+    assert r.chats[0].turns[-1].text.startswith(f"here is the log\n{line}\nCan you make it a little firmer")
+
+@pytest.mark.parametrize("line, error", [
+    ("END,8", "line 2: c0001 chatgpt: no <<<END c0001 chatgpt>>> line closes it"),
+    ("SKIP c0001 claude", "line 2: c0001 chatgpt: no <<<END c0001 chatgpt>>> line closes it"),
+    ("<<<CHAT c0002 claude>>>", "line 2: c0001 chatgpt: no <<<END c0001 chatgpt>>> line closes it"),
+])
+def test_a_line_inside_a_chat_that_names_a_version_of_the_batch_still_ends_it(line, error):
+    text = REPLY.replace(FIRMER, "[user]: here is the log\n" + line + "\n" + FIRMER[len("[user]: "):], 1)
+    r = parse_gen_reply(text, BATCH, SMOKE_CELLS)
+    assert "c0001" in r.incomplete_cells and error in r.errors
+
+def test_an_end_line_without_a_number_is_an_error_and_still_ends_the_reply():
+    r = parse_gen_reply(REPLY.replace("END,8", "END,eight\n<<<CHAT c0003 claude>>>"), BATCH, SMOKE_CELLS)
+    assert r.ended and len(r.chats) == 8 and r.errors == ["line 59: the END line has no conversation count: END,eight"]

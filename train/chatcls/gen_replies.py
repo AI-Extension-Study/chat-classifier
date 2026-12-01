@@ -62,12 +62,14 @@ def parse_gen_reply(text: str, expected_batch_id: str, cells: Sequence[Cell]) ->
     block or a SKIP line; otherwise it is listed in incomplete_cells and none of its chats is
     returned. Order is not enforced, since every block names its cell and platform. A block is valid
     when its END marker names its own cell and platform, nothing but blank lines comes before its
-    first turn, every turn has text, and it starts and ends with a [user] turn. A turn outside any
-    block, or the most recent version's END marker coming again after lines outside any block, makes
-    that version invalid, since its block may have been closed early. A wrong END count, a missing
-    END line, other stray text and a version naming a cell outside the batch or an unknown platform
-    are errors, not fatal: the complete cells of a cut-off reply are good data. A fatal problem (empty
-    text, the prompt itself, no BATCH, line, another batch's reply) returns nothing.
+    first turn, every turn has text, and it starts and ends with a [user] turn. Inside a block, only
+    END,<digits> or a CHAT or SKIP line naming a cell of the batch and a known platform ends it early;
+    other lines are chat text. A turn outside any block, or the most recent version's END marker
+    coming again after lines outside any block, makes that version invalid, since its block may have
+    been closed early. A wrong END count, a missing END line, other stray text and a version naming a
+    cell outside the batch or an unknown platform are errors, not fatal: the complete cells of a
+    cut-off reply are good data. A fatal problem (empty text, the prompt itself, no BATCH, line,
+    another batch's reply) returns nothing.
     """
     if not text.strip():
         return _fatal(None, "the reply is empty")
@@ -82,12 +84,12 @@ def parse_gen_reply(text: str, expected_batch_id: str, cells: Sequence[Cell]) ->
     if len(set(ids)) != len(ids):
         raise ValueError(f"a cell appears twice among the batch's cells: {', '.join(ids)}")
 
+    known = set(ids)
     lines = text.splitlines()
     # The line find_batch_id read the id from: the first one that starts with BATCH, once stripped.
     start = next(k for k, line in enumerate(lines) if line.strip().startswith("BATCH,"))
-    versions, line_errors, ended = _read(lines, start)
+    versions, line_errors, ended = _read(lines, start, known)
 
-    known = set(ids)
     found: dict[tuple[str, str], list[_Version]] = {}
     for version in versions:
         where, name = version.line_no, f"{version.cell_id} {version.platform}"
@@ -129,22 +131,30 @@ def _fatal(batch_id: str | None, why: str) -> GenReply:
     return GenReply(batch_id, [], [], [], [], [], why)
 
 
-def _read(lines: list[str], start: int) -> tuple[list[_Version], list[tuple[int, str]], bool]:
+def _read(lines: list[str], start: int, cells: set[str]) -> tuple[list[_Version], list[tuple[int, str]], bool]:
     """The versions after lines[start], up to the first END, line; the errors of lines that belong
-    to no version, as (line number, message); and whether an END, line was found.
+    to no version, as (line number, message); and whether an END, line was found. cells holds the
+    batch's cell ids.
 
-    A CHAT, SKIP or END, line inside a block ends it, as a block without its closing marker. A line
-    outside any block is an error. If it is a turn, or if the most recent version's own END marker
-    comes again after such lines, that version is invalid too: its block may have been closed early,
-    with the rest of it outside. Prose such as "Cell 2:", and an END marker repeated right after its
-    block, invalidate nothing.
+    Inside a block, three kinds of line end it early, as a block without its closing marker:
+    END,<digits>, which also ends the reply, and a CHAT or SKIP line that names a cell of the batch
+    and a known platform. Any other line is chat text, so a pasted "END,2024-01-31,shipped" or a
+    user's "SKIP that part" stays in its turn.
+
+    Outside a block, blank lines and lines of backticks are passed over, and an END marker that closes
+    no block is an error. Any other line that is not a CHAT, SKIP or END, line is a loose line, also
+    an error. If a loose line is a turn, or if the most recent version's own END marker comes again
+    after loose lines, that version is invalid too: its block may have been closed early, with the
+    rest of it outside. Prose such as "Cell 2:", and an END marker repeated right after its block,
+    invalidate nothing.
     """
     versions: list[_Version] = []
     errors: list[tuple[int, str]] = []
     n_blocks = 0
     block: tuple[int, str, str, list[str]] | None = None    # the open block: line_no, cell, platform, its lines
-    # len(versions) when the last non-blank line outside a block was read: while it still equals
-    # len(versions), such a line has come since the most recent version.
+    # len(versions) when the last loose line was read (blank and backtick-only lines and END markers
+    # that close no block are not loose): while it still equals len(versions), a loose line has come
+    # since the most recent version.
     loose_at = -1
 
     def unclosed(block: tuple[int, str, str, list[str]]) -> _Version:
@@ -161,6 +171,11 @@ def _read(lines: list[str], start: int) -> tuple[list[_Version], list[tuple[int,
         stripped = line.strip()
         chat, end, skip = _CHAT.fullmatch(stripped), _END.fullmatch(stripped), _SKIP.fullmatch(stripped)
         last = stripped.startswith("END,")
+        if block is not None:
+            # Inside a chat, only a line that cannot be chat text ends it; the rest is read as text below.
+            last = last and bool(_NUMBER.fullmatch(stripped[len("END,"):].strip()))
+            chat = chat if _names_a_version(chat, cells) else None
+            skip = skip if _names_a_version(skip, cells) else None
         if block is not None and (chat or skip or last):
             versions.append(unclosed(block))
             block = None
@@ -201,6 +216,11 @@ def _read(lines: list[str], start: int) -> tuple[list[_Version], list[tuple[int,
     if block is not None:
         versions.append(unclosed(block))
     return versions, errors, False
+
+
+def _names_a_version(marker: re.Match | None, cells: set[str]) -> bool:
+    """Whether a CHAT or SKIP line names a cell of the batch and a known platform."""
+    return marker is not None and marker.group(1).lower() in cells and marker.group(2).lower() in PLATFORMS
 
 
 def _turns(lines: list[str]) -> tuple[tuple[Turn, ...], str | None]:

@@ -109,8 +109,9 @@ def test_gen_batch_refusals_and_placeholder_text():
     for cells in ([], six, [SMOKE_CELLS[0], SMOKE_CELLS[0]]):
         with pytest.raises(ValueError):
             build_gen_batch("G0001", cells, template)
-    with pytest.raises(ValueError):
-        build_gen_batch("G0001", SMOKE_CELLS, template.replace("{{CELLS}}", ""))
+    for broken in (template.replace("{{CELLS}}", ""), template.replace("{{BATCH_ID}}", "G0001")):
+        with pytest.raises(ValueError):
+            build_gen_batch("G0001", SMOKE_CELLS, broken)
     odd = dataclasses.replace(SMOKE_CELLS[0], style="fills {{BATCH_ID}} and {{CELLS}} in my template")
     text = build_gen_batch("G0007", [odd], template)
     assert "\nstyle: fills {{BATCH_ID}} and {{CELLS}} in my template\n" in text
