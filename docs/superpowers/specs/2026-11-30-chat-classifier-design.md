@@ -194,7 +194,7 @@ About 10,000 labelled items: matched synthetic test sets of about 4,000, a real 
 
 ## Open items
 
-1. Asking the paper's authors for their 100,000 labelled WildChat messages, and whether a team member labels about 150 WildChat messages (both optional).
+1. Asking the paper's authors for their 100,000 labelled WildChat messages (optional). A hand-labelled gold set was tried and dropped (user, 2026-12-01: "it is difficult for me too ... just use labels we have"); `./bin/paste gold-page` and `gold-compare` stay for later. The DeepSeek labels are the reference labels.
 
 Settled 2026-11-30 by the user: the 5-point platform margin, export quantiles for synthetic lengths, no deadline, the same chatbot writing the synthetic chats, and that chatbot being Sonnet on claude.ai with extended thinking off, on a test Claude account, run in rounds (the Labeller section's dated paragraphs; the first choice was ChatGPT's "medium" mode, from OpenAI, which also made the paper's labeller, gpt-5-mini). Every batch goes to a new chat with memory off, so saved memory and earlier chats cannot carry over between batches, and every label records the model.
 
