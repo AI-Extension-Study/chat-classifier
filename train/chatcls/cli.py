@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable, Iterator
 
-from chatcls import api_run, cells, gold, relabel, rounds, store, wildchat, workflow
+from chatcls import api_run, cells, gold, relabel, rounds, store, train_model, wildchat, workflow
 from chatcls.taxonomy import REPO_ROOT, PromptChanged
 
 # The real pools (plan, Global Constraints). One seed serves the sampling and the split.
@@ -84,6 +84,10 @@ def main(argv: list[str] | None = None) -> int:
     import_.add_argument("file", type=Path)
     import_.add_argument("--labeller", help="the model's name, stored with every label and generator batch, in place "
                                             "of the file's MODEL: line")
+    model_train = commands.add_parser("model-train", help="fit the classifier on the training pools, choose the base, "
+                                                          "and write data/models/v<N>-<base>.bin")
+    model_train.add_argument("--version", type=int, required=True, help="the classifier version the file holds")
+    model_train.add_argument("--base", help="train this Hugging Face repo id instead of choosing among the candidates")
     args = parser.parse_args(argv)
     if args.command == "wildchat":
         build_wildchat_pools()
@@ -93,7 +97,7 @@ def main(argv: list[str] | None = None) -> int:
         loop = {"next": _next, "copy": _copy, "ingest": _ingest, "status": _status, "abandon": _abandon,
                 "skip": _skip, "unskip": _unskip, "export": _export, "import": _import, "refresh-runner": _refresh_runner,
                 "api-run": _api_run, "pilot": _pilot, "pilot-compare": _pilot_compare,
-                "gold-page": _gold_page, "gold-compare": _gold_compare}
+                "gold-page": _gold_page, "gold-compare": _gold_compare, "model-train": _model_train}
         try:
             loop[args.command](args)
         except LOOP_ERRORS as error:
@@ -265,6 +269,43 @@ def _gold_compare(args: argparse.Namespace) -> None:
               f"24 topics {s['topic']['accuracy']:.0%}")
     print("The paper (Table 5, 149 WildChat chats): human vs human kappa 0.60 intent, 0.47 topic group; "
           "gpt-5-mini vs the humans' plurality 0.74 and 0.56.")
+
+
+def _model_train(args: argparse.Namespace) -> None:
+    out = train_model.run(args.version, args.base)
+    choice = out["choice"]
+    print(f"Split: {out['train']:,} training and {out['dev']:,} dev items (dev: {train_model.DEV_SHARE:.0%} of "
+          "real-train's items and of synthetic-train's cells).")
+    print("Each base's dev kappa at its heads' C, and its model file:")
+    for name, c in choice["candidates"].items():
+        line = (f"  {name}: intent {c.kappa['intent']:.3f} (C {c.C['intent']:g}), topic group "
+                f"{c.kappa['topic_group']:.3f} (C {c.C['topic_group']:g}), mean {c.mean_kappa:.3f}; {c.bytes:,} bytes")
+        print(line + (f"; dropped: {choice['dropped'][name]}" if name in choice["dropped"] else ""))
+    pick, best = choice["pick"], choice["best"]
+    if len(choice["candidates"]) == 1:
+        why = "the only candidate."
+    elif pick == best:
+        why = "the best mean kappa."
+    else:
+        why = f"a smaller file within {train_model.BASE_MARGIN} of the best mean kappa, {best}'s."
+    print(f"Picked {pick}: {why}")
+    picked = choice["candidates"][pick]
+    print(f"C: intent {picked.C['intent']:g}, topic group {picked.C['topic_group']:g}.")
+    print(f"Learning curve of {pick} (dev kappa, trained on a seeded random subset, each head at its best C there):")
+    for point in out["curve"]:
+        size = f"{point['n']:,}" + (" (all)" if point is out["curve"][-1] else "")
+        print(f"  {size}: intent {point['kappa_intent']:.3f}, topic group {point['kappa_topic_group']:.3f}")
+    gain = out["doubling"]
+    if gain is None:
+        print("No size in the curve is twice another, so there is no doubling gain.")
+    else:
+        more = [head.replace("_", " ") for head in ("intent", "topic_group")
+                if gain[f"gain_{head}"] >= train_model.STOP_GAIN]
+        verdict = f"more labels would help {' and '.join(more)}" if more else "labelling can stop"
+        print(f"Last doubling, {gain['from']:,} to {gain['to']:,} items: intent {gain['gain_intent']:+.3f}, topic group "
+              f"{gain['gain_topic_group']:+.3f}. By the stopping rule (more labels while a doubling gains "
+              f"{train_model.STOP_GAIN} or more), {verdict}.")
+    print(f"Wrote {out['path']}, {out['bytes']:,} bytes.")
 
 
 def _refresh_runner(args: argparse.Namespace) -> None:
