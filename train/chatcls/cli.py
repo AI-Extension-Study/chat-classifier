@@ -87,7 +87,9 @@ def main(argv: list[str] | None = None) -> int:
     model_train = commands.add_parser("model-train", help="fit the classifier on the training pools, choose the base, "
                                                           "and write data/models/v<N>-<base>.bin")
     model_train.add_argument("--version", type=int, required=True, help="the classifier version the file holds")
-    model_train.add_argument("--base", help="train this Hugging Face repo id instead of choosing among the candidates")
+    model_train.add_argument("--base", help="train this Hugging Face repo id instead of choosing among the candidates; "
+                                            "a repo with no pin in embed.REVISIONS floats: it takes the revision the Hub "
+                                            "reports when it runs")
     model_eval = commands.add_parser("model-eval", help="score a model file on the test pools against the bar, and write "
                                                         "reports/v<N>/")
     model_eval.add_argument("model_file", type=Path)
@@ -283,8 +285,9 @@ def _model_train(args: argparse.Namespace) -> None:
           "real-train's users and of synthetic-train's cells).")
     print("Each base's dev kappa at its heads' C, and its model file:")
     for name, c in choice["candidates"].items():
-        line = (f"  {name}: intent {c.kappa['intent']:.3f} (C {c.C['intent']:g}), topic group "
-                f"{c.kappa['topic_group']:.3f} (C {c.C['topic_group']:g}), mean {c.mean_kappa:.3f}; {c.bytes:,} bytes")
+        line = (f"  {name} at revision {c.prepared.base.revision}: intent {c.kappa['intent']:.3f} (C {c.C['intent']:g}), "
+                f"topic group {c.kappa['topic_group']:.3f} (C {c.C['topic_group']:g}), mean {c.mean_kappa:.3f}; "
+                f"{c.bytes:,} bytes")
         print(line + (f"; dropped: {choice['dropped'][name]}" if name in choice["dropped"] else ""))
     pick, best = choice["pick"], choice["best"]
     if len(choice["candidates"]) == 1:

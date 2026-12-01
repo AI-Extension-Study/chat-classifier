@@ -5,6 +5,7 @@ downloads."""
 import dataclasses
 import hashlib
 import json
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -14,16 +15,18 @@ from chatcls.gen_replies import cell_id_of
 from chatcls.items import Item, Turn
 from chatcls.stats import cohen_kappa
 from chatcls.taxonomy import GROUP_OF, INTENTS, PLATFORMS, TOPIC_GROUPS
-from helpers import TOKENS, toy_tokenizer
+from helpers import TOKENS, toy_tokenizer, write_base
 
 # A topic in each group, so that a label can name its group.
 TOPIC_OF = {group: next(topic for topic, g in GROUP_OF.items() if g == group) for group in TOPIC_GROUPS}
 # A target's words carry its labels: a word per topic group and a plural per intent.
 GROUP_WORDS = ("the", "cat", "sat", "on", "mat", "a", "dog")
 INTENT_WORDS = ("cats", "dogs", "mats")
-# Toy bases of 2, 4 and 8 dimensions over the 12 toy tokens: the more dimensions, the larger the file.
+# Toy bases of 2, 4 and 8 dimensions over the 12 toy tokens, each at a revision of its own: the more dimensions, the
+# larger the file.
 BASES = {f"org/toy-{d}": embed.Base(f"org/toy-{d}", toy_tokenizer().to_str(),
-                                    np.random.default_rng(d).standard_normal((len(TOKENS), d)).astype(np.float32), "mit")
+                                    np.random.default_rng(d).standard_normal((len(TOKENS), d)).astype(np.float32), "mit",
+                                    f"rev{d}")
          for d in (2, 4, 8)}
 HEADS = {"intent": list(INTENTS), "topic_group": list(TOPIC_GROUPS)}
 
@@ -457,9 +460,9 @@ def test_model_train_prints_the_bases_the_pick_the_curve_and_the_file(monkeypatc
     assert out.startswith(f"Split: {len(train)} training and {len(dev)} dev items (dev: 20% of real-train's users "
                           "and of synthetic-train's cells).\n")
     for name, candidate in choice["candidates"].items():
-        assert (f"  {name}: intent {candidate.kappa['intent']:.3f} (C {candidate.C['intent']:g}), topic group "
-                f"{candidate.kappa['topic_group']:.3f} (C {candidate.C['topic_group']:g}), mean "
-                f"{candidate.mean_kappa:.3f}; {candidate.bytes:,} bytes\n") in out
+        assert (f"  {name} at revision {BASES[name].revision}: intent {candidate.kappa['intent']:.3f} "
+                f"(C {candidate.C['intent']:g}), topic group {candidate.kappa['topic_group']:.3f} "
+                f"(C {candidate.C['topic_group']:g}), mean {candidate.mean_kappa:.3f}; {candidate.bytes:,} bytes\n") in out
     assert f"Picked {choice['pick']}" in out
     assert f"C: intent {picked.C['intent']:g}, topic group {picked.C['topic_group']:g}.\n" in out
     assert [point["n"] for point in curve] == [20, 40, len(train)]
@@ -476,3 +479,19 @@ def test_model_train_prints_the_bases_the_pick_the_curve_and_the_file(monkeypatc
     assert cli.main(["model-train", "--version", "4", "--base", "org/toy-2"]) == 1
     err = capsys.readouterr().err
     assert err.count("\n") == 1 and "version 4" in err
+
+
+def test_a_base_with_no_pin_floats_and_model_train_prints_its_revision(monkeypatch, tmp_path, capsys):
+    # The real fetch_base, with the Hub faked: model_info reports the latest revision, c0ffee.
+    Faked(monkeypatch, *toy_pools())
+    monkeypatch.setattr(train_model, "CURVE_SIZES", (20, 40))
+    write_base(tmp_path / "hub")
+    asked = []
+    monkeypatch.setattr(embed, "model_info", lambda repo_id, revision=None: asked.append(("model_info", revision))
+                        or SimpleNamespace(sha="c0ffee", card_data=SimpleNamespace(license="mit")))
+    monkeypatch.setattr(embed, "snapshot_download", lambda **kwargs: asked.append(("snapshot_download", kwargs["revision"]))
+                        or str(tmp_path / "hub"))
+    assert "org/floating" not in embed.REVISIONS
+    assert cli.main(["model-train", "--version", "1", "--base", "org/floating"]) == 0
+    assert asked == [("model_info", None), ("snapshot_download", "c0ffee")]
+    assert "\n  org/floating at revision c0ffee: intent " in capsys.readouterr().out

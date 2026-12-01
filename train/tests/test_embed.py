@@ -22,6 +22,9 @@ def test_a_wordpiece_base_loads_with_its_vectors(tmp_path, licence):
     np.testing.assert_array_equal(base.vectors, VECTORS)
     with pytest.raises(dataclasses.FrozenInstanceError):
         base.name = "other"
+    # A base holds an ndarray, so == is identity: field by field, the arrays' == would make it raise.
+    assert base == base and base != embed.load_base_dir(tmp_path, "toy", licence)
+    assert base.revision is None                 # a local folder has no Hub revision
 
 
 def test_a_tokenizer_that_is_not_wordpiece_is_refused(tmp_path):
@@ -59,21 +62,48 @@ def test_the_matrix_must_be_float32_vocab_by_dims(tmp_path, matrix):
 
 
 def fake_hub(monkeypatch, folder, card_data):
-    """Point embed's two hub calls at folder and a card, recording the download's arguments."""
+    """Point embed's two hub calls at folder and a card, recording each call. The card's model_info reports the Hub's
+    latest revision, f00d, whatever revision it is asked for."""
     calls = []
-    monkeypatch.setattr(embed, "model_info", lambda repo_id: SimpleNamespace(sha="f00d", card_data=card_data))
-    monkeypatch.setattr(embed, "snapshot_download", lambda **kwargs: calls.append(kwargs) or str(folder))
+
+    def info(repo_id, revision=None):
+        calls.append(("model_info", {"repo_id": repo_id, "revision": revision}))
+        return SimpleNamespace(sha="f00d", card_data=card_data)
+
+    monkeypatch.setattr(embed, "model_info", info)
+    monkeypatch.setattr(embed, "snapshot_download", lambda **kwargs: calls.append(("snapshot_download", kwargs)) or str(folder))
     return calls
+
+
+FILES = ["tokenizer.json", "model.safetensors", "README.md"]
 
 
 def test_fetch_base_loads_the_three_files_of_one_revision_with_the_card_licence(tmp_path, monkeypatch):
     write_base(tmp_path)
     calls = fake_hub(monkeypatch, tmp_path, SimpleNamespace(license="apache-2.0"))
     base = embed.fetch_base("org/toy")
-    assert calls == [{"repo_id": "org/toy", "revision": "f00d",
-                      "allow_patterns": ["tokenizer.json", "model.safetensors", "README.md"]}]
-    assert (base.name, base.licence) == ("org/toy", "apache-2.0")
+    # org/toy has no pin, so it floats: the files come from the revision model_info reports now.
+    assert "org/toy" not in embed.REVISIONS
+    assert calls == [("model_info", {"repo_id": "org/toy", "revision": None}),
+                     ("snapshot_download", {"repo_id": "org/toy", "revision": "f00d", "allow_patterns": FILES})]
+    assert (base.name, base.licence, base.revision) == ("org/toy", "apache-2.0", "f00d")
     np.testing.assert_array_equal(base.vectors, VECTORS)
+
+
+def test_a_candidate_is_fetched_at_its_pinned_revision(tmp_path, monkeypatch):
+    # The revisions v1's model-train read, the snapshots in the Hub cache.
+    assert embed.REVISIONS == {"minishlab/potion-base-2M": "389b9f64be5aa4ae7a6bc6fe95ef20ce485ae5da",
+                               "minishlab/potion-base-4M": "9b3cff412d30be9ae8603fe10224c224f3401869",
+                               "minishlab/potion-base-8M": "bf8b056651a2c21b8d2565580b8569da283cab23"}
+    assert set(embed.REVISIONS) == set(embed.CANDIDATES)
+    write_base(tmp_path)
+    for name, pin in embed.REVISIONS.items():
+        calls = fake_hub(monkeypatch, tmp_path, SimpleNamespace(license="mit"))
+        base = embed.fetch_base(name)
+        # The pin reaches both calls, though the Hub reports a later revision: the licence and the files are the pin's.
+        assert calls == [("model_info", {"repo_id": name, "revision": pin}),
+                         ("snapshot_download", {"repo_id": name, "revision": pin, "allow_patterns": FILES})]
+        assert (base.name, base.licence, base.revision) == (name, "mit", pin)
 
 
 def test_fetch_base_refuses_a_card_with_no_licence(tmp_path, monkeypatch):
