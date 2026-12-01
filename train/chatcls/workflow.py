@@ -27,10 +27,10 @@ from typing import Iterator
 
 from chatcls import label_batches, store
 from chatcls.cells import GEN_CELLS_PER_BATCH, build_gen_batch, cell_from_dict
-from chatcls.gen_replies import chats_to_items, parse_gen_reply
+from chatcls.gen_replies import cell_id_of, chats_to_items, parse_gen_reply
 from chatcls.items import Item
 from chatcls.stats import cohen_kappa
-from chatcls.taxonomy import GROUP_OF, PROMPT_OPENINGS, REPO_ROOT, load_prompt
+from chatcls.taxonomy import GROUP_OF, PLATFORMS, PROMPT_OPENINGS, REPO_ROOT, load_prompt
 
 PHASES_FILE = REPO_ROOT / "train" / "config" / "phases.json"
 LABEL_TEMPLATE = "label-batch-prompt.txt"
@@ -201,10 +201,15 @@ def _label_batch(state: _LabelPhase, labels: list[store.LabelRecord]) -> tuple[s
     # to carry them. Every batch is a new temporary chat, so ChatGPT cannot remember the first label.
     gap = REPEAT_GAP if pool.remaining else 0
     by_id = {item.item_id: item for item in pool.items}
-    repeats = [by_id[i] for i in store.due_repeats(pool.items, labels, _number(batch_id), gap) if i not in pool.aside]
-    repeats = repeats[:limits["max_items"]]
-    # A set-aside item is passed over, so a numeric target fills from the next items in pool order.
-    fresh = [item for item in pool.items if item.item_id not in pool.labelled and item.item_id not in pool.aside]
+    # A batch holds at most one version of a synthetic cell, repeats included: side by side, the most
+    # explicit version would show the labeller the need behind the terse ones, and tie their labels
+    # together. Toward the end of a pool, batches shrink instead.
+    due = [by_id[i] for i in store.due_repeats(pool.items, labels, _number(batch_id), gap) if i not in pool.aside]
+    repeats = _one_per_cell(due, set())[:limits["max_items"]]
+    # A set-aside item is passed over, so a numeric target fills from the next items in order.
+    unlabelled = [item for item in _label_order(pool.items)
+                  if item.item_id not in pool.labelled and item.item_id not in pool.aside]
+    fresh = _one_per_cell(unlabelled, {_cell_key(item) for item in repeats})
     fresh = fresh[:min(pool.remaining, limits["max_items"] - len(repeats))]
     if not repeats and not fresh:
         raise ValueError(f"pool {pool.name} has no unlabelled items left that are not set aside, but only "
@@ -214,7 +219,7 @@ def _label_batch(state: _LabelPhase, labels: list[store.LabelRecord]) -> tuple[s
     _, fit = label_batches.build_label_batch(batch_id, repeats + fresh, template, **limits)
     repeats = repeats[:len(fit)]
     fresh = fresh[:len(fit) - len(repeats)]
-    # The repeats go to random places among the new items, which keep pool order. The draw is seeded by
+    # The repeats go to random places among the new items, which keep their order. The draw is seeded by
     # the batch id, so the batch can be rebuilt. A paste's length does not depend on the order of its
     # items, so the same items fit again.
     slots = set(random.Random(batch_id).sample(range(len(fit)), len(repeats)))
@@ -229,6 +234,46 @@ def _label_batch(state: _LabelPhase, labels: list[store.LabelRecord]) -> tuple[s
         "template_sha256": _sha256(template), "created_at": _now(), "item_ids": ids,
         "repeat_ids": [item_id for item_id in ids if item_id in repeat_ids],
     }
+
+
+def _cell_key(item: Item) -> tuple[str, str]:
+    """The cell an item belongs to: a synthetic chat's cell, or the item itself for a real chat."""
+    cell = cell_id_of(item)
+    return ("cell", cell) if cell is not None else ("item", item.item_id)
+
+
+def _one_per_cell(items: list[Item], taken: set[tuple[str, str]]) -> list[Item]:
+    """items without those whose cell is in taken or came earlier in items. Adds the cells kept to taken."""
+    kept = []
+    for item in items:
+        cell = _cell_key(item)
+        if cell not in taken:
+            taken.add(cell)
+            kept.append(item)
+    return kept
+
+
+def _label_order(items: list[Item]) -> list[Item]:
+    """The order in which label batches take new items. A real pool keeps pool order.
+
+    The generator appends a synthetic pool cell by cell, each cell's versions together, so there the
+    versions are spread out: with C cells ranked in pool order, platform p's version of the cell
+    ranked r goes to slot (r + p * ceil(C / 4)) mod C, and slots are taken in order, platforms in
+    PLATFORMS order within one. With four or more cells a slot holds four different cells, one per
+    platform, so a batch mixes the platforms and meets a cell twice only when the pool is small.
+    """
+    if not any(cell_id_of(item) for item in items):
+        return list(items)
+    rank: dict[tuple[str, str], int] = {}
+    for item in items:
+        rank.setdefault(_cell_key(item), len(rank))
+    step = -(-len(rank) // len(PLATFORMS))
+
+    def slot(item: Item) -> tuple[int, int]:
+        p = PLATFORMS.index(item.platform) if item.platform in PLATFORMS else 0
+        return (rank[_cell_key(item)] + p * step) % len(rank), p
+
+    return sorted(items, key=slot)
 
 
 def _gen_batch(state: _GenPhase) -> tuple[str, str, dict]:

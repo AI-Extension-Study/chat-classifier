@@ -489,3 +489,65 @@ def test_cli_skip_unskip_and_the_set_aside_line(three_items, tmp_path, capsys):
     assert capsys.readouterr().out == (
         "Set aside item 1 of L0003, wc01 in real-train: no batch takes it again (./bin/paste unskip wc01 puts it back).\n"
         "L0003 is still open: abandon it (./bin/paste abandon L0003), then make the next batch.\n")
+
+# Synthetic label batches: at most one version of a cell per batch, so the labeller never reads a need off its
+# most explicit version and carries it to the terse ones, and the versions' labels stay independent.
+
+SYN_PHASE = {"name": "label-train", "kind": "label", "pools": {"synthetic-train": "all"}}
+
+def syn_items(n_cells, skip=(), name="c"):
+    """The chats of n_cells cells as the generator appends them: cell by cell, each in PLATFORMS order, ids
+    from chats_to_items. (cell number, platform) pairs in skip are left out, as SKIP lines leave them out."""
+    return [Item(f"syn-{name}{k:04d}-{p}", "synthetic", p, (Turn("user", f"cell {k} on {p}"),),
+                 {"purpose": "work", "intent": "asking", "category": "specific_info"})
+            for k in range(n_cells) for p in t.PLATFORMS if (k, p) not in skip]
+
+def cell_of(item_id):
+    return item_id.split("-")[1]
+
+def test_no_synthetic_batch_holds_two_versions_of_a_cell(tmp_path, monkeypatch):
+    use_phases(tmp_path, monkeypatch, SYN_PHASE)
+    store.append_pool_items("synthetic-train", syn_items(30, skip={(3, "ai_mode"), (7, "claude")}))
+    made = run_label_loop()
+    for batch_id in made:
+        ids = store.load_manifest(batch_id)["item_ids"]
+        assert len({cell_of(i) for i in ids}) == len(ids), batch_id
+    assert any(store.load_manifest(b)["repeat_ids"] for b in made)       # repeats were among them
+    labels = store.read_labels()
+    assert sorted(l.item_id for l in labels if not l.is_repeat) == sorted(i.item_id for i in store.read_pool("synthetic-train"))
+    # 30 cells, so a batch holds at most 30 items; the first takes one version of every cell.
+    assert len(store.load_manifest(made[0])["item_ids"]) == 30
+
+def test_a_full_synthetic_batch_mixes_all_four_platforms(tmp_path, monkeypatch):
+    use_phases(tmp_path, monkeypatch, SYN_PHASE)
+    store.append_pool_items("synthetic-train", syn_items(400))
+    out = workflow.next_batch()
+    ids = store.load_manifest(out["batch_id"])["item_ids"]
+    assert out["n"] == 40 and len({cell_of(i) for i in ids}) == 40
+    assert {p: sum(i.endswith(f"-{p}") for i in ids) for p in t.PLATFORMS} == {p: 10 for p in t.PLATFORMS}
+
+def test_the_tail_of_a_small_synthetic_pool_shrinks_and_finishes(tmp_path, monkeypatch):
+    use_phases(tmp_path, monkeypatch, SYN_PHASE)
+    store.append_pool_items("synthetic-train", syn_items(2))
+    made = run_label_loop()
+    assert all(len(store.load_manifest(b)["item_ids"]) <= 2 for b in made)
+    assert all(len({cell_of(i) for i in store.load_manifest(b)["item_ids"]}) == len(store.load_manifest(b)["item_ids"])
+               for b in made)
+    assert len({l.item_id for l in store.read_labels() if not l.is_repeat}) == 8
+
+def test_two_due_repeats_of_one_cell_go_in_separate_batches(tmp_path, monkeypatch):
+    # Twelve cells of two versions each: two batches label the pool, so its two repeats fall due together at
+    # the tail. The cell names are searched for a pool whose two repeat ids are versions of one cell.
+    use_phases(tmp_path, monkeypatch, SYN_PHASE)
+    skip = {(k, p) for k in range(12) for p in ("claude", "ai_mode")}
+    for attempt in range(1000):
+        pool = syn_items(12, skip, name=f"x{attempt}c")
+        if len({cell_of(i) for i in store.repeat_set(pool)}) == 1:
+            break
+    else:
+        pytest.fail("no pool of these sizes has both repeat ids in one cell")
+    store.append_pool_items("synthetic-train", pool)
+    made = run_label_loop()
+    assert [len(store.load_manifest(b)["repeat_ids"]) for b in made] == [0, 0, 1, 1]
+    assert all(len({cell_of(i) for i in store.load_manifest(b)["item_ids"]}) == len(store.load_manifest(b)["item_ids"])
+               for b in made)

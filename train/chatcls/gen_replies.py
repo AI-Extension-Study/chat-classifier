@@ -259,3 +259,12 @@ def chats_to_items(chats: Sequence[GenChat], cells: Sequence[Cell]) -> list[Item
         items.append(Item(f"syn-{chat.cell_id}-{chat.platform}", "synthetic", chat.platform, chat.turns,
                           {"purpose": need.purpose, "intent": need.intent, "category": need.category}))
     return items
+
+
+def cell_id_of(item: Item) -> str | None:
+    """The cell a synthetic item was written for, read back from the id chats_to_items gives it,
+    syn-<cell_id>-<platform>; None for any other item."""
+    prefix, suffix = "syn-", f"-{item.platform}"
+    if item.source != "synthetic" or not (item.item_id.startswith(prefix) and item.item_id.endswith(suffix)):
+        return None
+    return item.item_id[len(prefix):-len(suffix)] or None

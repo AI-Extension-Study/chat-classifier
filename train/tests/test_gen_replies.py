@@ -153,3 +153,15 @@ def test_chats_to_items_keep_the_taxonomy_purpose_and_refuse_unknown_cells():
     assert all(i.source == "synthetic" and i.platform == c.platform and i.turns == c.turns for i, c in zip(its, chats))
     with pytest.raises(ValueError):
         chats_to_items([GenChat("c0009", "claude", (Turn("user", "hi"),))], SMOKE_CELLS)
+
+def test_cell_id_of_reads_the_cell_from_a_synthetic_items_id():
+    from chatcls.gen_replies import cell_id_of
+    from chatcls.items import Item
+    its = chats_to_items(parse_gen_reply(REPLY, BATCH, SMOKE_CELLS).chats, SMOKE_CELLS)
+    assert [cell_id_of(i) for i in its] == ["c0001"] * 4 + ["c0002"] * 4
+    chat = (Turn("user", "hi"),)
+    for other in (Item("wc-ab12-0", "wildchat", "chatgpt", chat),           # a real item
+                  Item("syn-c0001-gemini", "synthetic", "claude", chat),    # the platform does not match
+                  Item("syn--claude", "synthetic", "claude", chat),         # no cell
+                  Item("syn-c0001-claude", "wildchat", "claude", chat)):    # not synthetic
+        assert cell_id_of(other) is None
