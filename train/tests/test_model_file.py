@@ -44,12 +44,19 @@ def write(path, **changes):
     return model_file.write_model(path, **(args | changes))
 
 
+def seal(body: bytes) -> bytes:
+    """body with its trailer, the sha256 of body."""
+    return body + hashlib.sha256(body).digest()
+
+
 def with_header(data: bytes, drop=(), **changes) -> bytes:
-    """data with keys of its header set or dropped. The payload is kept, so its sha256 still matches."""
+    """data with keys of its header set or dropped, then padded and sealed again as write_model does, so that the
+    change is all that differs."""
     n = struct.unpack_from("<I", data, 8)[0]
     header = {key: value for key, value in json.loads(data[12:12 + n]).items() if key not in drop} | changes
     blob = json.dumps(header).encode("utf-8")
-    return data[:8] + struct.pack("<I", len(blob)) + blob + data[12 + n:]
+    blob += b" " * (-(12 + len(blob)) % 8)
+    return seal(data[:8] + struct.pack("<I", len(blob)) + blob + data[12 + n:-32])
 
 
 def changed(a: np.ndarray, value, at: int) -> np.ndarray:
@@ -88,23 +95,33 @@ def test_a_written_model_reads_back_and_predicts_as_computed_in_memory(tmp_path)
 
 
 def test_a_changed_byte_is_refused(tmp_path):
-    data = write(tmp_path / "m.bin").read_bytes()
-    start = 12 + struct.unpack_from("<I", data, 8)[0]
-    # Every payload byte (vectors, scales, both classifiers' W and b), then a byte cut and a byte added.
-    cases = [data[:i] + bytes([data[i] ^ 1]) + data[i + 1:] for i in range(start, len(data))]
-    bad = tmp_path / "bad.bin"
-    for case in cases + [data[:-1], data + b"\0"]:
-        bad.write_bytes(case)
+    path = write(tmp_path / "m.bin")
+    data = path.read_bytes()
+    before = model_file.read_model(path).predict(ITEMS[0])["topic_group"][1]
+    # Two header edits that keep the JSON valid: a digit of scalar_mean, and a token of the tokenizer text. Sealed
+    # again, each reads as a model that predicts otherwise, so only the trailer stops them.
+    edits = []
+    for old, new in [(b'"scalar_mean": [1.25', b'"scalar_mean": [1.35'), (b'\\"cat\\"', b'\\"cot\\"')]:
+        assert data.count(old) == 1
+        edits.append(data.replace(old, new))
+        path.write_bytes(seal(edits[-1][:-32]))
+        assert not np.allclose(model_file.read_model(path).predict(ITEMS[0])["topic_group"][1], before)
+    # Every byte after the magic, one at a time (the header's length, the header with its padding, the payload,
+    # the trailer), the two edits as they are, a byte cut and a byte added.
+    flips = [data[:i] + bytes([data[i] ^ 1]) + data[i + 1:] for i in range(8, len(data))]
+    for case in flips + edits + [data[:-1], data + b"\0"]:
+        path.write_bytes(case)
         with pytest.raises(ValueError, match="sha256"):
-            model_file.read_model(bad)
+            model_file.read_model(path)
 
 
 @pytest.mark.parametrize("change, match", [
-    (lambda data: b"CHATCLS\x02" + data[8:], "magic"),
+    (lambda data: seal(b"CHATCLS\x02" + data[8:-32]), "magic"),
     (lambda data: b"", "magic"),
+    (lambda data: data[:43], "too short"),
     (lambda data: with_header(data, format=2), "format"),
     (lambda data: with_header(data, format="1"), "format"),
-], ids=["magic of another version", "an empty file", "format 2", "format as text"])
+], ids=["magic of another version", "an empty file", "one byte short of a trailer", "format 2", "format as text"])
 def test_a_wrong_magic_or_format_is_refused(tmp_path, change, match):
     path = write(tmp_path / "m.bin")
     path.write_bytes(change(path.read_bytes()))
@@ -133,14 +150,17 @@ def test_the_bytes_are_laid_out_as_format_1(tmp_path):
     assert (model_file.MAGIC, model_file.FORMAT) == (b"CHATCLS\x01", 1)
     assert data[:8] == b"CHATCLS\x01"
     n = int.from_bytes(data[8:12], "little")
-    header, payload = json.loads(data[12:12 + n].decode("utf-8")), data[12 + n:]
+    text = data[12:12 + n].decode("utf-8")
+    # The JSON, then spaces up to the payload, which starts at a multiple of 8; the last 32 bytes are the trailer.
+    assert text.rstrip(" ").endswith("}") and (12 + n) % 8 == 0
+    header, payload, trailer = json.loads(text), data[12 + n:-32], data[-32:]
     assert header == {
         "format": 1, "classifier_version": 1, "base": "toy", "dims": 4, "vocab_size": 12,
         "scalars": ["log_words", "log_position"], "scalar_mean": [1.25, 0.5], "scalar_std": [0.75, 1.0],
         "context": {"max_turns": 10, "user_cut": 5000, "assistant_cut": 1500},
         "classifiers": [{"name": "intent", "labels": ["asking", "doing", "expressing"]},
                         {"name": "topic_group", "labels": GROUPS}],
-        "tokenizer": TOKENIZER_JSON, "sha256": hashlib.sha256(payload).hexdigest()}
+        "tokenizer": TOKENIZER_JSON}
     assert model_file.read_model(path).header == header
     # The payload packed here value by value: int8 rows, then little-endian float32 scales, then per
     # classifier W row by row and b.
@@ -149,6 +169,22 @@ def test_the_bytes_are_laid_out_as_format_1(tmp_path):
         expected += struct.pack(f"<{W.size}f", *[v for row in W.tolist() for v in row])
         expected += struct.pack(f"<{b.size}f", *b.tolist())
     assert payload == expected
+    assert trailer == hashlib.sha256(data[:-32]).digest()
+
+
+def test_the_payload_starts_at_a_multiple_of_8_whatever_the_header_length(tmp_path):
+    paddings = []
+    for extra in range(8):       # the header one byte longer each time, so every padding from 0 to 7 occurs
+        base_name = "toy" + "s" * extra
+        path = write(tmp_path / f"m{extra}.bin", base_name=base_name)
+        data = path.read_bytes()
+        n = int.from_bytes(data[8:12], "little")
+        text = data[12:12 + n].decode("utf-8")
+        assert (12 + n) % 8 == 0 and text.rstrip(" ").endswith("}")
+        assert data[-32:] == hashlib.sha256(data[:-32]).digest()
+        assert model_file.read_model(path).header["base"] == base_name
+        paddings.append(len(text) - len(text.rstrip(" ")))
+    assert sorted(paddings) == list(range(8))
 
 
 _HEADS = toy_heads()

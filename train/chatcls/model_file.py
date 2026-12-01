@@ -5,20 +5,22 @@ Training writes it (write_model), evaluation reads it (read_model), and the Type
 same bytes, so this module is the reference for both:
 
     bytes 0 to 7     MAGIC
-    bytes 8 to 11    n, the header's length in bytes, uint32 little-endian
-    the next n       the header, UTF-8 JSON
-    the rest         the payload:
+    bytes 8 to 11    n, the header's length in bytes with its padding, uint32 little-endian
+    the next n       the header: UTF-8 JSON, then 0 to 7 spaces, so that the payload starts at a multiple of 8
+    then             the payload:
                        int8 vectors [vocab_size, dims], row-major, row i for token id i
                        float32 scales [vocab_size]
                        per classifier, in header order: float32 W [k, 2 dims + 2], row-major, then float32 b [k]
+    the last 32      the trailer: the SHA-256 digest of every byte before it
 
-Every float32 is little-endian, and nothing is padded, so a float32 section need not start at a multiple of 4.
+Every float32 is little-endian. The float32 sections start at multiples of 4 when vocab_size * dims is a
+multiple of 4, as it is for the potion bases (vocab_size 29,528), so a reader can view them in place. The reader
+checks the trailer before it reads the header, so a change to any byte of the header or the payload is refused.
 
 The header's keys: format (1), classifier_version, base (the base's name), dims, vocab_size, scalars (their
 order at the end of the features), scalar_mean, scalar_std, context (max_turns, user_cut and assistant_cut, the
 window and cuts raw_features uses), classifiers (each one's name and labels, in payload order; labels[i] is
-row i of W), tokenizer (tokenizer.json's text, as one string) and sha256 (the payload's, as lowercase hex).
-The sha256 covers the payload only, not the header.
+row i of W) and tokenizer (tokenizer.json's text, as one string).
 
 An item's features x are raw_features with each scalar standardized as (x - mean) / std. The header's
 scalar_std is the training std with 1 where that is 0, so a reader divides by it as stored. A classifier's
@@ -44,8 +46,10 @@ CLASSIFIERS = {"intent": INTENTS, "topic_group": TOPIC_GROUPS}
 # The context raw_features reads. A file trained on another context would get other features from this code.
 CONTEXT = {"max_turns": MAX_CONTEXT_TURNS, "user_cut": USER_CUT, "assistant_cut": ASSISTANT_CUT}
 _KEYS = {"format", "classifier_version", "base", "dims", "vocab_size", "scalars", "scalar_mean", "scalar_std",
-         "context", "classifiers", "tokenizer", "sha256"}
+         "context", "classifiers", "tokenizer"}
 _HEADER_START = len(MAGIC) + 4
+_ALIGN = 8              # the payload's offset from the file's start is a multiple of this
+_TRAILER = 32           # a SHA-256 digest
 _F32 = np.dtype("<f4")
 
 
@@ -112,33 +116,40 @@ def write_model(path: Path, *, version: int, base_name: str, tokenizer_json: str
               "vocab_size": q.shape[0], "scalars": list(SCALARS), "scalar_mean": mean.tolist(),
               "scalar_std": std.tolist(), "context": CONTEXT,
               "classifiers": [{"name": name, "labels": labels} for name, (labels, _, _) in ordered.items()],
-              "tokenizer": tokenizer_json, "sha256": hashlib.sha256(payload).hexdigest()}
+              "tokenizer": tokenizer_json}
     blob = json.dumps(header, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    blob += b" " * (-(_HEADER_START + len(blob)) % _ALIGN)
+    body = MAGIC + struct.pack("<I", len(blob)) + blob + payload
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(MAGIC + struct.pack("<I", len(blob)) + blob + payload)
+    path.write_bytes(body + hashlib.sha256(body).digest())
     return path
 
 
 def read_model(path: Path) -> ModelFile:
     """The model file at path.
 
-    Raises ValueError for another magic or format, a payload whose sha256 is not the header's, and a header
-    that does not fit the payload, the features raw_features computes, or CLASSIFIERS.
+    Raises ValueError for another magic, a file too short for a trailer, a trailer that is not the sha256 of the
+    bytes before it, another format, and a header that does not fit the payload, the features raw_features
+    computes, or CLASSIFIERS.
     """
     path = Path(path)
     data = path.read_bytes()
-    if data[:len(MAGIC)] != MAGIC or len(data) < _HEADER_START:
-        raise ValueError(f"{path}: starts {data[:_HEADER_START]!r}, not with the magic {MAGIC!r} and a header "
-                         "length; not a chat classifier model file")
-    (n,) = struct.unpack_from("<I", data, len(MAGIC))
-    header = json.loads(data[_HEADER_START:_HEADER_START + n].decode("utf-8"))
+    if data[:len(MAGIC)] != MAGIC:
+        raise ValueError(f"{path}: starts {data[:len(MAGIC)]!r}, not with the magic {MAGIC!r}; not a chat "
+                         "classifier model file")
+    if len(data) < _HEADER_START + _TRAILER:
+        raise ValueError(f"{path}: {len(data)} bytes, too short for the magic, the header's length and the "
+                         "sha256 trailer")
+    body, trailer = data[:-_TRAILER], data[-_TRAILER:]
+    digest = hashlib.sha256(body).digest()
+    if digest != trailer:
+        raise ValueError(f"{path}: the sha256 of the bytes before the trailer is {digest.hex()}, but the trailer "
+                         f"holds {trailer.hex()}; the file changed after it was written")
+    (n,) = struct.unpack_from("<I", body, len(MAGIC))
+    header = json.loads(body[_HEADER_START:_HEADER_START + n].decode("utf-8"))
     if header.get("format") != FORMAT:
         raise ValueError(f"{path}: format {header.get('format')!r}; this reader reads format {FORMAT}")
-    payload = data[_HEADER_START + n:]
-    digest = hashlib.sha256(payload).hexdigest()
-    if header.get("sha256") != digest:
-        raise ValueError(f"{path}: the payload's sha256 is {digest}, not the header's {header.get('sha256')}; "
-                         "the file changed after it was written")
+    payload = body[_HEADER_START + n:]
     if set(header) != _KEYS:
         raise ValueError(f"{path}: the header's keys are {sorted(header)}, not format 1's {sorted(_KEYS)}")
     if header["scalars"] != list(SCALARS) or header["context"] != CONTEXT:
