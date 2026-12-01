@@ -1,11 +1,11 @@
 # test_rounds.py  (conftest.py points CHATCLS_DATA at tmp_path and CHATCLS_BATCHING at helpers.BATCHING;
 # each test writes its own phases file)
-import dataclasses, hashlib, json, re
+import dataclasses, hashlib, json, os, re
 import pytest
 from chatcls import cli, rounds, store, taxonomy as t, workflow
 from chatcls.cells import cell_to_dict
 from chatcls.items import Item, Turn
-from helpers import SMOKE_CELLS, SMOKE_GEN_REPLY, use_batching
+from helpers import RUN_SH, SMOKE_CELLS, SMOKE_GEN_REPLY, Runner, use_batching
 
 GEN_TRAIN = {"name": "gen-train", "kind": "gen", "cells": "cells-train", "pool": "synthetic-train",
              "template": "generate-batch-prompt.txt"}
@@ -13,7 +13,7 @@ GEN_TEST = {"name": "gen-test", "kind": "gen", "cells": "cells-test", "pool": "s
             "template": "generate-batch-prompt.test.txt"}
 LABEL_REAL = {"name": "label-train", "kind": "label", "pools": {"real-train": "all"}}
 TEMPLATE = (t.REPO_ROOT / "train" / "config" / "export-instructions.md").read_text(encoding="utf-8")
-MODEL = "claude.ai Claude Sonnet 4.5"
+MODEL = "chatgpt.com GPT-5.2 Instant"
 
 def use_phases(tmp_path, monkeypatch, *phases):
     path = tmp_path / "phases.json"
@@ -44,7 +44,7 @@ def gen_reply(batch_id):
 def reply(batch_id):
     return gen_reply(batch_id) if batch_id.startswith("G") else label_reply(batch_id)
 
-def write_file(tmp_path, name, *parts, model="MODEL: Claude Sonnet 4.5"):
+def write_file(tmp_path, name, *parts, model=f"MODEL: {MODEL}"):
     path = tmp_path / name
     path.write_text("\n\n".join(([model] if model else []) + list(parts)) + "\n", encoding="utf-8")
     return path
@@ -87,14 +87,16 @@ def test_export_of_a_fresh_setup_writes_every_batch_it_can_make(small, tmp_path)
     assert sorted(p.name for p in (folder / "batches").iterdir()) == [f"{b}.txt" for b in order]
     assert all((folder / "batches" / f"{b}.txt").read_bytes() == pastes[b] for b in order)
     filled = (TEMPLATE.replace("{{ROUND}}", "1").replace("{{N_BATCHES}}", "5").replace("{{N_GEN}}", "2")
-              .replace("{{N_LABEL}}", "3"))
+              .replace("{{N_LABEL}}", "3").replace("{{FOLDER}}", str(folder)))
     assert (folder / "INSTRUCTIONS.md").read_text(encoding="utf-8") == filled and "{{" not in filled
-    assert filled.startswith("# Round 1: 5 batches for Claude on the web\n\nThis folder holds 5 batches: 2 ask Claude")
+    assert filled.startswith("# Round 1: 5 batches for ChatGPT\n\nYou are a Claude Code session with Claude in Chrome.")
+    assert f"read this file again (`{folder}/INSTRUCTIONS.md`)" in filled and "2 ask ChatGPT to write example chats" in filled
+    assert (folder / "run.sh").read_bytes() == RUN_SH.read_bytes() and os.access(folder / "run.sh", os.X_OK)
     meta = json.loads((folder / "round.json").read_text(encoding="utf-8"))
     assert meta.pop("created_at") and meta == {
         "round": 1, "batch_ids": {"gen": ["G0001", "G0002"], "label": ["L0001", "L0002", "L0003"]},
         "batch_sizes": {"max_label_items": 2, "max_paste_chars": 60000, "gen_cells_per_batch": 2}}
-    assert sorted(p.name for p in folder.iterdir()) == ["ALL.md", "INSTRUCTIONS.md", "batches", "round.json"]
+    assert sorted(p.name for p in folder.iterdir()) == ["ALL.md", "INSTRUCTIONS.md", "batches", "round.json", "run.sh"]
     (export,) = events("export")
     assert (export["round"], export["folder"], export["batch_ids"]) == (1, str(folder), meta["batch_ids"])
     assert out["chars"] == sum(len(p.decode("utf-8")) for p in pastes.values())
@@ -258,7 +260,7 @@ def test_import_one_file_with_noise_copies_an_unknown_id_and_a_missing_batch(tmp
     assert round_ids(rounds.export()["folder"]) == ["G0001", "L0001", "L0002", "L0003", "L0004"]
     good = "1,0,asking,specific_info\n2,1,doing,computer_programming\n3,0,expressing,greetings_and_chitchat\nEND,3"
     text = "\n".join([
-        "MODEL: Claude Sonnet 4.5",
+        f"MODEL: {MODEL}",
         "Here are the replies.",
         "```",
         SMOKE_GEN_REPLY.replace("gen-smoke-test-1", "G0001").rstrip("\n"),
@@ -493,7 +495,7 @@ def test_the_labeller_comes_from_the_model_line_or_from_the_option(tmp_path, mon
     rounds.export()
     # A byte order mark, a blank line, backticks and spaces around the MODEL line, and any case.
     path = tmp_path / "r1.txt"
-    path.write_bytes(("﻿\n  `model:  Claude Sonnet 4.5 `\n" + label_reply("L0001") + "\n").encode("utf-8"))
+    path.write_bytes(("﻿\n  `model:  chatgpt.com GPT-5.2 Instant `\n" + label_reply("L0001") + "\n").encode("utf-8"))
     assert rounds.import_file(path)["labeller"] == MODEL
     out = rounds.import_file(write_file(tmp_path, "r2.txt", label_reply("L0002")), labeller="Sonnet 4.5 ")
     assert out["labeller"] == "Sonnet 4.5"
@@ -527,7 +529,8 @@ def test_cli_export_prints_the_batches_by_phase_and_kind(small, tmp_path, capsys
         f"Round 1: 5 batches, {chars:,} characters, in {tmp_path / 'exports' / 'round-1'}\n"
         "  gen-train: 2 generator batches\n"
         "  label-train: 3 label batches\n"
-        "Run them as INSTRUCTIONS.md in that folder says, then read the file of replies with ./bin/paste import FILE.\n")
+        "Paste that folder's INSTRUCTIONS.md into a Claude Code session with Claude in Chrome. It writes replies.md "
+        f"there; then run ./bin/paste import {tmp_path / 'exports' / 'round-1' / 'replies.md'}\n")
     # G0002, L0002 and L0003 go again; G0001's 8 chats give 4 new label batches, one version of each cell a batch.
     rounds.import_file(write_file(tmp_path, "r1.txt", gen_reply("G0001"), label_reply("L0001")))
     assert cli.main(["export", "--out", str(tmp_path / "r2")]) == 0
@@ -575,3 +578,22 @@ def test_rounds_run_from_a_fresh_setup_to_all_done(tmp_path, monkeypatch):
         ids = {i.item_id for i in store.read_pool(name)}
         assert len(ids & first_labels) == n, name
         assert {l.item_id for l in labels if l.is_repeat} & ids == store.repeat_set(store.read_pool(name)) & first_labels
+
+
+def test_a_round_run_through_run_sh_comes_back_whole(small, tmp_path):
+    """run.sh's replies.md, from a round where every reply is good, imports with nothing refused or absent."""
+    folder = rounds.export()["folder"]
+    run = Runner(folder, tmp_path)
+    assert run("model", MODEL).returncode == 0
+    sent = []
+    while (batch_id := run("next").stdout.strip()) != "DONE":
+        assert run("copy", batch_id).returncode == 0 and run.held() == store.paste_path(batch_id).read_bytes()
+        run.put(reply(batch_id))
+        saved = run("save", batch_id)
+        assert saved.returncode == 0 and saved.stdout.startswith(f"STORED {batch_id}:") and "queue" not in saved.stdout
+        sent.append(batch_id)
+    assert sent == round_ids(folder)
+    out = rounds.import_file(folder / "replies.md")
+    assert out["labeller"] == MODEL
+    (event,) = events("import")
+    assert (event["stored"], event["refused"], event["absent"], event["unknown"]) == (sent, {}, [], [])

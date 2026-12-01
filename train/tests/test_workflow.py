@@ -55,8 +55,8 @@ def test_label_loop(three_items):          # one label phase over a frozen 3-ite
     rep = workflow.ingest(REPLY_L0001)
     labels = store.read_labels()
     assert rep["accepted"] == 3 and {l.topic_group for l in labels} == {"seeking_information", "technical_help", "self_expression"}
-    assert workflow.DEFAULT_LABELLER == "claude-web-sonnet"
-    assert all(l.labeller == "claude-web-sonnet" and not l.is_repeat for l in labels)
+    assert workflow.DEFAULT_LABELLER == "chatgpt-instant"
+    assert all(l.labeller == "chatgpt-instant" and not l.is_repeat for l in labels)
 
 def test_open_batch_blocks_next_until_abandoned(three_items, tmp_path, monkeypatch):
     use_batching(tmp_path / "batching.json", monkeypatch, max_open_batches=1)
@@ -205,7 +205,7 @@ def test_gen_batch_record_and_an_all_skip_cell_is_done(smoke_cells):
     assert (rep["accepted"], rep["added"], rep["missing"], rep["skipped"], rep["errors"]) == (2, 4, [], skips, [])
     closed = store.load_manifest("G0001")
     assert closed["accepted_cell_ids"] == ["c0001", "c0002"] and closed["skips"] == skips and closed["ingested_at"]
-    assert closed["generator"] == "claude-web-sonnet"
+    assert closed["generator"] == "chatgpt-instant"
     assert len(store.read_pool("synthetic-train")) == 4
     with pytest.raises(workflow.AllDone):     # c0002 has no chats, but it is done, so it is not written again
         workflow.next_batch()

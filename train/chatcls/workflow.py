@@ -45,7 +45,7 @@ BATCHING_FILE = REPO_ROOT / "train" / "config" / "batching.json"
 LABEL_TEMPLATE = "label-batch-prompt.txt"
 # What ingest records as the labeller (and a generator batch's generator) when a single ingest is given no
 # --labeller. An import never uses it: it takes the model's name from the file's MODEL: line, or --labeller.
-DEFAULT_LABELLER = "claude-web-sonnet"
+DEFAULT_LABELLER = "chatgpt-instant"
 REPEAT_GAP = 3          # a repeat comes at least this many batches after the item's first label
 KAPPA_MIN_PAIRS = 30
 KAPPA_LATEST = 50       # kappa over the latest pairs too, so drift shows against the overall value

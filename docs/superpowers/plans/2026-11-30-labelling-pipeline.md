@@ -14,7 +14,7 @@
 
 ## Global Constraints
 
-The Labeller and generator line below, and the Batches line's sizes and one open batch, were superseded on 2026-11-30: see "Labeller change (user, 2026-11-30)" in the design doc's Labeller section.
+The Labeller and generator line below, and the Batches line's sizes and one open batch, were superseded on 2026-11-30, and again on 2026-12-01 (ChatGPT Instant, run by a Claude Code session with Claude in Chrome): see "Labeller change (user, 2026-11-30)", "Rounds" and "Labeller change 2 (user, 2026-12-01)" in the design doc's Labeller section.
 
 - IRB: no participant data in this repo. Nothing under `train/` reads the home's `data/raw/`. The only bridge is `train/config/platform_lengths.json`: quantiles only (superseded: the file also holds per-platform participant and chat counts and the pull folder names, user 2026-11-30), written by the home script `scripts/classifier/length_quantiles.py`.
 - Labeller and generator: ChatGPT "medium" mode, a new temporary chat per batch, recorded as `labeller = "chatgpt-medium"`. Never the team's Claude accounts, never an API (user, 2026-11-30).

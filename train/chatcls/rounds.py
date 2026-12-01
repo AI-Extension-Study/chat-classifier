@@ -2,9 +2,10 @@
 
 `export` writes a folder that holds every batch it can make now: the open batches, unchanged, and a new
 batch for every piece of free work whose inputs exist, across all phases (the phase order does not gate
-an export, and max_open_batches does not apply). The user runs those batches on claude.ai, each in its
-own new chat, and brings back one text file with every reply. `import` splits that file at its BATCH,
-lines and ingests each reply with workflow.ingest and all its checks.
+an export, and max_open_batches does not apply). A Claude Code session with Claude in Chrome runs those
+batches through ChatGPT's Instant model, each in a new temporary chat, as the folder's INSTRUCTIONS.md says,
+and the folder's run.sh collects every reply in one file, replies.md. `import` splits that file at its
+BATCH, lines and ingests each reply with workflow.ingest and all its checks.
 
 data/rounds.jsonl logs both, in order: an "export" line per round and an "import" line per file, with
 the file's sha256, so the same file is never imported twice. From it come the next round's number; the
@@ -30,6 +31,7 @@ from chatcls import store, workflow
 from chatcls.taxonomy import REPO_ROOT
 
 INSTRUCTIONS_FILE = REPO_ROOT / "train" / "config" / "export-instructions.md"
+RUNNER_FILE = REPO_ROOT / "train" / "config" / "round-run.sh"   # copied into each round folder as run.sh
 REFUSALS_TO_ABANDON = 2     # imports that refused a batch's reply before the next export abandons it
 _SIZES = ("max_label_items", "max_paste_chars", "gen_cells_per_batch")
 # A BATCH, REFUSED or MODEL line counts once spaces and backticks are stripped from both ends, so one
@@ -52,10 +54,10 @@ def export(out: Path | None = None) -> dict:
     First the open batches refused at two imports are abandoned, so that their work can go in a new
     batch of this round. Then every phase, in phases.json order, makes batches until it has nothing more
     to hand out now. The folder gets every open batch except those still out with the user, generator
-    batches first: INSTRUCTIONS.md (train/config/export-instructions.md, filled), ALL.md (each paste
-    between ===== BEGIN <id> ===== and ===== END <id> ===== lines), batches/<id>.txt (byte copies of
-    data/batches/<id>.txt) and round.json. Each batch's record gets "round", the round that first
-    exported it.
+    batches first: INSTRUCTIONS.md (train/config/export-instructions.md, filled), run.sh (a copy of
+    train/config/round-run.sh, executable), ALL.md (each paste between ===== BEGIN <id> ===== and
+    ===== END <id> ===== lines), batches/<id>.txt (byte copies of data/batches/<id>.txt) and round.json.
+    Each batch's record gets "round", the round that first exported it.
 
     Returns {"round", "folder", "batch_ids", "counts", "chars", "abandoned", "waiting", "complete",
     "current"}: counts lists (phase, kind, batches, of them from earlier rounds) in phases.json order,
@@ -67,7 +69,8 @@ def export(out: Path | None = None) -> dict:
     phases = workflow.load_phases()
     limits = workflow.load_batching()
     template = INSTRUCTIONS_FILE.read_text(encoding="utf-8")
-    _instructions(template, 0, 0, 0)        # a bad template is refused before anything is written
+    runner = RUNNER_FILE.read_bytes()
+    _instructions(template, 0, 0, 0, Path("/"))     # a bad template is refused before anything is written
     events = store.read_round_events()
     k = 1 + max((event["round"] for event in events if event["event"] == "export"), default=0)
     folder = Path(out).absolute() if out is not None else store.data_dir() / "exports" / f"round-{k}"
@@ -95,9 +98,9 @@ def export(out: Path | None = None) -> dict:
     batch_ids = {kind: [b for b in ids if records[b]["kind"] == kind] for kind in ("gen", "label")}
     meta = {"round": k, "created_at": _now(), "batch_ids": batch_ids,
             "batch_sizes": {key: limits[key] for key in _SIZES}}
-    filled = _instructions(template, k, len(batch_ids["gen"]), len(batch_ids["label"]))
+    filled = _instructions(template, k, len(batch_ids["gen"]), len(batch_ids["label"]), folder)
     # store.open_batches() lists G before L, oldest first, so ids is in ALL.md's order already.
-    chars = _write_folder(folder, ids, filled, meta)
+    chars = _write_folder(folder, ids, filled, runner, meta)
     for batch_id in ids:
         store.note_round(batch_id, k)
     # Logged last: an export that stops before this line leaves a folder that the next export refuses to
@@ -107,14 +110,15 @@ def export(out: Path | None = None) -> dict:
             "abandoned": abandoned, "waiting": {}, "complete": False, "current": None}
 
 
-def _instructions(template: str, k: int, n_gen: int, n_label: int) -> str:
-    """INSTRUCTIONS.md: the template with its four placeholders filled. Raises ValueError if any other
+def _instructions(template: str, k: int, n_gen: int, n_label: int, folder: Path) -> str:
+    """INSTRUCTIONS.md: the template with its five placeholders filled, FOLDER with the round folder's
+    absolute path (the runner is handed the file's text, not its place). Raises ValueError if any other
     {{...}} is left, such as a misspelt placeholder."""
     filled = (template.replace("{{ROUND}}", str(k)).replace("{{N_BATCHES}}", str(n_gen + n_label))
-              .replace("{{N_GEN}}", str(n_gen)).replace("{{N_LABEL}}", str(n_label)))
+              .replace("{{N_GEN}}", str(n_gen)).replace("{{N_LABEL}}", str(n_label)).replace("{{FOLDER}}", str(folder)))
     if "{{" in filled:
         raise ValueError(f"{INSTRUCTIONS_FILE} has a placeholder other than {{{{ROUND}}}}, {{{{N_BATCHES}}}}, "
-                         "{{N_GEN}} and {{N_LABEL}}")
+                         "{{N_GEN}}, {{N_LABEL}} and {{FOLDER}}")
     return filled
 
 
@@ -158,7 +162,7 @@ def _sent(events: list[dict]) -> dict[str, int]:
     return sent
 
 
-def _write_folder(folder: Path, ids: list[str], instructions: str, meta: dict) -> int:
+def _write_folder(folder: Path, ids: list[str], instructions: str, runner: bytes, meta: dict) -> int:
     """Write the round's folder beside it under a temporary name, then rename it into place, so a folder
     under the round's name is always whole. Returns the pastes' total characters."""
     folder.parent.mkdir(parents=True, exist_ok=True)
@@ -177,6 +181,8 @@ def _write_folder(folder: Path, ids: list[str], instructions: str, meta: dict) -
                          + f"===== END {batch_id} =====\n\n".encode("utf-8"))
         (tmp / "ALL.md").write_bytes(b"".join(parts))
         (tmp / "INSTRUCTIONS.md").write_bytes(instructions.encode("utf-8"))
+        (tmp / "run.sh").write_bytes(runner)
+        (tmp / "run.sh").chmod(0o755)
         (tmp / "round.json").write_bytes((json.dumps(meta, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
         os.rename(tmp, folder)
     finally:
@@ -202,8 +208,8 @@ def _counts(phases: list[dict], records: dict[str, dict]) -> list[tuple[str, str
 def import_file(path: Path, labeller: str | None = None) -> dict:
     """Store the replies in one file from a round, and log the import in data/rounds.jsonl.
 
-    The labeller is "claude.ai <name>" from the file's first non-blank line, MODEL: <name>, or labeller
-    when given; a file with neither is refused. The file is split at every line that is exactly
+    The labeller is <name> from the file's first non-blank line, MODEL: <name> (run.sh writes
+    "chatgpt.com <the model menu's name>"), or labeller when given; a file with neither is refused. The file is split at every line that is exactly
     BATCH,<id> once spaces and backticks are stripped from both ends: each piece runs from its BATCH
     line to the next one or to the end of the file, and text before the first is ignored. Each piece
     goes to workflow.ingest. When an id has several pieces, they are tried from the last to the first,
@@ -252,7 +258,7 @@ def import_file(path: Path, labeller: str | None = None) -> dict:
         name = _model_name(lines)
         if name is None:
             raise ValueError("the file has no MODEL: line; add it or pass --labeller")
-        labeller, source = f"claude.ai {name}", "the file's MODEL: line"
+        labeller, source = name, "the file's MODEL: line"
     pieces, refusals = _split(lines)
     if not pieces and not refusals:
         raise ValueError(f"{path} has no BATCH, line and no REFUSED, line, so it holds no reply")

@@ -1,6 +1,9 @@
 """Test helpers shared by the generator tests and the paste-loop tests."""
 
 import json
+import os
+import subprocess
+from pathlib import Path
 
 from chatcls import taxonomy as t
 from chatcls.cells import Cell, Need, Person
@@ -49,3 +52,31 @@ def use_batching(path, monkeypatch, **changes) -> None:
     values = {key: value for key, value in {**BATCHING, **changes}.items() if value is not None}
     path.write_text(json.dumps(values), encoding="utf-8")
     monkeypatch.setenv("CHATCLS_BATCHING", str(path))
+
+
+RUN_SH = t.REPO_ROOT / "train" / "config" / "round-run.sh"
+
+
+class Runner:
+    """Runs a round folder's run.sh with pbcopy and pbpaste faked by a file, the clipboard. broken_copy makes
+    pbcopy lose what it is given, as a clipboard that refuses the text would."""
+
+    def __init__(self, folder: Path, scratch: Path, broken_copy: bool = False):
+        self.folder, self.clip = folder, scratch / "clipboard"
+        fake = scratch / "fakebin"
+        fake.mkdir(exist_ok=True)
+        copy = "cat > /dev/null\n" if broken_copy else 'cat > "$FAKE_CLIPBOARD"\n'
+        for name, body in (("pbcopy", copy), ("pbpaste", 'cat "$FAKE_CLIPBOARD" 2>/dev/null\nexit 0\n')):
+            (fake / name).write_text("#!/bin/bash\n" + body)
+            (fake / name).chmod(0o755)
+        self.env = {**os.environ, "PATH": f"{fake}:{os.environ['PATH']}", "FAKE_CLIPBOARD": str(self.clip)}
+
+    def __call__(self, *args: str) -> subprocess.CompletedProcess:
+        return subprocess.run([str(self.folder / "run.sh"), *args], env=self.env, capture_output=True, text=True)
+
+    def put(self, text: str) -> None:
+        """Put text on the clipboard, as ChatGPT's copy button would."""
+        self.clip.write_bytes(text.encode("utf-8"))
+
+    def held(self) -> bytes:
+        return self.clip.read_bytes() if self.clip.exists() else b""

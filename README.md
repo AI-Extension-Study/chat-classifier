@@ -8,7 +8,7 @@ Credits: real chats come from WildChat-1M (Zhao et al. 2024, `allenai/WildChat-1
 
 ## Labelling
 
-Every label and every synthetic chat comes from Sonnet on claude.ai with extended thinking off, on a test Claude account, each batch in its own new chat with memory off. Never the team's own Claude accounts, never an API. `./bin/paste` runs everything below.
+Every label and every synthetic chat comes from ChatGPT's Instant model on chatgpt.com, each batch in a new temporary chat (user, 2026-12-01). A Claude Code session with Claude in Chrome runs the batches, with the round folder's `run.sh`; Claude only moves text between the folder and ChatGPT, and never labels or writes a chat. Never an API. `./bin/paste` runs everything below.
 
 ### One-time setup
 
@@ -21,15 +21,15 @@ A frozen pool is never rewritten; `data/MANIFEST.json` records its sha256, and e
 
 ### Rounds
 
-Nobody drives a browser from this machine. The work goes in rounds of three steps:
+The work goes in rounds of three steps:
 
 1. `./bin/paste export` writes a folder, `data/exports/round-<k>/`, with every batch that can be made now. `--out DIR` writes it to DIR instead. A folder that exists is refused, never overwritten.
-2. Whoever runs the round takes the folder to claude.ai elsewhere and follows its `INSTRUCTIONS.md`: each batch goes in its own new chat, every reply's code block goes into one text file whose first line is `MODEL: ` and the model's name as the menu shows it, and a batch the chatbot refused gets a line `REFUSED,<id>`, or `REFUSED,<id>,<n>` when the chatbot names the item or cell it will not do.
-3. `./bin/paste import FILE` stores every reply in that file and prints one summary.
+2. Paste the folder's `INSTRUCTIONS.md` into a Claude Code session with Claude in Chrome, on a Mac whose Chrome is signed in to ChatGPT. The session sends each batch to ChatGPT's Instant model in a new temporary chat, and the folder's `run.sh` collects every reply in the folder's `replies.md`, whose first line is `MODEL: chatgpt.com <the model menu's name>`. A batch ChatGPT refused gets a line `REFUSED,<id>`, or `REFUSED,<id>,<n>` when ChatGPT names the item or cell it will not do.
+3. `./bin/paste import data/exports/round-<k>/replies.md` stores every reply in that file and prints one summary. Any file in that format works: `import FILE`.
 
-It takes two or three rounds. At the sizes in `batching.json`, with every reply good, they hold about 245, 100 and 7 batches (measured on copies of the frozen pools):
+It takes two or three rounds. At the sizes in `batching.json`, with every reply good, they hold 314, 147 and 9 batches (measured on copies of the frozen pools, 2026-12-01):
 
-1. Round 1: every generator batch (the training and the test cells) and every WildChat label batch, about 8.7 million characters of pastes.
+1. Round 1: every generator batch (175, the training and the test cells) and every WildChat label batch (139), about 9.6 million characters of pastes.
 2. Round 2: the label batches for the chats round 1 wrote, the repeats now due, and round 1's leftovers.
 3. Round 3: whatever is still missing, mostly the synthetic chats' repeats.
 
@@ -37,14 +37,15 @@ It takes two or three rounds. At the sizes in `batching.json`, with every reply 
 
 | File | What |
 |---|---|
-| `INSTRUCTIONS.md` | the steps for whoever runs the round, from `train/config/export-instructions.md` |
+| `INSTRUCTIONS.md` | the prompt to paste into the Claude Code session: `train/config/export-instructions.md` with the round's numbers and the folder's path |
+| `run.sh` | the session's file and clipboard work (`train/config/round-run.sh`, below) |
 | `ALL.md` | every batch, generator batches first, each between `===== BEGIN <id> =====` and `===== END <id> =====` lines |
 | `batches/<id>.txt` | each batch's paste, a byte copy of `data/batches/<id>.txt` |
 | `round.json` | the round number, when it was made, the batch ids by kind and the batch sizes |
 
 An export holds every open batch unchanged (same id, same paste) and a new batch for every piece of work it can make now, in all phases at once: generator cells, WildChat items up to their targets, the synthetic chats written so far, and the repeats now due. Neither the phase order nor `max_open_batches` applies, and it goes over the phases until a pass makes no batch, so a repeat that falls due while it runs goes in the same round. It leaves out the batches still out with the user, those exported since the latest import that counted (below), so a second export with no import between prints `Nothing to export: the N batches of round 1 are waiting on an import`. When every phase is complete it prints `Nothing to export: every phase is complete.` Each batch's record gets `round`, the round that first exported it.
 
-`import` takes the model's name from the file's first line that is not blank, `MODEL: <name>`, and stores `claude.ai <name>` as the labeller on every label and as the generator on every generator batch; `--labeller NAME` stores NAME instead. A file with neither is refused, and so is a file whose bytes an import read before (the message gives that import's date); an import that stopped halfway was never logged, so it can be run again. The file is split at every line that is `BATCH,<id>` once spaces and backticks are stripped from both ends. Each reply runs from its BATCH line to the next one, so prose, code fences and Windows line ends around the replies do no harm; text before the first BATCH line is ignored. Each reply goes through the same checks as `ingest`. A batch whose reply is in the file twice is tried from the last copy to the first, and the first copy that is stored wins. The summary gives, per batch, what was stored or why not, then the totals: stored, refused, refused by the chatbot, exported but absent from the file, and unknown ids.
+`import` takes the model's name from the file's first line that is not blank, `MODEL: <name>`, and stores `<name>` as the labeller on every label and as the generator on every generator batch; `--labeller NAME` stores NAME instead. A file with neither is refused, and so is a file whose bytes an import read before (the message gives that import's date); an import that stopped halfway was never logged, so it can be run again. The file is split at every line that is `BATCH,<id>` once spaces and backticks are stripped from both ends. Each reply runs from its BATCH line to the next one, so prose, code fences and Windows line ends around the replies do no harm; text before the first BATCH line is ignored. Each reply goes through the same checks as `ingest`. A batch whose reply is in the file twice is tried from the last copy to the first, and the first copy that is stored wins. The summary gives, per batch, what was stored or why not, then the totals: stored, refused, refused by the chatbot, exported but absent from the file, and unknown ids.
 
 A refused reply, a bare `REFUSED` line and a batch missing from the file all leave the batch open, and the next export holds it again. A batch refused at two imports, by a reply that failed its checks or by a `REFUSED` line, is abandoned by the next export, which says so, and its work goes in a new batch of that round. `REFUSED,<id>,<n>` names the item (its `<<<ITEM n>>>` number) or the cell (the n-th `CELL`) that the chatbot will not do: the import sets it aside, as `skip` does, and abandons the batch, so the next export re-batches the rest without it. A numbered line whose n is out of range or no number is reported, sets nothing aside and counts as a bare line; a `REFUSED` line for a batch that is not open is reported and changes nothing. A label batch whose labels an interrupted ingest or import stored already is reported with the advice to abandon it, which keeps its labels.
 
@@ -52,24 +53,28 @@ An import counts as its round coming back only if it names a batch that is out. 
 
 `data/imports/` keeps a byte copy of every imported file, and `data/rounds.jsonl` logs every export and import.
 
+### run.sh
+
+The session never holds a batch or a reply in its own context: `./run.sh copy ID` puts a batch on the clipboard, checks the clipboard holds exactly its bytes, and prints how long the pasted text should be and its last line, so the session can check the message box. `./run.sh save ID` takes the reply off the clipboard after ChatGPT's copy button, and stores it in `replies.md` only if it has the line `BATCH,ID`. It refuses an empty clipboard, one still holding a batch, and a reply to another batch. A reply with no `END,<n>` line yet is kept as a part, so a reply in several code blocks, or continued after `continue`, is joined, without its repeated BATCH line; code fence lines are dropped. A stored reply whose rows (or chats and SKIP lines, four versions a cell) do not match the batch, or its END count, goes back in the queue for one more try in a new chat, and both copies stay in `replies.md` for the import to choose from. `drop` throws away a cut-off reply, and after a batch's second try `drop` records `REFUSED,<id>` instead. `next` hands out the batches in order, `status` counts them and times them, and `largest` names the largest label batch, which the session sends first to find out whether ChatGPT takes a paste that long. State is in the folder's `.run/` and the log in `run-log.tsv`, so a session that stops can go on. `./run.sh help` lists every command. Bash 3.2 and macOS tools only; `train/tests/test_round_run.py` runs it with the clipboard faked.
+
 ### One batch at a time
 
 `next` and `ingest` run the same work one batch at a time, through the clipboard:
 
 1. `./bin/paste next --copy` makes the next batch and puts it on the clipboard.
-2. In claude.ai, open a new chat with memory off, pick Sonnet with extended thinking off, paste and send.
+2. In chatgpt.com, open a new temporary chat, pick Instant in the model menu, paste and send.
 3. When the reply is finished, press the copy button on its code block. If the reply is split over several code blocks, copy the whole reply instead, with the copy button under it.
 4. `./bin/paste ingest --labeller NAME` reads the clipboard, checks the reply and stores it.
 
 Then again from 1. `./bin/paste status` shows each phase's progress, the open batches, what is set aside and the labeller's agreement with itself. `next` without `--copy` only saves the paste (`data/batches/<id>.txt`), `copy BATCH_ID` puts an open batch's paste back on the clipboard, `ingest --file PATH` reads a saved reply instead of the clipboard, and `next --phase NAME` makes a batch of another phase than the current one.
 
-`ingest` stores the `--labeller` name on every label of the reply, and on a generator batch's record as `generator`; without `--labeller` it stores `claude-web-sonnet`. A blank name is refused. With the exact model name on each label, a change of model in claude.ai shows in the data.
+`ingest` stores the `--labeller` name on every label of the reply, and on a generator batch's record as `generator`; without `--labeller` it stores `chatgpt-instant`. A blank name is refused. With the exact model name on each label, a change of model in ChatGPT shows in the data.
 
 After an ingest, and for each batch in an import's summary, `Back in the queue` lists the items that got no valid row and the cells missing a version; they come back in a later batch by themselves. An item or cell that fails twice on its own is set aside instead (`Set aside, not back in the queue`), so it cannot block its phase (below). `Errors in the reply` lists the lines that were not stored, and why. `Length warnings` flag generated chats whose length is off the cell's; those chats are kept.
 
 ### Several open batches, and batch sizes
 
-`train/config/batching.json` sets the batch sizes and how many batches can be open at once: `max_label_items` (60) and `max_paste_chars` (120,000) for a label paste, `gen_cells_per_batch` (8) for a generator paste, and `max_open_batches` (3). `next` reads it for every batch, so an edit counts from the next batch on, and `$CHATCLS_BATCHING` names another file. Every key must be there and no other, each a positive integer.
+`train/config/batching.json` sets the batch sizes and how many batches can be open at once: `max_label_items` (40) and `max_paste_chars` (60,000) for a label paste, `gen_cells_per_batch` (8) for a generator paste, and `max_open_batches` (3). `next` reads it for every batch, so an edit counts from the next batch on, and `$CHATCLS_BATCHING` names another file. Every key must be there and no other, each a positive integer.
 
 `next` makes a batch only while fewer than `max_open_batches` are open. An export leaves that limit aside, since a round holds every batch it can make, so after an export `next` refuses until enough of them close. Everything in an open batch is reserved: no other batch takes its items, repeats or cells. `ingest`, `copy`, `abandon` and `skip` work on any open batch by its id. A phase is complete, and the next one starts, only when its targets are met, no repeat is waiting and none of its batches is open. So when everything the current phase has left is in open batches, or is a repeat waiting for its gap, `next` refuses with `phase X has nothing to hand out until one of its open batches (...) closes` (`WaitForOpen`): ingest a reply, or abandon a batch, and run `next` again.
 
@@ -151,7 +156,7 @@ Everything the loop writes stays in `data/`, which git ignores except `data/MANI
 | `data/pools/` | the frozen pools (`real-*`, `cells-*`) and the generated chats (`synthetic-*`, append-only) |
 | `data/batches/<id>.txt`, `<id>.json` | each paste, and its record: items or cells, repeats, template and its sha256, times, the round that first exported it, the ids its reply struck, and for a generator batch the cells it accepted, its SKIP lines and the generator's name |
 | `data/replies/<id>.txt` | each raw reply; one that was refused and pasted again is kept as `<id>.replaced-<k>.txt` |
-| `data/labels.jsonl` | one line per label: item, batch, position, work, intent, topic and its group, labeller (`claude.ai <name>` from an imported file's MODEL line, or the `--labeller` name), repeat or not |
+| `data/labels.jsonl` | one line per label: item, batch, position, work, intent, topic and its group, labeller (`<name>` from an imported file's MODEL line, or the `--labeller` name), repeat or not |
 | `data/set_aside.jsonl` | one line per `skip` or `unskip`; the latest line for an item or cell is the one that counts. Read set-asides with `workflow.set_aside()`, not from this file alone |
 | `data/exports/round-<k>/` | each round's folder, as `export` wrote it |
 | `data/imports/<UTC timestamp>-<name>` | a byte copy of each imported file |
