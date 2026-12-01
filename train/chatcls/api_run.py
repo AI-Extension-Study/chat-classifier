@@ -2,15 +2,18 @@
 
 `run` sends each batch's paste, unchanged, as the one user message of its own request, with thinking off (the
 counterpart of ChatGPT's Instant). Each reply is checked with the import's own parsers; a reply the import would
-not store whole is sent once more in a fresh request (TRIES), and every reply goes in the file, so the import
-tries the last first. A batch with no reply text after its tries gets a REFUSED line. Each reply is kept in
-<folder>/api/<id>.<try>.txt as it arrives, with its tokens and cost in <folder>/api/log.jsonl, so a run that
-stops goes on where it left off without paying twice. When every batch is finished, the run writes
-<folder>/round-<k>-replies-api.md in the import's format.
+not store whole is sent once more in a fresh request (TRIES), and every reply goes in the file, the one the
+import would store the most of last, since the import tries the last first. A batch with no reply text after its
+tries gets a REFUSED line. Each reply is kept in <folder>/api/<id>.<try>.txt as it arrives, with its tokens and
+cost in <folder>/api/log.jsonl, so a run that stops goes on where it left off without paying twice. When every
+batch is finished, the run writes <folder>/round-<k>-replies-api.md in the import's format.
+
+`send_all` is the engine under it, for any list of jobs, any of the PRICES models, thinking on or off; the
+labeller pilot (relabel.py) uses it too.
 
 Money: each request is reserved at its worst case (every paste character a token, max_tokens out) before it is
-sent, and the run never lets its spending plus its reservations pass the budget. A fatal API error (a bad key,
-no balance) stops the run, keeping what came back.
+sent, and a run never lets its spending plus its reservations pass the budget. A fatal API error (a bad key, no
+balance) stops the run, keeping what came back.
 
 Only the round's pastes leave the machine: WildChat chats, which are public, and the synthetic chats.
 """
@@ -26,6 +29,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 from threading import Event, Lock
+from typing import Callable
 
 from chatcls import store
 from chatcls.cells import cell_from_dict
@@ -37,12 +41,16 @@ MODEL = "deepseek-flash"
 KEYCHAIN_SERVICE = "chat-classifier-deepseek"
 TRIES = 2
 MAX_TOKENS = {"label": 4096, "gen": 16384}     # a label reply is ~15 tokens a row; a generator reply ~600 a cell
+THINKING_MAX_TOKENS = 32768                    # reasoning and answer together, with thinking on
 # USD per million tokens at peak, from api-docs.deepseek.com/quick_start/pricing (read 2026-12-01). Off-peak is
 # half; peak is 01:00-04:00 and 06:00-10:00 UTC, Monday to Friday (Chinese holidays, off-peak in full, are
 # priced as peak here, which only overstates the cost).
-PRICE = {"hit": 0.006, "miss": 0.30, "out": 1.20}
+PRICES = {"deepseek-flash": {"hit": 0.006, "miss": 0.30, "out": 1.20},
+          "deepseek-v4-pro": {"hit": 0.044, "miss": 1.32, "out": 3.96}}
 PEAK_HOURS = ((1, 4), (6, 10))
 ATTEMPTS = 6                                   # sends of one try through transient errors (429, 5xx, timeouts)
+
+Check = Callable[[str], tuple[bool, str, int]]   # a reply's text -> (stored whole, why not, how much is usable; -1 none)
 
 
 class ApiError(Exception):
@@ -65,9 +73,10 @@ def api_key() -> str:
                      f"security add-generic-password -a chat-classifier -s {KEYCHAIN_SERVICE} -w KEY")
 
 
-def payload(paste: str, kind: str) -> dict:
-    return {"model": MODEL, "messages": [{"role": "user", "content": paste}], "thinking": {"type": "disabled"},
-            "max_tokens": MAX_TOKENS[kind], "stream": False}
+def payload(paste: str, kind: str, model: str = MODEL, thinking: bool = False) -> dict:
+    return {"model": model, "messages": [{"role": "user", "content": paste}],
+            "thinking": {"type": "enabled" if thinking else "disabled"},
+            "max_tokens": THINKING_MAX_TOKENS if thinking else MAX_TOKENS[kind], "stream": False}
 
 
 def is_peak(when: datetime) -> bool:
@@ -75,19 +84,17 @@ def is_peak(when: datetime) -> bool:
     return when.weekday() < 5 and any(start <= when.hour < end for start, end in PEAK_HOURS)
 
 
-def cost(usage: dict, when: datetime) -> float:
-    """Dollars for one response's usage, at the price of the time it was sent."""
+def cost(usage: dict, when: datetime, model: str = MODEL) -> float:
+    """Dollars for one response's usage, at the model's price at the time it was sent. Reasoning tokens are part
+    of completion_tokens."""
+    price = PRICES[model]
     hit = usage.get("prompt_cache_hit_tokens", 0)
     miss = usage.get("prompt_cache_miss_tokens", usage.get("prompt_tokens", 0) - hit)
-    per_million = hit * PRICE["hit"] + miss * PRICE["miss"] + usage.get("completion_tokens", 0) * PRICE["out"]
+    per_million = hit * price["hit"] + miss * price["miss"] + usage.get("completion_tokens", 0) * price["out"]
     return per_million / 1e6 * (1.0 if is_peak(when) else 0.5)
 
 
-def worst_case(paste: str, kind: str, when: datetime) -> float:
-    return cost({"prompt_cache_miss_tokens": len(paste), "completion_tokens": MAX_TOKENS[kind]}, when)
-
-
-def post(body: dict, key: str, timeout: float = 600) -> dict:
+def post(body: dict, key: str, timeout: float = 900) -> dict:
     request = urllib.request.Request(URL, data=json.dumps(body).encode("utf-8"), method="POST",
                                      headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
     try:
@@ -107,6 +114,99 @@ def round_folder(k: int | None = None) -> Path:
     if event is None:
         raise ValueError("no round has been exported yet" if k is None else f"round {k} was never exported")
     return Path(event["folder"])
+
+
+def read_log(path: Path) -> dict[str, list[dict]]:
+    tries: dict[str, list[dict]] = {}
+    if path.exists():
+        for line in path.read_text(encoding="utf-8").splitlines():
+            entry = json.loads(line)
+            tries.setdefault(entry["id"], []).append(entry)
+    return tries
+
+
+def finished(entries: list[dict]) -> bool:
+    return any(entry["ok"] for entry in entries) or len(entries) >= TRIES
+
+
+def send_all(jobs: list[dict], out_dir: Path, budget: float, model: str = MODEL, thinking: bool = False, post=post,
+             key: str | None = None, now=lambda: datetime.now(timezone.utc), sleep=time.sleep, workers: int = 16) -> dict:
+    """Send each job {"id", "paste", "kind", "check"} that is not finished, at most `workers` at a time, within
+    `budget` dollars of new spending. A try's reply goes to out_dir/<id>.<try>.txt and its record to
+    out_dir/log.jsonl (never the key); a job is finished when a try passes its check, or after TRIES tries.
+
+    Returns {"cost", "unfinished", "tries"}: this run's spending, the jobs still to send (budget, or the API kept
+    failing), and every job's tries so far. Raises ApiError, after the requests in flight end, on a fatal error.
+    """
+    out_dir.mkdir(parents=True, exist_ok=True)
+    log_path = out_dir / "log.jsonl"
+    tries = read_log(log_path)
+    key = key if key is not None else api_key()
+    lock, stop = Lock(), Event()
+    money = {"spent": 0.0, "reserved": 0.0}
+    unfinished: list[str] = []
+    fatal: list[ApiError] = []
+
+    def one(job: dict) -> None:
+        job_id = job["id"]
+        body = payload(job["paste"], job["kind"], model, thinking)
+        while not finished(tries.get(job_id, [])):
+            if stop.is_set():
+                unfinished.append(job_id)
+                return
+            when = now()
+            reserve = cost({"prompt_cache_miss_tokens": len(job["paste"]), "completion_tokens": body["max_tokens"]}, when, model)
+            with lock:
+                if money["spent"] + money["reserved"] + reserve > budget:
+                    unfinished.append(job_id)
+                    return
+                money["reserved"] += reserve
+            try:
+                response = None
+                for attempt in range(ATTEMPTS):
+                    try:
+                        response = post(body, key)
+                        break
+                    except ApiError as error:
+                        if error.fatal:
+                            fatal.append(error)
+                            stop.set()
+                            unfinished.append(job_id)
+                            return
+                        if attempt < ATTEMPTS - 1:
+                            sleep(min(60, 2 ** attempt * 2))
+                if response is None:
+                    unfinished.append(job_id)
+                    return
+            finally:
+                with lock:
+                    money["reserved"] -= reserve
+            choice = (response.get("choices") or [{}])[0]
+            text = (choice.get("message") or {}).get("content") or ""
+            spent = cost(response.get("usage") or {}, when, model)
+            ok, why, _ = job["check"](text)
+            n = len(tries.get(job_id, [])) + 1
+            (out_dir / f"{job_id}.{n}.txt").write_text(text, encoding="utf-8")
+            entry = {"id": job_id, "try": n, "ok": ok, "why": why, "finish_reason": choice.get("finish_reason"),
+                     "model": response.get("model"), "usage": response.get("usage"), "cost": spent,
+                     "at": when.isoformat(timespec="seconds")}
+            with lock:
+                money["spent"] += spent
+                tries.setdefault(job_id, []).append(entry)
+                with log_path.open("a", encoding="utf-8") as log:
+                    log.write(json.dumps(entry) + "\n")
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        list(pool.map(one, [job for job in jobs if not finished(tries.get(job["id"], []))]))
+    if fatal:
+        raise fatal[0]
+    order = {job["id"]: k for k, job in enumerate(jobs)}
+    return {"cost": money["spent"], "unfinished": sorted(set(unfinished), key=order.get), "tries": tries}
+
+
+def best_last(texts: list[str], check: Check) -> list[str]:
+    """The non-empty replies, the one the import would store the most of last."""
+    return sorted((text for text in texts if text.strip()), key=lambda text: check(text)[2])
 
 
 def _checker():
@@ -136,15 +236,6 @@ def _checker():
     return check
 
 
-def _read_log(path: Path) -> dict[str, list[dict]]:
-    tries: dict[str, list[dict]] = {}
-    if path.exists():
-        for line in path.read_text(encoding="utf-8").splitlines():
-            entry = json.loads(line)
-            tries.setdefault(entry["id"], []).append(entry)
-    return tries
-
-
 def run(folder: Path, budget: float, post=post, key: str | None = None, now=lambda: datetime.now(timezone.utc),
         sleep=time.sleep, workers: int = 16, only: list[str] | None = None) -> dict:
     """Send the round's unfinished batches, at most `workers` at a time, within `budget` dollars of new spending.
@@ -161,81 +252,19 @@ def run(folder: Path, budget: float, post=post, key: str | None = None, now=lamb
         if batch_id not in ids:
             raise ValueError(f"{batch_id} is not a batch of this round")
     todo = [batch_id for batch_id in ids if not only or batch_id in only]
-    api_dir = folder / "api"
-    api_dir.mkdir(exist_ok=True)
-    log_path = api_dir / "log.jsonl"
-    tries = _read_log(log_path)
-    key = key if key is not None else api_key()
     check = _checker()
-    lock, stop = Lock(), Event()
-    money = {"spent": 0.0, "reserved": 0.0}
-    unfinished: list[str] = []
-    fatal: list[ApiError] = []
-
-    def finished(batch_id: str) -> bool:
-        done = tries.get(batch_id, [])
-        return any(entry["ok"] for entry in done) or len(done) >= TRIES
-
-    def one(batch_id: str) -> None:
-        record = store.load_manifest(batch_id)
-        paste = (folder / "batches" / f"{batch_id}.txt").read_text(encoding="utf-8")
-        while not finished(batch_id):
-            if stop.is_set():
-                unfinished.append(batch_id)
-                return
-            when = now()
-            reserve = worst_case(paste, record["kind"], when)
-            with lock:
-                if money["spent"] + money["reserved"] + reserve > budget:
-                    unfinished.append(batch_id)
-                    return
-                money["reserved"] += reserve
-            try:
-                response = None
-                for attempt in range(ATTEMPTS):
-                    try:
-                        response = post(payload(paste, record["kind"]), key)
-                        break
-                    except ApiError as error:
-                        if error.fatal:
-                            fatal.append(error)
-                            stop.set()
-                            unfinished.append(batch_id)
-                            return
-                        if attempt < ATTEMPTS - 1:
-                            sleep(min(60, 2 ** attempt * 2))
-                if response is None:
-                    unfinished.append(batch_id)
-                    return
-            finally:
-                with lock:
-                    money["reserved"] -= reserve
-            choice = (response.get("choices") or [{}])[0]
-            text = (choice.get("message") or {}).get("content") or ""
-            spent = cost(response.get("usage") or {}, when)
-            ok, why, _ = check(batch_id, record, text)
-            n = len(tries.get(batch_id, [])) + 1
-            (api_dir / f"{batch_id}.{n}.txt").write_text(text, encoding="utf-8")
-            entry = {"id": batch_id, "try": n, "ok": ok, "why": why, "finish_reason": choice.get("finish_reason"),
-                     "model": response.get("model"), "usage": response.get("usage"), "cost": spent,
-                     "at": when.isoformat(timespec="seconds")}
-            with lock:
-                money["spent"] += spent
-                tries.setdefault(batch_id, []).append(entry)
-                with log_path.open("a", encoding="utf-8") as log:
-                    log.write(json.dumps(entry) + "\n")
-
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        list(pool.map(one, [batch_id for batch_id in todo if not finished(batch_id)]))
-    if fatal:
-        raise fatal[0]
-    unfinished = [batch_id for batch_id in ids if batch_id in set(unfinished)]
-    failed = [b for b in todo if finished(b) and not any(entry["ok"] for entry in tries[b])]
+    records = {batch_id: store.load_manifest(batch_id) for batch_id in todo}
+    jobs = [{"id": b, "kind": records[b]["kind"], "paste": (folder / "batches" / f"{b}.txt").read_text(encoding="utf-8"),
+             "check": (lambda text, b=b: check(b, records[b], text))} for b in todo]
+    api_dir = folder / "api"
+    sent = send_all(jobs, api_dir, budget, post=post, key=key, now=now, sleep=sleep, workers=workers)
+    tries = sent["tries"]
+    failed = [b for b in todo if finished(tries.get(b, [])) and not any(entry["ok"] for entry in tries[b])]
     file = None
-    if not only and not unfinished and all(finished(b) for b in ids):
+    if not only and not sent["unfinished"] and all(finished(tries.get(b, [])) for b in ids):
         file = _write_file(folder, meta["round"], ids, tries, api_dir, check)
     this_run = [e for b in todo for e in tries.get(b, [])]
-    return {"file": file, "cost": money["spent"], "unfinished": unfinished, "failed": failed,
+    return {"file": file, "cost": sent["cost"], "unfinished": sent["unfinished"], "failed": failed,
             "sent": sum(len(tries.get(b, [])) for b in todo), "ok_first": sum(1 for e in this_run if e["try"] == 1 and e["ok"]),
             "retried": sum(1 for b in todo if len(tries.get(b, [])) > 1)}
 
@@ -249,8 +278,7 @@ def _write_file(folder: Path, k: int, ids: list[str], tries: dict[str, list[dict
     for batch_id in ids:
         record = store.load_manifest(batch_id)
         texts = [(api_dir / f"{batch_id}.{entry['try']}.txt").read_text(encoding="utf-8") for entry in tries[batch_id]]
-        texts = sorted((text for text in texts if text.strip()), key=lambda text: check(batch_id, record, text)[2])
-        texts = [text.rstrip("\n") for text in texts]
+        texts = [text.rstrip("\n") for text in best_last(texts, lambda text: check(batch_id, record, text))]
         parts += [f"{text}\n\n" for text in texts] if texts else [f"REFUSED,{batch_id}\n\n"]
     path = folder / f"round-{k}-replies-api.md"
     tmp = path.with_name(f".{path.name}.tmp")
@@ -263,10 +291,10 @@ def estimate(folder: Path, when: datetime) -> float:
     """A typical cost for the round's unfinished batches: every 4 paste characters a token, and ~15 tokens a label
     row or ~600 a generator cell out."""
     meta = json.loads((Path(folder) / "round.json").read_text(encoding="utf-8"))
-    tries = _read_log(Path(folder) / "api" / "log.jsonl")
+    tries = read_log(Path(folder) / "api" / "log.jsonl")
     total = 0.0
     for batch_id in meta["batch_ids"]["gen"] + meta["batch_ids"]["label"]:
-        if any(entry["ok"] for entry in tries.get(batch_id, [])) or len(tries.get(batch_id, [])) >= TRIES:
+        if finished(tries.get(batch_id, [])):
             continue
         record = store.load_manifest(batch_id)
         chars = len((Path(folder) / "batches" / f"{batch_id}.txt").read_text(encoding="utf-8"))

@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable, Iterator
 
-from chatcls import api_run, cells, rounds, store, wildchat, workflow
+from chatcls import api_run, cells, relabel, rounds, store, wildchat, workflow
 from chatcls.taxonomy import REPO_ROOT, PromptChanged
 
 # The real pools (plan, Global Constraints). One seed serves the sampling and the split.
@@ -68,6 +68,12 @@ def main(argv: list[str] | None = None) -> int:
     api.add_argument("--round", type=int, help="the round (default: the latest exported)")
     api.add_argument("--workers", type=int, default=16, help="requests at the same time (default 16)")
     api.add_argument("--only", help="comma-separated batch ids: send only these, and write no file (a smoke test)")
+    pilot = commands.add_parser("pilot", help="relabel the pilot set (every item labelled twice, and 125 synthetic chats a "
+                                              "platform) with a smarter DeepSeek model or mode, apart from the pipeline")
+    pilot.add_argument("arm", choices=sorted(relabel.ARMS))
+    pilot.add_argument("--budget", type=float, required=True, help="the most this run may spend, in dollars")
+    pilot.add_argument("--workers", type=int, default=8, help="requests at the same time (default 8)")
+    commands.add_parser("pilot-compare", help="put each pilot arm next to the current labels")
     refresh = commands.add_parser("refresh-runner", help="write an exported round's RUN.html and INSTRUCTIONS.md again "
                                                           "from the current templates; the page's saved progress carries over")
     refresh.add_argument("--round", type=int, help="the round (default: the latest exported)")
@@ -83,7 +89,7 @@ def main(argv: list[str] | None = None) -> int:
     else:
         loop = {"next": _next, "copy": _copy, "ingest": _ingest, "status": _status, "abandon": _abandon,
                 "skip": _skip, "unskip": _unskip, "export": _export, "import": _import, "refresh-runner": _refresh_runner,
-                "api-run": _api_run}
+                "api-run": _api_run, "pilot": _pilot, "pilot-compare": _pilot_compare}
         try:
             loop[args.command](args)
         except LOOP_ERRORS as error:
@@ -213,6 +219,31 @@ def _api_run(args: argparse.Namespace) -> None:
         print(f"Unfinished (budget, or the API kept failing): {', '.join(out['unfinished'])}. Run again to finish them.")
     if out["file"]:
         print(f"Wrote {out['file']}. Read it with ./bin/paste import {out['file']}")
+
+
+def _pilot(args: argparse.Namespace) -> None:
+    batches = relabel.make_batches(relabel.pilot_items())
+    print(f"Pilot set: {sum(len(b['item_ids']) for b in batches)} items in {len(batches)} batches, in {relabel.folder()}.")
+    out = relabel.run(args.arm, args.budget, workers=args.workers)
+    print(f"{args.arm}: {out['labelled']} of {out['items']} items labelled; this run cost ${out['cost']:.4f}.")
+    if out["unfinished"]:
+        print(f"Unfinished (budget, or the API kept failing): {', '.join(out['unfinished'])}. Run again to finish them.")
+
+
+def _pilot_compare(args: argparse.Namespace) -> None:
+    pct = lambda share: "n/a" if share is None else f"{share:.0%}"
+    found = relabel.compare()
+    if not found:
+        print("No pilot arm has results yet: ./bin/paste pilot ARM --budget USD")
+    for arm, m in found.items():
+        w = m["written"]
+        print(f"{arm}: {m['items']} items.")
+        print(f"  Same as the current labels: intent {pct(m['agree']['intent'])}, topic group {pct(m['agree']['topic_group'])}.")
+        print(f"  Synthetic chats labelled as written (n={w['n']}), now -> {arm}: intent {pct(w['flash']['intent'])} -> "
+              f"{pct(w['arm']['intent'])}, topic group {pct(w['flash']['topic_group'])} -> {pct(w['arm']['topic_group'])}.")
+        for platform, b in m["by_platform"].items():
+            print(f"    {platform} (n={b['n']}): intent {pct(b['flash']['intent'])} -> {pct(b['arm']['intent'])}, "
+                  f"topic group {pct(b['flash']['topic_group'])} -> {pct(b['arm']['topic_group'])}")
 
 
 def _refresh_runner(args: argparse.Namespace) -> None:
