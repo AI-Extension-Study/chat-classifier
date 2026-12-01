@@ -34,7 +34,7 @@ from chatcls.taxonomy import REPO_ROOT
 INSTRUCTIONS_FILE = REPO_ROOT / "train" / "config" / "export-instructions.md"
 RUNNER_DIR = REPO_ROOT / "train" / "runner"    # page.html, core.mjs and ui.js, which make each folder's RUN.html
 _PAGE_SLOT = re.compile(r"\{\{(ROUND|N_BATCHES|META|DATA|CORE|UI)\}\}")
-_EXPORTED = re.compile(r"^export (?:const|function) (\w+)", re.MULTILINE)
+_EXPORTED = re.compile(r"^export (?:const|function|async function|let|class) (\w+)", re.MULTILINE)
 REFUSALS_TO_ABANDON = 2     # imports that refused a batch's reply before the next export abandons it
 _SIZES = ("max_label_items", "max_paste_chars", "gen_cells_per_batch")
 # A BATCH, REFUSED or MODEL line counts once spaces and backticks are stripped from both ends, so one
@@ -161,6 +161,34 @@ def _script_json(value) -> str:
     no text in it can end the element or open a comment."""
     return (json.dumps(value, ensure_ascii=False).replace("<", "\\u003c").replace(">", "\\u003e")
             .replace("&", "\\u0026"))
+
+
+def refresh_runner(k: int | None = None) -> Path:
+    """Write an exported round's RUN.html and INSTRUCTIONS.md again from the current templates, with the same
+    batches and the same created_at. The page keys its saved progress by round and created_at, so the progress
+    carries over: this is how a fixed page reaches a round already under way. k is the round, the latest
+    exported by default. Each file is written under a temporary name and renamed into place. Returns the
+    folder. Raises ValueError when no such round was exported, or its folder is gone."""
+    exports = [event for event in store.read_round_events() if event["event"] == "export"]
+    event = (exports[-1] if exports else None) if k is None else next((e for e in exports if e["round"] == k), None)
+    if event is None:
+        raise ValueError("no round has been exported yet" if k is None else f"round {k} was never exported")
+    folder = Path(event["folder"])
+    if not folder.is_dir():
+        raise ValueError(f"{folder}, round {event['round']}'s folder, is gone")
+    template = INSTRUCTIONS_FILE.read_text(encoding="utf-8")
+    sources = _runner_sources()
+    gen, label = event["batch_ids"]["gen"], event["batch_ids"]["label"]
+    # The export's order: open batches list G before L, so gen + label is the order RUN.html was made in.
+    ids = gen + label
+    records = {batch_id: store.load_manifest(batch_id) for batch_id in ids}
+    files = {"INSTRUCTIONS.md": _instructions(template, event["round"], len(gen), len(label), (folder / "RUN.html").as_uri()),
+             "RUN.html": _runner_page(sources, event["round"], event["created_at"], ids, records)}
+    for name, text in files.items():
+        tmp = folder / f".{name}.{secrets.token_hex(4)}.tmp"
+        tmp.write_bytes(text.encode("utf-8"))
+        os.replace(tmp, folder / name)
+    return folder
 
 
 def _abandon_refused(events: list[dict]) -> list[str]:

@@ -8,10 +8,11 @@ import os
 import platform
 import subprocess
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable, Iterator
 
-from chatcls import cells, rounds, store, wildchat, workflow
+from chatcls import api_run, cells, rounds, store, wildchat, workflow
 from chatcls.taxonomy import REPO_ROOT, PromptChanged
 
 # The real pools (plan, Global Constraints). One seed serves the sampling and the split.
@@ -30,7 +31,7 @@ PLATFORM_LENGTHS = REPO_ROOT / "train" / "config" / "platform_lengths.json"
 # What the paste loop's commands print as one line, with exit code 1. Anything else is a bug and keeps
 # its traceback; so does everything with CHATCLS_DEBUG=1 set.
 LOOP_ERRORS = (workflow.OpenBatch, workflow.WaitForOpen, workflow.AllDone, store.AlreadyIngested, store.PoolExists,
-               store.UnknownBatch, PromptChanged, ValueError, OSError, subprocess.CalledProcessError)
+               store.UnknownBatch, PromptChanged, ValueError, OSError, subprocess.CalledProcessError, api_run.ApiError)
 PASTE_INTO = "paste it into a new chat with the chatbot, memory off."
 
 
@@ -61,6 +62,15 @@ def main(argv: list[str] | None = None) -> int:
     export = commands.add_parser("export", help="write a round's folder with every batch that can be made now")
     export.add_argument("--out", type=Path, help="write the folder here instead of data/exports/round-<k>/; it must "
                                                  "not exist yet")
+    api = commands.add_parser("api-run", help="send a round's batches to DeepSeek's API (deepseek-flash, thinking off) "
+                                                "and write its replies file")
+    api.add_argument("--budget", type=float, required=True, help="the most this run may spend, in dollars")
+    api.add_argument("--round", type=int, help="the round (default: the latest exported)")
+    api.add_argument("--workers", type=int, default=16, help="requests at the same time (default 16)")
+    api.add_argument("--only", help="comma-separated batch ids: send only these, and write no file (a smoke test)")
+    refresh = commands.add_parser("refresh-runner", help="write an exported round's RUN.html and INSTRUCTIONS.md again "
+                                                          "from the current templates; the page's saved progress carries over")
+    refresh.add_argument("--round", type=int, help="the round (default: the latest exported)")
     import_ = commands.add_parser("import", help="read a round's file of replies and store each reply")
     import_.add_argument("file", type=Path)
     import_.add_argument("--labeller", help="the model's name, stored with every label and generator batch, in place "
@@ -72,7 +82,8 @@ def main(argv: list[str] | None = None) -> int:
         build_cell_pools()
     else:
         loop = {"next": _next, "copy": _copy, "ingest": _ingest, "status": _status, "abandon": _abandon,
-                "skip": _skip, "unskip": _unskip, "export": _export, "import": _import}
+                "skip": _skip, "unskip": _unskip, "export": _export, "import": _import, "refresh-runner": _refresh_runner,
+                "api-run": _api_run}
         try:
             loop[args.command](args)
         except LOOP_ERRORS as error:
@@ -184,6 +195,30 @@ def _export(args: argparse.Namespace) -> None:
     k = out["round"]
     print(f"Open RUN.html from that folder in Chrome, and paste INSTRUCTIONS.md into Claude in Chrome. At the end the page "
           f"downloads round-{k}-replies-{n}-of-{n}.md; read it with ./bin/paste import FILE.")
+
+
+def _api_run(args: argparse.Namespace) -> None:
+    folder = api_run.round_folder(args.round)
+    now = datetime.now(timezone.utc)
+    print(f"Round folder: {folder}")
+    print(f"What is left costs about ${api_run.estimate(folder, now):.2f} at {'peak' if api_run.is_peak(now) else 'off-peak'} "
+          f"prices; this run stops before spending more than ${args.budget:.2f}.")
+    out = api_run.run(folder, args.budget, workers=args.workers, only=args.only.split(",") if args.only else None)
+    print(f"Replies so far: {out['sent']} ({out['ok_first']} good at the first try this run, {out['retried']} batches sent "
+          f"twice). This run cost ${out['cost']:.4f}.")
+    if out["failed"]:
+        print(f"No reply the import can store whole after {api_run.TRIES} tries: {', '.join(out['failed'])}. They go in the "
+              "file anyway; the import refuses them, and they come back in the next round.")
+    if out["unfinished"]:
+        print(f"Unfinished (budget, or the API kept failing): {', '.join(out['unfinished'])}. Run again to finish them.")
+    if out["file"]:
+        print(f"Wrote {out['file']}. Read it with ./bin/paste import {out['file']}")
+
+
+def _refresh_runner(args: argparse.Namespace) -> None:
+    folder = rounds.refresh_runner(args.round)
+    print(f"Wrote RUN.html and INSTRUCTIONS.md again in {folder}. Reload the runner page: its saved progress carries over. "
+          "Paste the new INSTRUCTIONS.md into Claude in Chrome.")
 
 
 def _nothing_to_export(out: dict) -> str:

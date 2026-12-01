@@ -1,6 +1,6 @@
 # test_rounds.py  (conftest.py points CHATCLS_DATA at tmp_path and CHATCLS_BATCHING at helpers.BATCHING;
 # each test writes its own phases file)
-import dataclasses, hashlib, json, re, shutil, subprocess
+import dataclasses, hashlib, json, os, re, shutil, subprocess
 import pytest
 from chatcls import cli, rounds, store, taxonomy as t, workflow
 from chatcls.cells import cell_to_dict
@@ -90,7 +90,8 @@ def test_export_of_a_fresh_setup_writes_every_batch_it_can_make(small, tmp_path)
               .replace("{{N_LABEL}}", "3").replace("{{RUN_URL}}", (folder / "RUN.html").as_uri()))
     assert (folder / "INSTRUCTIONS.md").read_text(encoding="utf-8") == filled and "{{" not in filled
     assert filled.startswith("# Round 1: 5 batches for ChatGPT\n\nYou are Claude in Chrome.")
-    assert f"- The runner page: file://{folder}/RUN.html. It holds the 5 batches: 2 ask ChatGPT" in filled
+    assert "- The runner page. It holds the 5 batches: 2 ask ChatGPT" in filled
+    assert f"if there is none, open file://{folder}/RUN.html. Keep exactly one runner tab." in filled
     assert "The file is round-1-replies-5-of-5.md in the Downloads folder." in filled
     page = (folder / "RUN.html").read_text(encoding="utf-8")
     raw = re.search(r'<script type="application/json" id="round-data">(.*?)</script>', page, re.S).group(1)
@@ -622,3 +623,37 @@ def test_a_round_run_through_the_runner_page_comes_back_whole(small, tmp_path):
     script.write_text(page.rsplit("<script>", 1)[1].split("</script>")[0], encoding="utf-8")
     check = subprocess.run([NODE, "--check", str(script)], capture_output=True, text=True)
     assert check.returncode == 0, check.stderr
+
+
+
+def test_refresh_runner_rewrites_the_page_and_instructions_and_keeps_the_round_key(small, tmp_path, monkeypatch, capsys):
+    folder = rounds.export()["folder"]
+    page, instructions = (folder / "RUN.html").read_bytes(), (folder / "INSTRUCTIONS.md").read_bytes()
+    assert rounds.refresh_runner() == folder
+    assert (folder / "RUN.html").read_bytes() == page and (folder / "INSTRUCTIONS.md").read_bytes() == instructions
+    # A changed ui.js reaches the round, with the same batches and the same round key (round and created_at).
+    runner = tmp_path / "runner"
+    runner.mkdir()
+    for name in ("page.html", "core.mjs", "ui.js"):
+        (runner / name).write_text((t.REPO_ROOT / "train" / "runner" / name).read_text(encoding="utf-8"), encoding="utf-8")
+    (runner / "ui.js").write_text("// fixed\n" + (runner / "ui.js").read_text(encoding="utf-8"), encoding="utf-8")
+    monkeypatch.setattr(rounds, "RUNNER_DIR", runner)
+    assert cli.main(["refresh-runner", "--round", "1"]) == 0
+    assert capsys.readouterr().out.startswith(f"Wrote RUN.html and INSTRUCTIONS.md again in {folder}.")
+    new = (folder / "RUN.html").read_text(encoding="utf-8")
+    assert "// fixed\n" in new and new.replace("// fixed\n", "", 1) == page.decode("utf-8")
+    assert sorted(p.name for p in folder.iterdir()) == ["ALL.md", "INSTRUCTIONS.md", "RUN.html", "batches", "round.json"]
+    with pytest.raises(ValueError, match="round 2 was never exported"):
+        rounds.refresh_runner(2)
+
+
+@needs_node
+@pytest.mark.skipif(not os.environ.get("CHATCLS_PLAYWRIGHT"), reason="set CHATCLS_PLAYWRIGHT to a package.json whose node_modules hold playwright")
+def test_the_runner_page_works_in_a_browser(small, tmp_path):
+    """train/runner/browser_check.mjs on an exported RUN.html: clipboard both ways, one batch at a time, the next batch
+    copied after a stored reply, a second open and a second tab, a reload, release, the download, and no text shown."""
+    folder = rounds.export()["folder"]
+    done = subprocess.run([NODE, str(t.REPO_ROOT / "train" / "runner" / "browser_check.mjs"), str(folder / "RUN.html"), str(tmp_path)],
+                          capture_output=True, text=True, timeout=300)
+    assert done.returncode == 0, done.stdout + done.stderr
+

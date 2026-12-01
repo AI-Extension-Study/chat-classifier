@@ -13,7 +13,7 @@
   #status[data-code="STORED"], #status[data-code="COPIED"], #status[data-code="OK"], #status[data-code="DONE"],
   #status[data-code="MODEL"], #status[data-code="SAVED"], #status[data-code="READY"], #status[data-code="RESUMED"],
   #status[data-code="RELEASED"], #status[data-code="DROPPED"], #status[data-code="REFUSED"] { border-color: #2e7d32; }
-  #status[data-code="PARTIAL"], #status[data-code="WAIT"], #status[data-code="FULL"], #status[data-code="WHICH"] { border-color: #b7791f; }
+  #status[data-code="PARTIAL"], #status[data-code="WAIT"], #status[data-code="FULL"], #status[data-code="OTHER_TAB"] { border-color: #b7791f; }
   #progress { color: #55554f; margin: 8px 0 0; }
   section { margin: 14px 0; padding: 12px 16px; background: #fff; border-radius: 8px; border: 1px solid #deded8; }
   section h2 { font-size: 15px; margin: 0 0 8px; }
@@ -50,7 +50,6 @@
     <h2>Batches</h2>
     <button id="next" class="primary">Copy next batch</button>
     <textarea id="reply-paste" class="paste" aria-label="Reply box" placeholder="Click here and press Cmd+V to paste ChatGPT's reply"></textarea>
-    <div id="choices"></div>
   </section>
 
   <section>
