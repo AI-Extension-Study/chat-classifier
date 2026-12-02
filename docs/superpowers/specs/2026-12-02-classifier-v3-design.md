@@ -53,7 +53,7 @@ About 52,000 messages, from three sources:
 
 - WildChat is sampled as before (English, non-toxic, at most 2 messages per user), from users not in v1/v2's test pool.
 - The synthetic chats are balanced across the five labels and the Commercial flag on each platform, with lengths from `train/config/platform_lengths.json`. The test chats come from a model family the classifier never trained on, so the test shows whether it learned the task rather than one model's writing.
-- Splits: train, dev and test by user (WildChat), by query (search), by chat (synthetic). The test pools are frozen and never feed any choice.
+- Splits: train, dev and test by user (WildChat), by query (search), and by need for synthetic chats, so each need's platform versions stay on one side. The test pools are frozen and never feed any choice.
 - Natural Questions and MS MARCO hold no navigational queries (MS MARCO excluded them; Natural Questions kept only question-shaped ones). Real Navigational examples come from ORCAS if its terms allow research use; otherwise Navigational comes from synthetic chats only, and the report says so (my call). Each dataset's licence is checked before use.
 - The synthetic test is matched, as in v1: each need is written once per platform, so platform gaps compare the same tasks. The number of needs is set after the pilot, by simulation from the pilot's disagreement rate, within line 4 (my call).
 
@@ -97,7 +97,7 @@ v3 goes into the extension only if the chosen model passes both rules (user, 202
 - Main label: its kappa with Opus on the test check set is at least the voted labels' kappa with Opus, less 0.05. The model must nearly match its teachers.
 - Real chats: on WildChat's test pool, the 90% interval of each main label's share error (the model's share minus the voted labels' share) lies within ±3 points, as in v1.
 
-The platform gaps and the Commercial flag are reported, not gated: at a test size this budget allows, even a model with no bias would usually fail a ±5-point gap rule (v2's simulation). If no candidate passes, v3 stays out of the extension, and the team looks at why before deciding anything.
+The platform gaps and the Commercial flag are reported, not gated: at a test size this budget allows, even a model with no bias would usually fail a ±5-point gap rule (v2's simulation). If the chosen model fails, v3 stays out of the extension, and the team looks at why before deciding anything. Another candidate is not tried on the test pools instead, since that would let the test pools pick the model.
 
 ## Speed budgets for the extension
 
