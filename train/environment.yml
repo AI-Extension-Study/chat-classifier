@@ -1,0 +1,14 @@
+name: chat-classifier
+channels: [conda-forge]
+# Pinned at the installed versions (2026-12-01): `conda env update` re-solves any unpinned entry,
+# and the update that added the last three moved pandas from 3.1.1 to 3.1.2.
+dependencies:
+  - python=3.12.16
+  - numpy=2.5.5
+  - pandas=3.1.2
+  - pyarrow=26.0.1
+  - pytest=9.2.0
+  - huggingface_hub=2.5.0
+  - scikit-learn=1.9.1
+  - tokenizers=0.23.3
+  - safetensors=0.8.0

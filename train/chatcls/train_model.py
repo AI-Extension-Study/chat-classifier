@@ -1,0 +1,346 @@
+"""Training v1: the split of the training pools, one logistic regression head per classifier, the learning curve, the
+choice of base, and the model file.
+
+The items are the training pools' items with a first label (the reference labels, not is_repeat), less the ids that
+workflow.set_aside() lists for their pool and the items of the cells it lists for cells-train. The test pools are
+never read here. The dev split holds DEV_SHARE of real-train's users (a WildChat item's hashed_ip;
+wildchat.split_pools lets a user give two items) with all their items, and DEV_SHARE of synthetic-train's cells with
+all their platform versions. So neither a user nor a need written four ways sits on both sides.
+
+A head is scikit-learn's multinomial LogisticRegression on the frozen features, with unweighted classes, since class
+weights would bias the shares. Its C is the one in C_GRID with the best dev kappa. Every candidate base is scored that
+way, the choice follows choose_base's rule, and build refits the chosen base's heads on train plus dev and writes the
+model file.
+"""
+
+import hashlib
+import random
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Sequence
+
+import numpy as np
+
+from chatcls import embed, features, model_file, store, wildchat, workflow
+from chatcls.embed import Base
+from chatcls.features import SCALARS
+from chatcls.gen_replies import cell_id_of
+from chatcls.items import Item
+from chatcls.stats import cohen_kappa
+from chatcls.store import LabelRecord
+
+TRAIN_POOLS = ("real-train", "synthetic-train")
+SEED = 20261201
+DEV_SHARE = 0.2              # of real-train's users and of synthetic-train's cells
+C_GRID = (0.1, 0.3, 1.0, 3.0, 10.0, 30.0)
+# The learning curve's subset sizes; it adds half the training items and all of them.
+CURVE_SIZES = (400, 800, 1600)
+# The spec's stopping rule: more labels while doubling them raises dev kappa by this much or more.
+STOP_GAIN = 0.01
+# A smaller base whose mean dev kappa is within this much of the best one wins.
+BASE_MARGIN = 0.01
+MAX_BYTES = 10_000_000       # the spec's budget for the model file
+MIN_STD = 1e-9               # a scalar whose training std is below this is only centred
+HEADS = model_file.CLASSIFIERS
+
+
+# The split
+
+def split(seed: int = SEED) -> tuple[list[Item], list[Item], dict[str, LabelRecord]]:
+    """The training items, the dev items, and each one's first label by item id.
+
+    Items: TRAIN_POOLS' items with a first label (the first one not is_repeat, in the order written), less the ids
+    workflow.set_aside() lists for their pool, and less the items of a cell it lists for the cells pool behind their
+    pool (the gen phase in phases.json that writes it: cells-train for synthetic-train). Dev: in each pool, DEV_SHARE
+    of the units at random, with all their items, where a unit is a WildChat item's user (its hashed_ip) and a
+    synthetic item's cell (cell_id_of). Both lists keep pool order. Raises ValueError for a WildChat item without a
+    hashed_ip, and for a synthetic item whose id names no cell.
+    """
+    first = store.first_labels(store.read_labels())
+    aside, phases = workflow.set_aside(), workflow.load_phases()
+    train: list[Item] = []
+    dev: list[Item] = []
+    for pool in TRAIN_POOLS:
+        cells = next((phase["cells"] for phase in phases if phase["kind"] == "gen" and phase["pool"] == pool), None)
+        own, own_cells = aside.get(pool, {}), (aside.get(cells, {}) if cells else {})
+        items = [item for item in store.read_pool(pool)
+                 if item.item_id in first and item.item_id not in own and cell_id_of(item) not in own_cells]
+        units = sorted({_unit(item) for item in items})
+        # One seed per pool, so that one pool's draw does not move when the other pool grows.
+        random.Random(f"{seed}:{pool}").shuffle(units)
+        held = set(units[:round(DEV_SHARE * len(units))])
+        train += [item for item in items if _unit(item) not in held]
+        dev += [item for item in items if _unit(item) in held]
+    return train, dev, {item.item_id: first[item.item_id] for item in train + dev}
+
+
+def _unit(item: Item) -> tuple[str, str]:
+    """What the dev split draws: a WildChat item's user, so that a user's items stay together, and a synthetic item's
+    cell, so that its platform versions do. Any other item is drawn alone. The kind comes first, so a hashed_ip that
+    reads like a cell id is still another unit. Raises ValueError for a synthetic item whose id names no cell, which
+    drawn alone could put its cell's versions on both sides."""
+    if item.source == "wildchat":
+        return ("user", wildchat.user_of(item))
+    cell = cell_id_of(item)
+    if cell is not None:
+        return ("cell", cell)
+    if item.source == "synthetic":
+        raise ValueError(f"synthetic item {item.item_id} has no cell in its id (syn-<cell>-<platform>), so the dev split "
+                         "could not keep its cell's versions together")
+    return ("item", item.item_id)
+
+
+def targets(items: Sequence[Item], first: dict[str, LabelRecord]) -> dict[str, list[str]]:
+    """Each head's reference label for each item, in item order."""
+    return {head: [getattr(first[item.item_id], head) for item in items] for head in HEADS}
+
+
+# The heads
+
+def fit_head(X: np.ndarray, y: Sequence[str], labels: Sequence[str], C: float) -> tuple[np.ndarray, np.ndarray]:
+    """A multinomial logistic regression of y on X at C: W [k, width] and b [k], row i for labels[i].
+
+    scikit-learn sorts its classes, so the rows are put back in labels' order, the order model_file writes. Raises
+    ValueError for a label in y that is not in labels (it would have no row), and for a label in labels that no row
+    of y has (the head could never predict it).
+    """
+    # Imported here so that the CLI's other commands do not load scikit-learn, which takes about 0.7 s.
+    from sklearn.linear_model import LogisticRegression
+
+    labels = list(labels)
+    present = set(y)
+    unknown = sorted(present - set(labels))
+    if unknown:
+        raise ValueError(f"training labels {', '.join(unknown)} are not among {', '.join(labels)}")
+    missing = [label for label in labels if label not in present]
+    if missing:
+        raise ValueError(f"no training item is labelled {', '.join(missing)}, so the head could never predict it")
+    # lbfgs, the default solver, fits the multinomial model. No class_weight: class weights would bias the shares.
+    model = LogisticRegression(C=C, max_iter=5000).fit(X, np.asarray(y))
+    rows = [list(model.classes_).index(label) for label in labels]
+    return model.coef_[rows], model.intercept_[rows]
+
+
+def _predict(W: np.ndarray, b: np.ndarray, X: np.ndarray, labels: Sequence[str]) -> list[str]:
+    """Each row's most probable label, the first on a tie, as model_file predicts."""
+    return [labels[k] for k in np.argmax(X @ W.T + b, axis=1)]
+
+
+def _best_C(Xtr: np.ndarray, ytr: Sequence[str], Xdev: np.ndarray, ydev: Sequence[str],
+            labels: Sequence[str]) -> tuple[float, float, tuple[np.ndarray, np.ndarray]]:
+    """The C of C_GRID whose head has the best dev kappa, the smaller on a tie; that kappa; and that head's W and b."""
+    best = None
+    for C in sorted(C_GRID):
+        W, b = fit_head(Xtr, ytr, labels, C)
+        kappa = cohen_kappa(ydev, _predict(W, b, Xdev, labels))
+        if best is None or kappa > best[1]:          # only a better kappa moves to a larger C
+            best = (C, kappa, (W, b))
+    return best
+
+
+def choose_C(Xtr: np.ndarray, ytr: Sequence[str], Xdev: np.ndarray, ydev: Sequence[str], labels: Sequence[str]) -> float:
+    """The C of C_GRID whose head, fitted on the training rows, has the best kappa on the dev rows; the smaller C on a
+    tie."""
+    return _best_C(Xtr, ytr, Xdev, ydev, labels)[0]
+
+
+# The learning curve
+
+def learning_curve(Xtr: np.ndarray, ytr: dict[str, list[str]], Xdev: np.ndarray, ydev: dict[str, list[str]],
+                   seed: int = SEED) -> list[dict]:
+    """Each head's dev kappa when trained on n of the training rows: [{"n", "kappa_intent", "kappa_topic_group"}],
+    smallest n first. The sizes are the CURVE_SIZES below the number of rows N, N // 2 and N, each once, so that the
+    last doubling ends at all the labels there are.
+
+    ytr and ydev map each head to its labels, as targets gives them. A subset is the first n rows of one seeded
+    shuffle, so each subset holds the smaller ones. Each head takes its best C at each size, as it does on all the
+    rows, so that the gain is the gain from more labels alone. The rows keep the standardization of all the training
+    rows.
+    """
+    order = np.random.default_rng(seed).permutation(len(Xtr))
+    curve = []
+    for n in sorted({size for size in CURVE_SIZES if size < len(Xtr)} | {len(Xtr) // 2, len(Xtr)}):
+        rows = np.sort(order[:n])
+        point = {"n": n}
+        for head, labels in HEADS.items():
+            point[f"kappa_{head}"] = _best_C(Xtr[rows], [ytr[head][k] for k in rows], Xdev, ydev[head], labels)[1]
+        curve.append(point)
+    return curve
+
+
+def last_doubling(curve: list[dict]) -> dict | None:
+    """The kappa gain of the curve's last doubling, from n // 2 to the largest size n whose n // 2 is also in the curve
+    (odd n included): {"from", "to", "gain_intent", "gain_topic_group"}. None when there is no such n.
+
+    The spec's stopping rule asks for more labels while a doubling raises kappa by STOP_GAIN or more.
+    """
+    by_n = {point["n"]: point for point in curve}
+    doubled = [n for n in by_n if n // 2 in by_n]
+    if not doubled:
+        return None
+    n = max(doubled)
+    return {"from": n // 2, "to": n,
+            **{f"gain_{head}": by_n[n][f"kappa_{head}"] - by_n[n // 2][f"kappa_{head}"] for head in HEADS}}
+
+
+# The base
+
+@dataclass(eq=False)
+class Prepared:
+    """A base ready to fit: its 8-bit vectors, the split's reference labels (as targets gives them), and its feature
+    rows, raw and with the scalars standardized by the training rows' mean and std."""
+    base: Base
+    q: np.ndarray
+    scale: np.ndarray
+    ytr: dict[str, list[str]]
+    ydev: dict[str, list[str]]
+    raw_train: np.ndarray
+    raw_dev: np.ndarray
+    Xtr: np.ndarray
+    Xdev: np.ndarray
+
+
+@dataclass
+class Candidate:
+    """A base scored on the split: each head's C and its dev kappa at that C, and the size of its model file with heads
+    fitted on the training items. build's file, refitted on train plus dev, can differ from it by a few header bytes
+    (the scalars' means and stds are written as JSON numbers)."""
+    name: str
+    C: dict[str, float]
+    kappa: dict[str, float]
+    bytes: int
+    prepared: Prepared | None = None
+
+    @property
+    def mean_kappa(self) -> float:
+        return sum(self.kappa.values()) / len(self.kappa)
+
+
+def score_base(name: str, train: list[Item], dev: list[Item], first: dict[str, LabelRecord]) -> Candidate:
+    """The base called name, scored on the split: its features from its 8-bit vectors, each head's C and dev kappa, and
+    the size of its model file."""
+    base = embed.fetch_base(name)
+    q, scale = features.quantize(base.vectors)
+    embedder = features.Embedder(base.tokenizer_json, q, scale)
+    raw_train, raw_dev = features.featurize(train, embedder), features.featurize(dev, embedder)
+    mean, std = _scalar_stats(raw_train)
+    p = Prepared(base, q, scale, targets(train, first), targets(dev, first), raw_train, raw_dev,
+                 _standardized(raw_train, mean, std), _standardized(raw_dev, mean, std))
+    C, kappa, heads = {}, {}, {}
+    for head, labels in HEADS.items():
+        C[head], kappa[head], (W, b) = _best_C(p.Xtr, p.ytr[head], p.Xdev, p.ydev[head], labels)
+        heads[head] = (list(labels), W, b)
+    with tempfile.TemporaryDirectory() as folder:
+        path = model_file.write_model(Path(folder) / "size.bin", version=1, base_name=base.name,
+                                      tokenizer_json=base.tokenizer_json, q=q, scale=scale, scalar_mean=mean,
+                                      scalar_std=std, heads=heads)
+        size = path.stat().st_size
+    return Candidate(base.name, C, kappa, size, p)
+
+
+def choose_base(train: list[Item], dev: list[Item], first: dict[str, LabelRecord],
+                candidates: Sequence[str] | None = None) -> dict:
+    """Score each candidate (embed.CANDIDATES by default) and pick one.
+
+    A candidate whose file would pass MAX_BYTES is dropped, with the reason. Of the rest, the one with the best mean
+    dev kappa of the two heads wins, unless smaller ones come within BASE_MARGIN of it: then the smallest of those
+    wins. Returns {"candidates": {name: Candidate}, "dropped": {name: reason}, "best": name, "pick": name}, and raises
+    ValueError when every candidate is dropped. A base that fails fetch_base (its licence or tokenizer checks, or the
+    network) stops the run instead of being dropped, so that it cannot quietly change the pick.
+    """
+    names = embed.CANDIDATES if candidates is None else candidates
+    scored = {name: score_base(name, train, dev, first) for name in names}
+    dropped = {name: f"its model file would be {c.bytes:,} bytes, over the {MAX_BYTES:,}-byte budget"
+               for name, c in scored.items() if c.bytes > MAX_BYTES}
+    fits = [c for name, c in scored.items() if name not in dropped]
+    if not fits:
+        raise ValueError("no candidate base fits: " + "; ".join(f"{name}: {why}" for name, why in dropped.items()))
+    best = max(fits, key=lambda c: c.mean_kappa)
+    # 1e-9 so that a gap of exactly BASE_MARGIN counts as within it: 0.71 - 0.70 is 0.010000000000000009 in floats.
+    close = [c for c in fits if best.mean_kappa - c.mean_kappa <= BASE_MARGIN + 1e-9]
+    return {"candidates": scored, "dropped": dropped, "best": best.name, "pick": min(close, key=lambda c: c.bytes).name}
+
+
+def _scalar_stats(raw: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Each scalar's mean over raw's rows, and its divisor: its std, or 1 where that is below MIN_STD."""
+    scalars = raw[:, -len(SCALARS):]
+    std = scalars.std(axis=0)
+    # np.std of a constant column can come out near 1e-16 instead of 0, and dividing by that would blow the scalar up.
+    return scalars.mean(axis=0), np.where(std < MIN_STD, 1.0, std)
+
+
+def _standardized(raw: np.ndarray, mean: np.ndarray, std: np.ndarray) -> np.ndarray:
+    """raw with its scalars as (x - mean) / std, as the model file's reader computes them."""
+    X = raw.copy()
+    X[:, -len(SCALARS):] = (X[:, -len(SCALARS):] - mean) / std
+    return X
+
+
+# The model file
+
+def write_version(version: int, base_name: str, **model) -> Path:
+    """write_model to data/models/v<version>-<base short name>.bin, with model as its other arguments.
+
+    A model's content changes only with its version, so the file is not written when reports/v<N>/metrics.json, which
+    git keeps, names another model sha256 (store.recorded_sha256): version N is recorded even when data/models/ no
+    longer holds its file. Nor is it written when another file of that version in data/models/, for this base or
+    another, holds other bytes; writing the same bytes again is fine. Nor when it would pass MAX_BYTES. Each refusal
+    raises ValueError and changes no file in data/models/, though the folder itself may have been made
+    (store._replacing makes it first).
+    """
+    if type(version) is not int or version < 1:
+        raise ValueError(f"version {version!r}: a classifier version is a whole number from 1")
+    folder = store.data_dir() / "models"
+    path = folder / f"v{version}-{base_name.rsplit('/', 1)[-1]}.bin"
+    with store._replacing(path) as tmp:
+        model_file.write_model(tmp, version=version, base_name=base_name, **model)
+        data = tmp.read_bytes()
+        if len(data) > MAX_BYTES:
+            raise ValueError(f"{path.name} would be {len(data):,} bytes, over the {MAX_BYTES:,}-byte budget")
+        recorded, digest = store.recorded_sha256(version), hashlib.sha256(data).hexdigest()
+        if recorded is not None and recorded != digest:
+            raise ValueError(f"version {version} is recorded in {store.reports_dir() / f'v{version}'} with model sha256 "
+                             f"{recorded}, and this model's is {digest}. A model changes only with its version, so "
+                             "this one needs a new version number.")
+        for other in sorted(folder.glob(f"v{version}-*.bin")):
+            if other.read_bytes() != data:
+                raise ValueError(f"{other} holds version {version} with other bytes, and a model changes only with its "
+                                 f"version: train version {version + 1}, or delete {other.name} if version {version} "
+                                 "was never used")
+    return path
+
+
+def _refit_and_write(version: int, candidate: Candidate) -> Path:
+    """Refit each head on train plus dev at its chosen C, with the scalars standardized over those rows, and write the
+    file through write_version."""
+    p = candidate.prepared
+    raw = np.vstack([p.raw_train, p.raw_dev])
+    mean, std = _scalar_stats(raw)
+    X = _standardized(raw, mean, std)
+    heads = {head: (list(labels), *fit_head(X, p.ytr[head] + p.ydev[head], labels, candidate.C[head]))
+             for head, labels in HEADS.items()}
+    return write_version(version, p.base.name, tokenizer_json=p.base.tokenizer_json, q=p.q, scale=p.scale,
+                         scalar_mean=mean, scalar_std=std, heads=heads)
+
+
+def build(version: int, base_name: str | None = None) -> Path:
+    """Split, choose the base among embed.CANDIDATES (or take base_name), refit each head on train plus dev at its
+    chosen C, and write data/models/v<version>-<base short name>.bin through write_version."""
+    train, dev, first = split()
+    choice = choose_base(train, dev, first, None if base_name is None else [base_name])
+    return _refit_and_write(version, choice["candidates"][choice["pick"]])
+
+
+def run(version: int, base_name: str | None = None) -> dict:
+    """build, and the chosen base's learning curve: what model-train prints. Returns {"train", "dev", "choice", "curve",
+    "doubling", "path", "bytes"}: the item counts, choose_base's result, the curve and last_doubling's gain, and the
+    file written with its size."""
+    train, dev, first = split()
+    choice = choose_base(train, dev, first, None if base_name is None else [base_name])
+    picked = choice["candidates"][choice["pick"]]
+    p = picked.prepared
+    curve = learning_curve(p.Xtr, p.ytr, p.Xdev, p.ydev)
+    path = _refit_and_write(version, picked)
+    return {"train": len(train), "dev": len(dev), "choice": choice, "curve": curve, "doubling": last_doubling(curve),
+            "path": path, "bytes": path.stat().st_size}

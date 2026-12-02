@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# The paste loop: ./bin/paste export [--out DIR] | import FILE [--labeller NAME] | status
+#   | next [--copy] [--phase NAME] | copy BATCH_ID | ingest [--file PATH] [--labeller NAME]
+#   | abandon BATCH_ID | skip BATCH_ID N | unskip ID
+set -euo pipefail
+# chatcls is found through PYTHONPATH rather than a cd into train/, so that a relative --file path
+# means the same as in the caller's shell. PYTHONSAFEPATH keeps python -m from putting the caller's
+# directory first on sys.path, where a stray json.py or chatcls/ would shadow the real one.
+train="$(cd "$(dirname "$0")/../train" && pwd)"
+export PYTHONPATH="$train"
+export PYTHONSAFEPATH=1
+exec conda run --no-capture-output -n chat-classifier python -m chatcls "$@"

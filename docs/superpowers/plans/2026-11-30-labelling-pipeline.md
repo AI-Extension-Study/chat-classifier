@@ -14,7 +14,9 @@
 
 ## Global Constraints
 
-- IRB: no participant data in this repo. Nothing under `train/` reads the home's `data/raw/`. The only bridge is `train/config/platform_lengths.json`: quantiles only, written by the home script `scripts/classifier/length_quantiles.py`.
+The Labeller and generator line below, and the Batches line's sizes and one open batch, were superseded on 2026-11-30, and again on 2026-12-01 (ChatGPT Instant, run by Claude in Chrome from a runner page): see "Labeller change (user, 2026-11-30)", "Rounds" and "Labeller change 2 (user, 2026-12-01)" in the design doc's Labeller section.
+
+- IRB: no participant data in this repo. Nothing under `train/` reads the home's `data/raw/`. The only bridge is `train/config/platform_lengths.json`: quantiles only (superseded: the file also holds per-platform participant and chat counts and the pull folder names, user 2026-11-30), written by the home script `scripts/classifier/length_quantiles.py`.
 - Labeller and generator: ChatGPT "medium" mode, a new temporary chat per batch, recorded as `labeller = "chatgpt-medium"`. Never the team's Claude accounts, never an API (user, 2026-11-30).
 - Prompts are pinned by sha256: `taxonomy/label-batch-prompt.txt` = `5798d8d91e88ae090986d80aad3a73f287ac5b5f89dbd417080612a3fb5cd3c3`, `taxonomy/generate-batch-prompt.txt` = `339078a5f9ec269379485b572d7c63d34a93a0cc31fc65f4ccc1e206e6ae5984`. Placeholders: `{{BATCH_ID}}`, `{{ITEMS}}` (label), `{{CELLS}}` (generator).
 - Rendering an item: the target is the last user turn; at most 10 turns before it; user turns cut at 5,000 characters, assistant turns at 1,500; a cut turn ends with ` (truncated)`; `<<<` inside any text becomes `<<`.
@@ -78,7 +80,7 @@ The design (docs/superpowers/specs/2026-11-30-chat-classifier-design.md) labels 
 
 Done when:
 - real-test (4,000) and real-train (3,000) WildChat pools and the 400 + 1,000 synthetic cells are frozen, with hashes in data/MANIFEST.json;
-- per-platform length quantiles come from the study's exports (home script; quantiles only);
+- per-platform length quantiles come from the study's exports (home script; quantiles only; superseded: the file also holds per-platform participant and chat counts and the pull folder names, user 2026-11-30);
 - one generator batch and one label batch have gone through ChatGPT and been ingested;
 - the test suite passes.
 

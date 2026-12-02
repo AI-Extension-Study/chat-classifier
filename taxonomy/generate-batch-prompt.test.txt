@@ -1,0 +1,74 @@
+I need realistic example conversations between people and AI chatbots, to test a research classifier. Write them as described below. Everything you write is made up: invent the names, places and details, and never use real private people.
+
+BATCH ID: {{BATCH_ID}}
+
+==================== WHAT TO WRITE ====================
+
+Every CELL below is one made-up person with one need, something they want from a chatbot. Write that person's conversation four times, once on each of these chatbots: ChatGPT, Gemini, Claude and Google AI Mode. The person and the need stay the same; how they phrase it, and how the chatbot answers, should fit each chatbot. Write the four versions separately, not as one conversation with a few words swapped.
+
+The need is about the person's FINAL message, the one the conversation is really about:
+- purpose: work (they are doing it for their job) or personal (anything else);
+- intent: asking (they want to know something or get advice), doing (they want the chatbot to make something for them, such as a message, code, a plan or a picture) or expressing (neither of those: complaining, thanking, making conversation);
+- category: the subject of that final message, one of the categories at the end of this prompt;
+- life area: which part of their life it comes from, so the conversations differ from one another.
+The messages before the final one can stay on the same subject or build up to it.
+
+Length: for each chatbot, the cell gives the number of messages the person sends and about how many words go in each. Use exactly that number of messages; let the word count go up and down around the figure given. Each conversation stops right after the person's final message, with no answer to it.
+
+The person's messages: make them read like what people actually type into a chat window, given their age, job, education, comfort with technology and the style notes in the cell. People tend to write fragments, skip capitals and punctuation, misspell words, jump straight in without context, paste something in (a text from a friend, some code, a page of notes) or send follow-ups like "again but funnier" or "more". Do not put em dashes, bullet lists or headings in the person's messages unless they are part of something the person pasted. Open the conversations in different ways.
+
+The chatbot's turns: keep every [assistant] turn under about 80 words. They are there only for context, and one may break off partway and end with (truncated).
+
+Images and files: when the person shares one, put [image attached] or [file attached: name.ext] in their message at that point.
+
+When the need would make no sense on one of the chatbots, leave that version out and write a SKIP line for it.
+
+The four chatbots:
+- ChatGPT: a chatbot for every kind of task, from one-line questions to long pasted documents. It can also create images.
+- Gemini: Google's chatbot, for the same range of tasks. It is linked to Gmail, Google Docs, Maps and YouTube and can create images, and on Android phones it is the voice assistant, so some messages are spoken rather than typed (long, run together, barely punctuated).
+- Claude: a chatbot for the same range of tasks. People often paste whole documents, drafts or code into it.
+- Google AI Mode: part of Google Search. The first message is typed into the search box, so it is usually written like a search ("cheap flights denver december", "is raw cookie dough safe to eat"), now and then as a whole question. Follow-ups narrow the search ("only nonstop", "which ones open sunday"). It answers with a brief overview, a few key points and links to its sources.
+
+==================== CELLS ====================
+
+{{CELLS}}
+
+==================== REPLY FORMAT ====================
+
+Reply with a single code block and nothing outside it. Never put triple backticks inside it; write any code as plain lines. Inside the block:
+- the first line is: BATCH,{{BATCH_ID}}
+- then, for each cell in order, its four versions in this order: chatgpt, gemini, claude, ai_mode. A version is either a conversation between a start line and an end line, like this:
+<<<CHAT c0001 gemini>>>
+[user]: ...
+[assistant]: ...
+[user]: ...
+<<<END c0001 gemini>>>
+  or, if you skip it, the single line: SKIP c0001 gemini
+- the last line is: END,<number of conversations you wrote>
+
+==================== CATEGORIES ====================
+
+- edit_or_critique_provided_text: Improving or modifying text provided by the user.
+- argument_or_summary_generation: Creating arguments or summaries on topics not provided in detail by the user.
+- personal_writing_or_communication: Assisting with personal messages, emails, or social media posts.
+- write_fiction: Crafting poems, stories, or fictional content.
+- how_to_advice: Providing step-by-step instructions or guidance on how to perform tasks or learn new skills.
+- creative_ideation: Generating ideas or suggestions for creative projects or activities.
+- tutoring_or_teaching: Explaining concepts, teaching subjects, or helping the user understand educational material.
+- translation: Translating text from one language to another.
+- mathematical_calculation: Solving math problems, performing calculations, or working with numerical data.
+- computer_programming: Writing code, debugging, explaining programming concepts, or discussing programming languages and tools.
+- purchasable_products: Inquiries about products or services available for purchase.
+- cooking_and_recipes: Seeking recipes, cooking instructions, or culinary advice.
+- health_fitness_beauty_or_self_care: Seeking advice or information on physical health, fitness routines, beauty tips, or self-care practices.
+- specific_info: Providing specific information typically found on websites, including information about well-known individuals, current events, historical events, and other facts and knowledge.
+- greetings_and_chitchat: Casual conversation, small talk, or friendly interactions without a specific informational goal.
+- relationships_and_personal_reflection: Discussing personal reflections or seeking advice on relationships and feelings.
+- games_and_role_play: Engaging in interactive games, simulations, or imaginative role-playing scenarios.
+- asking_about_the_model: Questions about the AI models capabilities or characteristics.
+- create_an_image: Requests to generate or draw new visual content based on the user’s description.
+- analyze_an_image: Interpreting or describing visual content provided by the user, such as photos, charts, graphs, or illustrations.
+- generate_or_retrieve_other_media: Creating or finding media other than text or images, such as audio, video, or multimedia files.
+- data_analysis: Performing statistical analysis, interpreting datasets, or extracting insights from data.
+- unclear: If the user’s intent is not clear from the conversation.
+- other: If the capability requested doesn’t fit any of the above categories.
