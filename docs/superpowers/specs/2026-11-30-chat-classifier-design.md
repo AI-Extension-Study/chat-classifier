@@ -123,6 +123,45 @@ Method changes made while the plan ran, which change how the Data and Evaluation
 - Real-test intervals resample users (`hashed_ip`), not conversations, since a user can have two items.
 - The unbiased pass probability is reported under two couplings of a cell's platform versions (independent, the lower bound; shared, the upper bound), next to the real model's mean gap-interval width. They bound the pass rate for errors that are not negatively correlated across a cell's versions.
 
+Classifier v2 (2026-12-02; spec `docs/superpowers/specs/2026-12-01-classifier-v2-design.md`, plan `docs/superpowers/plans/2026-12-01-classifier-v2.md`; `./bin/paste model-train --version 2`, then `./bin/paste model-eval` on its file; results in `reports/v2/`): v2 fails the same four rules as v1, and misses the v2 spec's own test of success, the real-test share rule with no loss of kappa, on both counts. The real-test share errors came close: 1 of 10 intervals falls outside ±3 points, against 6 for v1. Intent kappa rose on real-test and fell on synthetic-test, and the platform gaps got worse, 17 of 60 outside against 10. Each command ran once, and nothing was changed after the test numbers were seen.
+
+| Rule | Needs | v1 | v2 |
+|---|---|---|---|
+| real-test share error (10 labels) | each 90% interval within ±3 points | fails: 6 of 10 outside; worst end +10.1 (topic group writing) | fails: 1 of 10 outside; worst end -3.6 (topic group practical_guidance) |
+| synthetic-test platform gap (10 labels, 6 pairs) | each 90% interval within ±5 points | fails: 10 of 60 outside; worst end +10.9 (topic group practical_guidance, chatgpt - ai_mode) | fails: 17 of 60 outside; worst end +11.2 (intent doing, chatgpt - ai_mode) |
+| intent kappa, real-test | at least 0.60 | fails: 0.535 | fails: 0.554 |
+| intent kappa, synthetic-test | at least 0.60 | fails: 0.567 | fails: 0.529 |
+| topic group kappa, real-test | at least 0.47 | holds: 0.481 | holds: 0.506 |
+| topic group kappa, synthetic-test | at least 0.47 | holds: 0.518 | holds: 0.511 |
+| model file size | at most 10,000,000 bytes | holds: 8,471,168 bytes | holds: 8,471,168 bytes |
+
+What changed from v1. All 3,000 real-train items are labelled, so `model-train` (printout in `reports/v2/train.txt`) split 3,681 training and 919 dev items (v1: 2,486 and 614). The base is potion-base-8M again, with the best mean dev kappa, 0.559 against 0.531 for 4M and 0.482 for 2M. Every head of every base chose v1's scaling (only the two scalars standardized) over standardizing every column; the chosen C is 0.1 for intent and 3 for topic group (v1: 0.3 and 1). The learning curve's last doubling, 1,840 to 3,681 items, gained +0.014 intent and +0.005 topic group, so by the stopping rule more labels would help intent only. Each head's shift, fitted on the out-of-fold logits of the WildChat items in train plus dev and added to its intercepts, is: intent asking -0.44, doing -0.45, expressing +0.89; topic group writing -0.37, practical_guidance -0.07, technical_help -0.22, multimedia +0.21, seeking_information -0.14, self_expression +0.29, other_unknown +0.30. The shifts leave those items' top-label shares within 0.17 points (intent) and 0.10 points (topic group) of their reference shares.
+
+The dev check fitted the shift within the training split and scored that split's model on dev, without the shift and with it. Dev mean kappa went from 0.559 to 0.552, a drop of 0.0071, under the 0.02 that stops the run. The check's own residuals are not printed; one over 1 point (`SHIFT_MAX_RESIDUAL` in `train/chatcls/train_model.py`) would have stopped the run. The largest share error in each dev group, in points:
+
+| On dev | Intent, without the shift | Intent, with it | Topic group, without | Topic group, with |
+|---|---|---|---|---|
+| kappa | 0.601 | 0.587 | 0.517 | 0.517 |
+| WildChat | +2.7 (asking) | -3.0 (doing) | -2.7 (practical_guidance) | -2.3 (writing) |
+| synthetic chatgpt | +5.0 (doing) | -6.2 (asking) | +10.0 (writing) | +5.0 (practical_guidance) |
+| synthetic gemini | +6.2 (doing) | +5.0 (doing) | -6.3 (multimedia) | -6.3 (multimedia) |
+| synthetic claude | +5.0 (doing) | +7.5 (expressing) | -7.5 (practical_guidance) | -7.5 (practical_guidance) |
+| synthetic ai_mode | +5.0 (asking) | -5.0 (doing) | +5.0 (writing) | -2.5 (technical_help) |
+
+On dev the shift did little: it cost intent 0.014 kappa and left the largest WildChat error about where it was for both heads. The synthetic dev groups are small: every synthetic error in the table is a multiple of 1.25 points, to rounding, so those rows are coarse.
+
+v2 changes three things at once (twice the WildChat labels, the C, the shift), and nothing printed scores v2 without its shift on the test pools. Before the shift, v2's largest WildChat dev error was already 2.7 points for each head, against v1's real-test writing error of +8.4, so the dev check does not show that the shift, rather than the labels and the C, removed that error.
+
+On real-test the share errors are now small: writing +0.2 points (v1 +8.4), other_unknown -0.2 (v1 -4.6), expressing +0.6 (v1 -2.9). The interval left outside is practical_guidance, -2.0 [-3.6, -0.4], where v1 had -2.0 [-3.7, -0.5]. Real-test kappa rose: intent from 0.535 to 0.554, topic group from 0.481 to 0.506. On synthetic-test v2 over-uses expressing, 9.2% of chats against 3.7% in the reference labels (v1: 0.9%), at precision 0.29. Expressing is the label the intent shift raises most (+0.89), and with the shift it was Claude's largest dev error. Synthetic-test intent accuracy falls from 78.6% to 74.8% and kappa from 0.567 to 0.529.
+
+Of the 17 failing gaps, 15 pair AI Mode with another platform (v1: 9 of 10), and 10 have estimates past 5 points before any interval is drawn (v1: 6), all against AI Mode; the largest is seeking_information on ChatGPT minus AI Mode, -8.4 [-11.2, -5.7]. v1's nine AI Mode failures all remain. Eight are new: intent asking against AI Mode (three pairs), topic group self_expression against AI Mode (three), and intent doing on ChatGPT against Gemini and against Claude; practical_guidance on ChatGPT minus Claude now holds. On the new AI Mode gaps, self_expression's share error is +3.9 to +4.5 points on ChatGPT, Gemini and Claude and -0.4 on AI Mode, and asking's is -0.9 to -2.7 on the three and +3.6 on AI Mode. The v2 design expected the gaps to stay about where they were; they widened.
+
+An unbiased model at v2's disagreement rates passes the real-test rule in 82.0% of 200 runs (v1: 81.5%). It passes the gap rule in 0.5% of runs when a cell's versions draw their errors independently and in 91.5% when they draw them together (v1: 2.5% and 98.5%), and both rules in 0.5% and 74.5% (v1: 1.5% and 80.5%). So even the upper bound is now under the 80% the test sets were sized for, because v2 disagrees more with the reference labels on synthetic-test: intent 0.245 to 0.265 by platform, against 0.203 to 0.223 for v1 (`unbiased.disagreement` in each `metrics.json`). v2's own gap intervals average 4.3 points wide, against 4.4 for independent errors and 2.5 for shared ones (v1: 4.0, 4.2 and 2.4), so its errors on a cell's versions are again mostly not shared.
+
+What this leaves. More labels like these are not the route to 0.60 intent kappa: every real-train item is labelled, the last doubling gained 0.014 on dev, and real-test intent is 0.046 short, more than three such gains. That needs a stronger model, a larger base with a pruned vocabulary or fine-tuning (v1's options above). Dev ran ahead of the test pools: intent kappa was 0.587 on dev with the shift, against 0.554 on real-test and 0.529 on synthetic-test, so a model chosen on dev needs room above 0.60 there. The gap rule needs a stronger model and more synthetic test cells together: more cells narrow the intervals but do not move v2's AI Mode gap estimates (above), and an unbiased model at v2's disagreement, with errors as independent as v2's, almost never passes at 1,000 cells.
+
+Test-set reuse: v2's direction (more labels and a shift) was chosen after v1's test result was seen. v2's own choices (base, C, scaling, the shift, the dev check) come from training and dev data only.
+
 Checks on the labels themselves:
 
 - About 5% of items are labelled twice, in different batches and positions. A repeat is due only once its first label is stored, so in rounds it comes in the round after its first label. While its pool's target is not met it also waits 3 batches after the first label; once the target is met, the pool's remaining repeats are fetched without that gap, so a round can hold batches made only of repeats. Their agreement (test-retest κ) is the ceiling on how well any model can agree with these labels, so results are read against it. No setup is required to beat a fixed κ such as 0.9 that the labeller may not reach with itself.

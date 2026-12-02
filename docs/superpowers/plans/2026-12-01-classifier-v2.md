@@ -2,6 +2,8 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
+**Amended during execution:** Task 2's search adapts its step, starting at `SHIFT_STEP` and judging an overshoot on phi rather than on the gap, where Step 3 below keeps the step fixed (`train/chatcls/rebalance.py`'s docstring says how and why); Task 4 also stops when a shift leaves a WildChat share more than 1 point from its target (`SHIFT_MAX_RESIDUAL`), when a label has no WildChat item, or when a dev group is empty, and on any stop `model-train` prints what it had computed before the error.
+
 **Goal:** Train and evaluate v2 of the chat classifier: 1,500 more WildChat labels, a feature scaling chosen on dev, and one rebalancing shift per head so the model's label shares on real chats match the reference shares.
 
 **Architecture:** The labels come from one more labelling round through the existing pipeline (`export`, `api-run`, `import`). `rebalance.py` holds the share arithmetic and the search for the shift. `train_model.py` gains the scaling choice (folded into W and b, so the model file format and its reader do not change), out-of-fold logits, the dev check with its stop rule, and writes b + d as each head's intercepts. `model-train --version 2` prints the dev check; `model-eval` runs once.
