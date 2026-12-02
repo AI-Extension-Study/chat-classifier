@@ -73,6 +73,8 @@ PINNED = {
     "generate-batch-prompt.txt": "339078a5f9ec269379485b572d7c63d34a93a0cc31fc65f4ccc1e206e6ae5984",
     "generate-batch-prompt.test.txt": "4eb332a4e549f671c031b7f76f2f413bc7b05a6eac02170d05ddf91b41b1ae4b",
     "v3-label-prompt.txt": "601810e9fe69ec247e6f51c9771143981eee43684a09a1c3781e6ebd03d65f03",
+    "v3-generate-prompt.txt": "47aa5b19f19d6f104384bf7d9c8e88ee7b2d301c14077177cb0f32f8993219ed",
+    "v3-generate-prompt.test.txt": "5a0f8545e46fcc3732781ad46cd526d20f67303aa35d9ba2fbb190b3092143d6",
 }
 
 

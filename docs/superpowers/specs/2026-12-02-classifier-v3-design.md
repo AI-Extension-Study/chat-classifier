@@ -56,6 +56,7 @@ About 52,000 messages, from three sources:
 - Splits: train, dev and test by user (WildChat), by query (search), and by need for synthetic chats, so each need's platform versions stay on one side. The test pools are frozen and never feed any choice.
 - Natural Questions and MS MARCO hold no navigational queries (MS MARCO excluded them; Natural Questions kept only question-shaped ones). Real Navigational examples come from ORCAS if its terms allow research use; otherwise Navigational comes from synthetic chats only, and the report says so (my call). Each dataset's licence is checked before use.
 - The synthetic test is matched, as in v1: each need is written once per platform, so platform gaps compare the same tasks. The number of needs is set after the pilot, by simulation from the pilot's disagreement rate, within line 4 (my call).
+- The generator prompts are `taxonomy/v3-generate-prompt.txt` (training chats) and `taxonomy/v3-generate-prompt.test.txt` (test chats), pinned in `train/chatcls/taxonomy.py` at sha256 `47aa5b19f19d6f104384bf7d9c8e88ee7b2d301c14077177cb0f32f8993219ed` and `5a0f8545e46fcc3732781ad46cd526d20f67303aa35d9ba2fbb190b3092143d6` (2026-12-02).
 
 ## Labelling
 

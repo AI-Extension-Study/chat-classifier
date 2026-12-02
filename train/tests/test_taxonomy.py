@@ -26,7 +26,9 @@ def test_prompt_pins():
     for name, digest in [("label-batch-prompt.txt", "5798d8d91e88ae090986d80aad3a73f287ac5b5f89dbd417080612a3fb5cd3c3"),
                          ("generate-batch-prompt.txt", "339078a5f9ec269379485b572d7c63d34a93a0cc31fc65f4ccc1e206e6ae5984"),
                          ("generate-batch-prompt.test.txt", "4eb332a4e549f671c031b7f76f2f413bc7b05a6eac02170d05ddf91b41b1ae4b"),
-                         ("v3-label-prompt.txt", "601810e9fe69ec247e6f51c9771143981eee43684a09a1c3781e6ebd03d65f03")]:
+                         ("v3-label-prompt.txt", "601810e9fe69ec247e6f51c9771143981eee43684a09a1c3781e6ebd03d65f03"),
+                         ("v3-generate-prompt.txt", "47aa5b19f19d6f104384bf7d9c8e88ee7b2d301c14077177cb0f32f8993219ed"),
+                         ("v3-generate-prompt.test.txt", "5a0f8545e46fcc3732781ad46cd526d20f67303aa35d9ba2fbb190b3092143d6")]:
         assert hashlib.sha256((t.REPO_ROOT / "taxonomy" / name).read_bytes()).hexdigest() == digest
 
 def test_changed_prompt_is_refused(tmp_path):
@@ -44,7 +46,7 @@ def test_unpinned_prompt_is_refused():
 def test_pinned_prompts_are_the_templates():
     # A pin dropped from PINNED would otherwise surface only when something loads that prompt.
     assert set(t.PINNED) == {"label-batch-prompt.txt", "generate-batch-prompt.txt", "generate-batch-prompt.test.txt",
-                             "v3-label-prompt.txt"}
+                             "v3-label-prompt.txt", "v3-generate-prompt.txt", "v3-generate-prompt.test.txt"}
 
 def test_every_pinned_prompt_loads():
     # test_prompt_pins checks the files, not PINNED, so a wrong digest in PINNED would otherwise

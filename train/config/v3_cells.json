@@ -1,0 +1,11 @@
+{"strata": [
+  {"main": "social_other", "commercial": false, "weight": 0.20},
+  {"main": "make_change", "commercial": false, "weight": 0.15},
+  {"main": "make_change", "commercial": true, "weight": 0.05},
+  {"main": "navigational", "commercial": true, "weight": 0.10},
+  {"main": "navigational", "commercial": false, "weight": 0.10},
+  {"main": "fact_lookup", "commercial": true, "weight": 0.10},
+  {"main": "fact_lookup", "commercial": false, "weight": 0.10},
+  {"main": "explanation_advice", "commercial": true, "weight": 0.10},
+  {"main": "explanation_advice", "commercial": false, "weight": 0.10}
+]}

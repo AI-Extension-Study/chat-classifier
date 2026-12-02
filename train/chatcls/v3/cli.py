@@ -1,5 +1,5 @@
-"""v3's commands for ./bin/paste, which chatcls/cli.py registers: so far v3-spend and v3-pools; later tasks add the
-rest."""
+"""v3's commands for ./bin/paste, which chatcls/cli.py registers: so far v3-spend, v3-pools, v3-cells and v3-gen;
+later tasks add the rest."""
 
 import argparse
 import importlib.metadata
@@ -11,9 +11,11 @@ from typing import Callable, Iterable, Iterator
 
 from chatcls import store, wildchat
 from chatcls.items import Item
-from chatcls.taxonomy import REPO_ROOT
-from chatcls.v3 import anthropic_run, budget, jobs, pools, search
+from chatcls.taxonomy import PLATFORMS, REPO_ROOT
+from chatcls.v3 import anthropic_run, budget, gen, jobs, pools, search
+from chatcls.v3 import cells as v3_cells
 from chatcls.v3 import wildchat as v3_wildchat
+from chatcls.v3.labels import MAIN_LABELS
 
 # What v3's commands print as one line with exit code 1, like the paste loop's (chatcls.cli.LOOP_ERRORS).
 ERRORS = (budget.LineBusy, budget.OverBudget, jobs.PeakHours, anthropic_run.ApiError, anthropic_run.IncompleteBatch,
@@ -30,7 +32,24 @@ def add_commands(commands) -> dict[str, Callable[[argparse.Namespace], None]]:
     pools_.add_argument("--freeze", action="store_true", help="also freeze v3-wildchat-test, v3-wildchat-train, "
                                                               "v3-search-test and v3-search-train, and record v3_wildchat "
                                                               "and v3_search in MANIFEST.json")
-    return {"v3-spend": _spend, "v3-pools": _pools}
+    cells_ = commands.add_parser("v3-cells", help="draw a split's synthetic cells, balanced over the main labels and the "
+                                                  "Commercial flag, and freeze v3-cells-<split>")
+    cells_.add_argument("--split", choices=tuple(gen.RUNS), required=True)
+    cells_.add_argument("--n", type=int, help=f"how many cells: train takes {gen.N_TRAIN_CELLS:,} unless given; test "
+                                              "needs N, the size the pilot's simulation picked")
+    gen_ = commands.add_parser("v3-gen", help="send a split's generator job (train: DeepSeek flash on line 1; test: "
+                                              "Claude Haiku 5.5 on line 4), then collect its chats; or, with --freeze, "
+                                              "freeze v3-synthetic-<split>")
+    gen_.add_argument("--split", choices=tuple(gen.RUNS), required=True)
+    gen_.add_argument("--budget", type=float, help="the most this run may spend, in dollars")
+    gen_.add_argument("--only", help="comma-separated paste ids (P0001,P0002): send only these")
+    gen_.add_argument("--peak-ok", action="store_true", help="let a DeepSeek job run at DeepSeek's peak hours, when its "
+                                                             "prices are twice the off-peak ones")
+    gen_.add_argument("--freeze", action="store_true", help="send nothing: freeze v3-synthetic-<split> from the job's "
+                                                            "results, refused while a paste is unfinished")
+    gen_.add_argument("--partial", action="store_true", help="with --freeze: freeze although pastes are unfinished; their "
+                                                             "cells never join the pool")
+    return {"v3-spend": _spend, "v3-pools": _pools, "v3-cells": _cells, "v3-gen": _gen}
 
 
 def spend_record() -> dict:
@@ -182,3 +201,69 @@ def _versions() -> dict[str, str]:
     """The versions that made the pools, as chatcls.cli records them for v1's, so a rebuild can be traced."""
     packages = ("numpy", "pandas", "pyarrow", "huggingface_hub")
     return {"python": platform.python_version(), **{name: importlib.metadata.version(name) for name in packages}}
+
+
+def _cells(args: argparse.Namespace) -> None:
+    """Freeze the split's cell pool: N_TRAIN_CELLS cells for train unless --n says otherwise; --n for test."""
+    n = args.n
+    if n is None:
+        if args.split == "test":
+            raise ValueError("v3-cells --split test needs --n N, the number of test cells the pilot's simulation picked")
+        n = gen.N_TRAIN_CELLS
+    gen.freeze_cells(args.split, n)
+    name = gen.RUNS[args.split]["cells"]
+    made = [v3_cells.cell_from_dict(row) for row in store.read_records(name)]
+    kinds = Counter(cell.need.main for cell in made)
+    yes = sum(cell.need.commercial for cell in made)
+    print(f"Froze {name}: {len(made):,} cells ({', '.join(f'{label} {kinds[label]:,}' for label in MAIN_LABELS)}; "
+          f"Commercial yes on {yes:,}). MANIFEST.json has its sha256 and v3_cells.")
+
+
+def _gen(args: argparse.Namespace) -> None:
+    """Send the split's generator job through jobs.run_job, on the job's line, then collect its chats; or, with
+    --freeze, freeze its chat pool."""
+    split = args.split
+    run = gen.RUNS[split]
+    if args.freeze:
+        if args.budget is not None or args.only is not None or args.peak_ok:
+            raise ValueError("v3-gen --freeze sends nothing, so it takes no --budget, --only or --peak-ok")
+        gen.freeze(split, partial=args.partial)
+        items = store.read_pool(run["pool"])
+        found = gen.collect(split)        # results.jsonl is as freeze left it, so this only counts
+        platforms = Counter(item.platform for item in items)
+        cells_in = len({pools.unit_of(item) for item in items})     # one unit per cell
+        print(f"Froze {run['pool']}: {len(items):,} chats from {cells_in:,} cells ("
+              + ", ".join(f"{name} {platforms[name]:,}" for name in PLATFORMS)
+              + f"); {len(found['skips']):,} SKIP lines; {len(found['incomplete']):,} cells incomplete. MANIFEST.json "
+              "has its sha256 and v3_synthetic.")
+        return
+    if args.partial:
+        raise ValueError("--partial goes with --freeze")
+    if args.budget is None:
+        raise ValueError("v3-gen needs --budget USD, the most this run may spend (or --freeze)")
+    if store._pool_path(run["pool"]).exists():
+        raise store.PoolExists(f"{run['pool']} is frozen, so no chat sent now could join it; nothing was sent")
+    name = gen.make_job(split)
+    only = None if args.only is None else [paste_id.strip() for paste_id in args.only.split(",") if paste_id.strip()]
+    line = run["line"]
+    print(_line_status(line))
+    result = jobs.run_job(name, args.budget, gen.check, peak_ok=args.peak_ok, only=only)
+    taken = "of the pastes --only names" if only is not None else "of the job's pastes"
+    print(f"{name}: this run spent ${result['cost']:.4f}; {taken}, {len(result['unfinished']):,} are still to send and "
+          f"{len(result['failed']):,} finished with no try that passed. Line {line} now: spent "
+          f"${result['line_spent']:.4f}, left ${result['line_left']:.4f}.")
+    found = gen.collect(split)
+    folder = jobs.jobs_root() / name
+    shown = folder.relative_to(REPO_ROOT) if folder.is_relative_to(REPO_ROOT) else folder
+    print(f"Collected from each paste's best try: {len(found['accepted']):,} cells accepted, "
+          f"{len(found['incomplete']):,} incomplete or not sent yet, {len(found['skips']):,} SKIP lines, "
+          f"{len(found['chats']):,} chats in {shown}/results.jsonl; the replies are {shown}/<paste>.<try>.txt.")
+    if found["warnings"]:
+        print(f"Warnings ({len(found['warnings']):,}; the chats were kept), the first five:")
+        for warning in found["warnings"][:5]:
+            print(f"  {warning}")
+
+
+def _line_status(line: int) -> str:
+    cap, spent = budget.LINES[line]["cap"], budget.line_spent(line)
+    return f"Line {line} ({budget.LINES[line]['job']}): cap ${cap:.2f}, spent ${spent:.4f}, left ${cap - spent:.4f}."

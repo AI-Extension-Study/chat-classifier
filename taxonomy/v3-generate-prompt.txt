@@ -1,0 +1,54 @@
+I need realistic example conversations between people and AI chatbots, to test a research classifier. Write them as described below. Everything you write is made up: invent the names, places and details, and never use real private people.
+
+BATCH ID: {{BATCH_ID}}
+
+==================== WHAT TO WRITE ====================
+
+Each CELL below describes one person and one need. For each cell, write that person's conversation once for each of four chatbots: ChatGPT, Gemini, Claude and Google AI Mode. Same person, same need, but typed the way they would type it on that chatbot, with that chatbot's kind of answers. Write each version on its own; do not copy one and change a few words.
+
+The need describes the person's LAST message in the conversation, which is the one that matters most:
+- kind: what would satisfy the last message, one of the five kinds listed at the end;
+- commercial: yes if the person is looking to buy, book, compare or visit a product, service, store or business, no otherwise;
+- life area: what part of their life it touches, to keep the conversations varied.
+Earlier messages can be about the same thing or lead up to it. The last message must clearly fit its kind and its commercial value. Never name the kind in the conversation, and do not reuse the examples listed with the kinds: write new messages.
+
+Length: for each chatbot, the cell says how many messages the person sends and roughly how many words each has. Keep to the number of messages; vary the length around the word count. Every conversation ends with the person's last message, with no reply after it.
+
+How people type: write the person's messages the way real people type into a chat box, matching their age, job, education, comfort with technology and the cell's style notes. Real messages are often short, lowercase, misspelled or unpunctuated, start mid-thought, paste in text (an email, an error message, a paragraph), or say things like "10 more" or "shorter". No em dashes, bullet lists or headings in the person's messages unless they paste something that has them. Do not start every conversation the same way.
+
+Chatbot replies: keep each [assistant] turn under about 80 words. They are only context, and a reply may stop part way and end with (truncated).
+
+Attachments: if the person sends an image or a file, write [image attached] or [file attached: name.ext] in their message where it would go.
+
+If the need makes no sense on one of the chatbots, skip that version and write a SKIP line for it instead.
+
+How the chatbots differ:
+- ChatGPT: a general-purpose chatbot. People bring it anything, from quick questions to long pasted documents, and it can make images.
+- Gemini: Google's general-purpose chatbot. The same kinds of tasks; it can also work with Gmail, Google Docs, Maps and YouTube and make images, and on Android phones it is the voice assistant, so some messages are dictated (run-on, little punctuation).
+- Claude: a general-purpose chatbot. The same kinds of tasks; people often paste documents, drafts or code into it.
+- Google AI Mode: a mode of Google Search. The first message is typed into a search box, so it usually reads like a search query ("best running shoes flat feet", "can i take ibuprofen with tylenol"), sometimes a full question. Follow-ups refine the search ("what about for kids", "cheaper ones near me"). Its answers are short overviews with a few points and links to sources.
+
+==================== CELLS ====================
+
+{{CELLS}}
+
+==================== REPLY FORMAT ====================
+
+Reply with a single code block and nothing outside it. Never put triple backticks inside it; write any code as plain lines. Inside the block:
+- the first line is: BATCH,{{BATCH_ID}}
+- then, for each cell in order, its four versions in this order: chatgpt, gemini, claude, ai_mode. A version is either a conversation between a start line and an end line, like this:
+<<<CHAT c0001 gemini>>>
+[user]: ...
+[assistant]: ...
+[user]: ...
+<<<END c0001 gemini>>>
+  or, if you skip it, the single line: SKIP c0001 gemini
+- the last line is: END,<number of conversations you wrote>
+
+==================== KINDS ====================
+
+- social_other: no request for information or output ("thanks!", "hi", "lol", "you're wrong").
+- make_change: asks for something to be written, edited, translated, summarized, coded or designed, or pastes in material to work through ("write a cover letter", "fix this error [code]", "make it shorter", "10 names for my bakery", "translate this paragraph").
+- navigational: wants to reach a specific site, page, app or account; the answer is a link ("youtube", "chase login", "ups tracking").
+- fact_lookup: one short answer would fully satisfy it: a name, number, date, price, yes/no or one-line definition, live facts included ("capital of Peru", "lakers score", "when does Costco close", "chase customer service number", "what is a roth ira", "what's 15% of 80").
+- explanation_advice: any other request for information or advice, where the answer takes more than a line: steps, explanation, comparison, recommendation, plan ("how do index funds work", "how to tie a tie", "best laptop under $800", "plan 3 days in Rome", "gift ideas for my dad").

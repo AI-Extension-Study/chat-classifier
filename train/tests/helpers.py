@@ -15,6 +15,7 @@ from tokenizers.processors import TemplateProcessing
 
 from chatcls import taxonomy as t
 from chatcls.cells import Cell, Need, Person
+from chatcls.v3 import cells as v3_cells
 
 FIX = t.REPO_ROOT / "train" / "tests" / "fixtures"
 
@@ -60,6 +61,21 @@ SMOKE_CELLS = [
 
 # ChatGPT's reply to that paste: 8 conversations, batch gen-smoke-test-1.
 SMOKE_GEN_REPLY = (t.REPO_ROOT / "taxonomy" / "generate-batch-smoke-test.reply.txt").read_text(encoding="utf-8")
+
+# The two cells of taxonomy/v3-generate-smoke-test.txt, batch v3-gen-smoke-test-1: v1's two smoke personas with v3
+# needs, a commercial navigational one and a non-commercial explanation_advice one.
+V3_SMOKE_CELLS = [
+    v3_cells.Cell("v3tr00001", "train",
+                  Person("45-54", "office manager at a small construction company", "high school diploma", "the South", "medium"),
+                  v3_cells.Need("navigational", True, "travel"),
+                  "polite, full sentences, a few typos",
+                  {"chatgpt": (1, 6), "gemini": (2, 10), "claude": (1, 8), "ai_mode": (1, 4)}),
+    v3_cells.Cell("v3tr00002", "train",
+                  Person("18-24", "nursing student", "some college", "the West", "high"),
+                  v3_cells.Need("explanation_advice", False, "sleep"),
+                  "all lowercase, abbreviations, fragments",
+                  {"chatgpt": (3, 12), "gemini": (2, 10), "claude": (1, 25), "ai_mode": (2, 6)}),
+]
 
 
 def cut_block(text: str, cell: str, platform: str) -> str:
