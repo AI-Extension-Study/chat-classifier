@@ -14,6 +14,7 @@ from typing import Iterable, Iterator
 
 from chatcls import api_run, cells, evaluate, gold, relabel, rounds, store, train_model, wildchat, workflow
 from chatcls.taxonomy import REPO_ROOT, PromptChanged
+from chatcls.v3 import cli as v3_cli
 
 # The real pools (plan, Global Constraints). One seed serves the sampling and the split.
 WILDCHAT_SEED = 20261130
@@ -31,7 +32,8 @@ PLATFORM_LENGTHS = REPO_ROOT / "train" / "config" / "platform_lengths.json"
 # What the paste loop's commands print as one line, with exit code 1. Anything else is a bug and keeps
 # its traceback; so does everything with CHATCLS_DEBUG=1 set.
 LOOP_ERRORS = (workflow.OpenBatch, workflow.WaitForOpen, workflow.AllDone, store.AlreadyIngested, store.PoolExists,
-               store.UnknownBatch, PromptChanged, ValueError, OSError, subprocess.CalledProcessError, api_run.ApiError)
+               store.UnknownBatch, PromptChanged, ValueError, OSError, subprocess.CalledProcessError, api_run.ApiError,
+               *v3_cli.ERRORS)
 PASTE_INTO = "paste it into a new chat with the chatbot, memory off."
 
 
@@ -94,6 +96,7 @@ def main(argv: list[str] | None = None) -> int:
                                                         "reports/v<N>/")
     model_eval.add_argument("model_file", type=Path)
     model_eval.add_argument("--boot", type=int, default=2000, help="bootstrap resamples for the intervals (default 2000)")
+    v3_commands = v3_cli.add_commands(commands)
     args = parser.parse_args(argv)
     if args.command == "wildchat":
         build_wildchat_pools()
@@ -104,7 +107,7 @@ def main(argv: list[str] | None = None) -> int:
                 "skip": _skip, "unskip": _unskip, "export": _export, "import": _import, "refresh-runner": _refresh_runner,
                 "api-run": _api_run, "pilot": _pilot, "pilot-compare": _pilot_compare,
                 "gold-page": _gold_page, "gold-compare": _gold_compare, "model-train": _model_train,
-                "model-eval": _model_eval}
+                "model-eval": _model_eval, **v3_commands}
         try:
             loop[args.command](args)
         except LOOP_ERRORS as error:

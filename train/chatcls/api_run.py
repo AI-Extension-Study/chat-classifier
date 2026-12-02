@@ -11,9 +11,12 @@ batch is finished, the run writes <folder>/round-<k>-replies-api.md in the impor
 `send_all` is the engine under it, for any list of jobs, any of the PRICES models, thinking on or off; the
 labeller pilot (relabel.py) uses it too.
 
-Money: each request is reserved at its worst case (every paste character a token, max_tokens out) before it is
-sent, and a run never lets its spending plus its reservations pass the budget. A fatal API error (a bad key, no
-balance) stops the run, keeping what came back.
+Money: each request is reserved at its worst case (every byte of the paste a token, plus 64, and max_tokens out)
+before it is sent, and a run never lets its spending plus its reservations pass the budget. Before each POST the
+request's intent, with its reserve, goes to intents.jsonl; its log entry or its HTTP status settles it. A request
+that got no response may still have been served and billed, so it stays unsettled and its reserve stays counted:
+for the rest of the run here, and in the ledger of v3's job folders (chatcls/v3/jobs.py). A fatal API error (a bad
+key, no balance) stops the run, keeping what came back.
 
 Only the round's pastes leave the machine: WildChat chats, which are public, and the synthetic chats.
 """
@@ -24,6 +27,7 @@ import subprocess
 import time
 import urllib.error
 import urllib.request
+import uuid
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -129,68 +133,124 @@ def finished(entries: list[dict]) -> bool:
     return any(entry["ok"] for entry in entries) or len(entries) >= TRIES
 
 
+def append_jsonl(path: Path, record: dict) -> None:
+    """Add record to path as one JSON line, on disk before this returns: an intent must be there before its request
+    goes out. A file whose last line has no newline (a run stopped mid-write) is refused, since the line would join
+    it."""
+    with open(path, "ab+") as f:
+        if f.seek(0, os.SEEK_END) > 0:
+            f.seek(-1, os.SEEK_END)
+            if f.read(1) != b"\n":
+                raise ValueError(f"{path} does not end with a newline (a run stopped while writing it?); fix its last "
+                                 "line by hand before running again")
+        f.write((json.dumps(record) + "\n").encode("utf-8"))
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def read_intents(path: Path) -> dict[str, dict]:
+    """Each request's intent in intents.jsonl, by request id, in the order written: the fields of its first line
+    ("kind", "ids", "reserve", "at", and "try" for a single request), plus "batch_id" and "settled" once lines with
+    them follow."""
+    intents: dict[str, dict] = {}
+    if not path.exists():
+        return intents
+    for n, line in enumerate(path.read_text(encoding="utf-8").split("\n"), 1):
+        if not line:
+            continue
+        try:
+            record = json.loads(line)
+        except ValueError:
+            raise ValueError(f"{path} line {n} is not JSON (a run stopped while writing it?); fix it by hand") from None
+        request = record.get("request")
+        if "kind" in record:
+            if request in intents:
+                raise ValueError(f"{path} line {n} opens request {request} a second time")
+            intents[request] = dict(record)
+        elif request in intents and set(record) in ({"request", "batch_id"}, {"request", "settled"}):
+            intents[request].update(record)
+        else:
+            raise ValueError(f"{path} line {n} is not an intent, or names a request no earlier line opens: {line[:200]}")
+    return intents
+
+
 def send_all(jobs: list[dict], out_dir: Path, budget: float, model: str = MODEL, thinking: bool = False, post=post,
              key: str | None = None, now=lambda: datetime.now(timezone.utc), sleep=time.sleep, workers: int = 16) -> dict:
     """Send each job {"id", "paste", "kind", "check"} that is not finished, at most `workers` at a time, within
     `budget` dollars of new spending. A try's reply goes to out_dir/<id>.<try>.txt and its record to
     out_dir/log.jsonl (never the key); a job is finished when a try passes its check, or after TRIES tries.
 
+    Each POST attempt first appends its intent to out_dir/intents.jsonl: {"request": a uuid4 hex, "kind": "request",
+    "ids": [id], "try", "reserve", "at"}. The log entry of its response names the request; an HTTP error appends
+    {"request", "settled": "http <status>"}. A timeout or a dropped connection appends nothing: the request may have
+    been served, so its reserve stays counted, for the rest of this run as in the ledger.
+
     Returns {"cost", "unfinished", "tries"}: this run's spending, the jobs still to send (budget, or the API kept
     failing), and every job's tries so far. Raises ApiError, after the requests in flight end, on a fatal error.
     """
     out_dir.mkdir(parents=True, exist_ok=True)
-    log_path = out_dir / "log.jsonl"
+    log_path, intents_path = out_dir / "log.jsonl", out_dir / "intents.jsonl"
     tries = read_log(log_path)
     key = key if key is not None else api_key()
     lock, stop = Lock(), Event()
-    money = {"spent": 0.0, "reserved": 0.0}
+    # spent: what the responses cost; reserved: the requests in flight; unanswered: the requests that got no response.
+    money = {"spent": 0.0, "reserved": 0.0, "unanswered": 0.0}
     unfinished: list[str] = []
     fatal: list[ApiError] = []
 
     def one(job: dict) -> None:
         job_id = job["id"]
         body = payload(job["paste"], job["kind"], model, thinking)
+        # Every byte a token: bytes are at least the characters, and at least the tokens of a byte-level BPE
+        # tokenizer, and a WildChat paste can hold CJK text or emoji. 64 more for what wraps the message.
+        tokens_in = len(job["paste"].encode("utf-8")) + 64
         while not finished(tries.get(job_id, [])):
             if stop.is_set():
                 unfinished.append(job_id)
                 return
-            when = now()
-            reserve = cost({"prompt_cache_miss_tokens": len(job["paste"]), "completion_tokens": body["max_tokens"]}, when, model)
-            with lock:
-                if money["spent"] + money["reserved"] + reserve > budget:
-                    unfinished.append(job_id)
-                    return
-                money["reserved"] += reserve
-            try:
-                response = None
-                for attempt in range(ATTEMPTS):
-                    try:
-                        response = post(body, key)
-                        break
-                    except ApiError as error:
-                        if error.fatal:
-                            fatal.append(error)
-                            stop.set()
-                            unfinished.append(job_id)
-                            return
-                        if attempt < ATTEMPTS - 1:
-                            sleep(min(60, 2 ** attempt * 2))
-                if response is None:
-                    unfinished.append(job_id)
-                    return
-            finally:
+            n = len(tries.get(job_id, [])) + 1
+            response = None
+            for attempt in range(ATTEMPTS):
+                when = now()
+                reserve = cost({"prompt_cache_miss_tokens": tokens_in, "completion_tokens": body["max_tokens"]}, when, model)
+                request = uuid.uuid4().hex
                 with lock:
-                    money["reserved"] -= reserve
+                    if money["spent"] + money["reserved"] + money["unanswered"] + reserve > budget:
+                        unfinished.append(job_id)
+                        return
+                    money["reserved"] += reserve
+                    append_jsonl(intents_path, {"request": request, "kind": "request", "ids": [job_id], "try": n,
+                                                "reserve": reserve, "at": when.isoformat(timespec="seconds")})
+                try:
+                    response = post(body, key)
+                    break
+                except ApiError as error:
+                    with lock:
+                        money["reserved"] -= reserve
+                        if error.status is None:
+                            money["unanswered"] += reserve
+                        else:
+                            append_jsonl(intents_path, {"request": request, "settled": f"http {error.status}"})
+                    if error.fatal:
+                        fatal.append(error)
+                        stop.set()
+                        unfinished.append(job_id)
+                        return
+                    if attempt < ATTEMPTS - 1:
+                        sleep(min(60, 2 ** attempt * 2))
+            if response is None:
+                unfinished.append(job_id)
+                return
             choice = (response.get("choices") or [{}])[0]
             text = (choice.get("message") or {}).get("content") or ""
             spent = cost(response.get("usage") or {}, when, model)
             ok, why, _ = job["check"](text)
-            n = len(tries.get(job_id, [])) + 1
             (out_dir / f"{job_id}.{n}.txt").write_text(text, encoding="utf-8")
             entry = {"id": job_id, "try": n, "ok": ok, "why": why, "finish_reason": choice.get("finish_reason"),
-                     "model": response.get("model"), "usage": response.get("usage"), "cost": spent,
+                     "model": response.get("model"), "usage": response.get("usage"), "cost": spent, "request": request,
                      "at": when.isoformat(timespec="seconds")}
             with lock:
+                money["reserved"] -= reserve
                 money["spent"] += spent
                 tries.setdefault(job_id, []).append(entry)
                 with log_path.open("a", encoding="utf-8") as log:

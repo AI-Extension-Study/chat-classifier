@@ -1,6 +1,6 @@
 # test_api_run.py: running a round's batches through DeepSeek's API, with the API faked (conftest.py points
 # CHATCLS_DATA at tmp_path and CHATCLS_BATCHING at helpers.BATCHING). No test reaches the network.
-import dataclasses, json
+import dataclasses, json, re
 from datetime import datetime, timezone
 import pytest
 from chatcls import api_run, rounds, store, taxonomy as t
@@ -174,6 +174,80 @@ def test_only_runs_the_named_batches_and_writes_no_file(round_1):
     assert sorted(b for b, _, _ in fake.calls) == ["G0001", "L0001"] and out["file"] is None
     with pytest.raises(ValueError, match="L0042 is not a batch of this round"):
         run(round_1, fake, only=["L0042"])
+
+
+def read_lines(path):
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+
+def test_each_attempt_writes_an_intent_and_its_log_entry_names_it(round_1):
+    intents = round_1 / "api" / "intents.jsonl"
+    fake = FakeApi({"G0001": [api_run.ApiError(429, "slow down", fatal=False), api_run.ApiError(None, "timed out", fatal=False)]})
+    on_disk = []
+
+    def post(payload, key, timeout=600):
+        on_disk.append(read_lines(intents)[-1])       # the attempt's intent is on disk before its POST
+        return fake(payload, key, timeout)
+
+    run(round_1, post)
+    lines = read_lines(intents)
+    opened = [line for line in lines if "kind" in line]
+    assert opened == on_disk and len(opened) == 6     # G0001 three times, the other three batches once
+    for intent in opened:
+        assert set(intent) == {"request", "kind", "ids", "try", "reserve", "at"}
+        assert intent["kind"] == "request" and len(intent["ids"]) == 1 and intent["try"] == 1 and intent["reserve"] > 0
+        assert re.fullmatch("[0-9a-f]{32}", intent["request"])
+    assert len({intent["request"] for intent in opened}) == 6
+    first, timed_out, answered = [intent["request"] for intent in opened if intent["ids"] == ["G0001"]]
+    # The 429 is settled by its status; the timeout gets no line, since it may have been served.
+    assert [line for line in lines if "kind" not in line] == [{"request": first, "settled": "http 429"}]
+    log = api_run.read_log(round_1 / "api" / "log.jsonl")
+    assert [entry["request"] for entry in log["G0001"]] == [answered]
+    for batch_id in ("G0002", "L0001", "L0002"):
+        (intent,) = [i for i in opened if i["ids"] == [batch_id]]
+        assert [entry["request"] for entry in log[batch_id]] == [intent["request"]]
+    assert timed_out not in {entry["request"] for entries in log.values() for entry in entries}
+    assert "sk-test" not in intents.read_text(encoding="utf-8")
+
+
+def test_a_request_with_no_response_stays_counted(round_1):
+    paste = store.paste_path("L0001").read_text(encoding="utf-8")
+    reserve = api_run.cost({"prompt_cache_miss_tokens": len(paste.encode("utf-8")) + 64,
+                            "completion_tokens": api_run.MAX_TOKENS["label"]}, OFF_PEAK)
+    fake = FakeApi({"L0001": [api_run.ApiError(None, "timed out", fatal=False) for _ in range(api_run.ATTEMPTS)]})
+    out = run(round_1, fake, only=["L0001"], budget=2.5 * reserve)
+    # A request that got no response may have been served and billed, so its reserve stays counted for the rest of
+    # the run: two fit in the budget, and the third attempt does not.
+    assert [b for b, _, _ in fake.calls] == ["L0001", "L0001"]
+    assert out["unfinished"] == ["L0001"] and out["cost"] == 0
+    lines = read_lines(round_1 / "api" / "intents.jsonl")
+    assert [line["ids"] for line in lines] == [["L0001"], ["L0001"]] and all("settled" not in line for line in lines)
+    assert [line["reserve"] for line in lines] == pytest.approx([reserve, reserve])
+    assert not (round_1 / "api" / "log.jsonl").exists()
+
+
+def test_the_reservation_counts_utf8_bytes(tmp_path):
+    paste = "é" * 1000                                 # 1,000 characters, 2,000 bytes in UTF-8
+    answer = {"model": "deepseek-flash", "choices": [{"message": {"content": "fine"}, "finish_reason": "stop"}],
+              "usage": {"prompt_tokens": 2000, "prompt_cache_miss_tokens": 2000, "completion_tokens": 10}}
+    calls = []
+
+    def post(payload, key, timeout=600):
+        calls.append(payload)
+        return answer
+
+    def send(out_dir, budget):
+        return api_run.send_all([{"id": "X", "kind": "label", "paste": paste, "check": lambda text: (True, "", 1)}],
+                                out_dir, budget, post=post, key="sk-test", now=lambda: OFF_PEAK, sleep=lambda s: None, workers=1)
+
+    by_bytes = api_run.cost({"prompt_cache_miss_tokens": 2064, "completion_tokens": 4096}, OFF_PEAK)
+    by_chars = api_run.cost({"prompt_cache_miss_tokens": 1064, "completion_tokens": 4096}, OFF_PEAK)
+    send(tmp_path / "a", 5.0)
+    (intent,) = read_lines(tmp_path / "a" / "intents.jsonl")
+    assert intent["reserve"] >= by_bytes * (1 - 1e-12)
+    # A budget that would hold the paste counted in characters, but not in bytes, sends nothing.
+    out = send(tmp_path / "b", (by_chars + by_bytes) / 2)
+    assert len(calls) == 1 and out["unfinished"] == ["X"]
 
 
 def test_the_key_comes_from_the_environment_or_the_keychain(monkeypatch):
