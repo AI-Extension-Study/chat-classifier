@@ -1,9 +1,9 @@
 """v3's pools: their names, the unit each item is split by, the dev split, and reading several pools at once.
 
 A unit is what must stay on one side of a split: a WildChat user (user:<hashed_ip>), a search query
-(query:<normalized query>), or a synthetic cell (cell:<cell id>). The design splits synthetic chats by chat; a cell
-keeps its four versions together, since one need written four ways on both sides would inflate dev kappa (v1's Review
-Focus 2). The test pools are split off when they are made (v3/wildchat.py, v3/search.py, Task 4's cells); dev is
+(query:<normalized query>), or a synthetic cell (cell:<cell id>). The design splits synthetic chats by need, and a cell
+is one need, so its four versions stay together: one need written four ways on both sides would inflate dev kappa (v1's
+Review Focus 2). The test pools are split off when they are made (v3/wildchat.py, v3/search.py, v3/gen.py); dev is
 drawn from the train pools by unit hash, so it does not depend on the order of the items, and a pool that grows never
 moves a unit.
 """

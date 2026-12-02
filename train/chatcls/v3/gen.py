@@ -16,6 +16,7 @@ written for as intended, which no label paste shows (items.render_item shows the
 import hashlib
 import json
 import platform
+import re
 from collections import Counter
 from pathlib import Path
 from typing import Sequence
@@ -26,6 +27,7 @@ from chatcls.items import Item, Turn
 from chatcls.taxonomy import PLATFORMS, REPO_ROOT
 from chatcls.v3 import budget, cells, jobs
 from chatcls.v3.cells import Cell
+from chatcls.v3.labels import MAIN_LABELS
 from chatcls.v3.pools import CELLS_TEST, CELLS_TRAIN, SYNTHETIC_TEST, SYNTHETIC_TRAIN
 
 TEMPLATES = {"train": "v3-generate-prompt.txt", "test": "v3-generate-prompt.test.txt"}
@@ -38,6 +40,9 @@ N_TRAIN_CELLS = 2000           # the test size is set after the pilot, by its si
 # the one thing from the study's exports in this repo); cells.STRATA_FILE gives the needs' strata.
 CELL_VALUES = REPO_ROOT / "train" / "config" / "cell_values.json"
 PLATFORM_LENGTHS = REPO_ROOT / "train" / "config" / "platform_lengths.json"
+# collect's warning for a chat that names a label: the templates forbid it, since the voters would read the name.
+NAMES_A_LABEL = "the chat names a label, which the voters would see:"
+_LABEL_NAME = re.compile(r"\b(" + "|".join(MAIN_LABELS) + r")\b", re.IGNORECASE)
 
 
 def _run(split: str) -> dict:
@@ -52,16 +57,27 @@ def _frozen(pool: str) -> bool:
 
 def freeze_cells(split: str, n: int) -> Path:
     """Draw n cells for split with its seed (make_cells), freeze them as its cell pool, and record under v3_cells in
-    MANIFEST.json the split, seed, size and sha256 of the three inputs. The bytes hashed are the bytes parsed. Raises
-    ValueError for another split or an n that is not a whole number from 1 up, and PoolExists if the pool is frozen.
+    MANIFEST.json the split, seed, size and sha256 of the three inputs. The bytes hashed are the bytes parsed.
+
+    The test split takes whole rounds of the strata only (20 cells with v3_cells.json), so every label and the
+    Commercial share come out exact (controller's ruling, 2026-12-02); a training size may end in part of a round.
+    Raises ValueError for another split, an n that is not a whole number from 1 up, or a test n that is not whole
+    rounds (naming the nearest sizes that are), and PoolExists if the pool is frozen.
     """
     run = _run(split)
     if isinstance(n, bool) or not isinstance(n, int) or n < 1:
         raise ValueError(f"n {n!r}: give the number of cells, a whole number from 1 up")
     inputs = {"cell_values": CELL_VALUES, "platform_lengths": PLATFORM_LENGTHS, "strata": cells.STRATA_FILE}
     data = {name: path.read_bytes() for name, path in inputs.items()}
+    strata = json.loads(data["strata"])["strata"]
+    one_round = len(cells.slots(strata))
+    if split == "test" and n % one_round:
+        below = n - n % one_round
+        sizes = [size for size in (below, below + one_round) if size > 0]
+        raise ValueError(f"the synthetic test takes whole rounds of the strata, {one_round} cells each, so that every "
+                         f"label and the Commercial share come out exact; {n} is not: use {' or '.join(map(str, sizes))}")
     drawn = cells.make_cells(n, split, run["seed"], json.loads(data["cell_values"]), json.loads(data["platform_lengths"]),
-                             json.loads(data["strata"])["strata"])
+                             strata)
     path = store.freeze_records(run["cells"], [cells.cell_to_dict(cell) for cell in drawn])
     store.record_manifest("v3_cells", {run["cells"]: {
         "split": split, "seed": run["seed"], "n": n,
@@ -114,8 +130,9 @@ def collect(split: str) -> dict:
     order. The file is written only when its bytes change, so a second call with no new replies changes nothing.
 
     Returns {"accepted": the whole cells' ids, "incomplete": the other cells' ids (a paste with no usable try gives
-    all its cells), "skips": (cell id, platform) of the SKIP lines, "warnings": the parser's, "chats": the GenChats},
-    each in job order."""
+    all its cells), "skips": (cell id, platform) of the SKIP lines, "warnings": the parser's, then one for each chat
+    whose text (any turn, any case) holds a main label's name, NAMES_A_LABEL and the names in MAIN_LABELS' order,
+    "chats": the GenChats}, each in job order. A warning never drops a chat."""
     run = _run(split)
     name = run["job"]
     job = jobs.read_job(name)
@@ -136,6 +153,11 @@ def collect(split: str) -> dict:
         found["incomplete"] += reply.incomplete_cells
         found["skips"] += reply.skips
         found["warnings"] += reply.warnings
+        for chat in reply.chats:
+            named = {word.lower() for turn in chat.turns for word in _LABEL_NAME.findall(turn.text)}
+            if named:
+                names = ", ".join(label for label in MAIN_LABELS if label in named)
+                found["warnings"].append(f"{chat.cell_id} {chat.platform}: {NAMES_A_LABEL} {names}")
         found["chats"] += reply.chats
         rows += [{"cell_id": chat.cell_id, "platform": chat.platform,
                   "turns": [{"role": turn.role, "text": turn.text} for turn in chat.turns],
@@ -178,9 +200,11 @@ def freeze(split: str, partial: bool = False) -> Path:
     collect rewrites first; record it under v3_synthetic in MANIFEST.json. Each item's generator is the job's model.
     The job's line is held throughout, so no run adds replies while the pool is read.
 
-    Raises PoolExists when the pool is frozen, LineBusy while a run holds the line, and ValueError when a paste is
-    unfinished (no try passed and fewer than api_run.TRIES tries) unless partial: then the pool takes what the finished
-    and unfinished pastes have, and their missing cells never join it, since a frozen pool is never rewritten."""
+    Raises PoolExists when the pool is frozen, LineBusy while a run holds the line, ValueError while one of the job's
+    batches is out or a create may have made one (jobs._batches_out), partial or not, since those chats are paid for
+    and the batch's reserve stays held until a run collects it, and ValueError when a paste is unfinished (no try
+    passed and fewer than api_run.TRIES tries) unless partial: then the pool takes what the finished and unfinished
+    pastes have, and their missing cells never join it, since a frozen pool is never rewritten."""
     run = _run(split)
     if _frozen(run["pool"]):
         raise store.PoolExists(f"{run['pool']} is frozen already, and a frozen pool is never rewritten")
@@ -196,6 +220,11 @@ def _freeze(split: str, run: dict, partial: bool) -> Path:
     strays = [cell.cell_id for cell in drawn if cell.split != split]
     if strays:
         raise ValueError(f"job {name} holds cells of another split: {_some(strays)}")
+    if jobs._batches_out(folder):
+        raise ValueError(f"job {name} has a batch out (its results not all logged) or a create that may have made one: "
+                         f"its chats are paid for, and its reserve stays held on line {job['line']} until a run collects "
+                         f"it. Collect it first with ./bin/paste v3-gen --split {split} --budget 0, which sends nothing "
+                         "new, then freeze")
     log = api_run.read_log(folder / "log.jsonl")
     unfinished = [paste["id"] for paste in job["pastes"] if not api_run.finished(log.get(paste["id"], []))]
     if unfinished and not partial:
@@ -209,12 +238,16 @@ def _freeze(split: str, run: dict, partial: bool) -> Path:
     items = chats_to_items(chats, drawn, job["model"])
     path = store.freeze_pool(pool, items)
     by_platform = Counter(item.platform for item in items)
+    by_label = Counter((item.intended["main"], item.platform) for item in items)
     store.record_manifest("v3_synthetic", {pool: {
         "job": name, "line": job["line"], "provider": job["provider"], "model": job["model"],
         "template": job["template"], "template_sha256": job["template_sha256"], "cells_pool": run["cells"],
         "cells": len(drawn), "accepted_cells": len(found["accepted"]), "incomplete_cells": len(found["incomplete"]),
         "skips": len(found["skips"]), "chats": len(items),
         "chats_by_platform": {chatbot: by_platform[chatbot] for chatbot in PLATFORMS},
+        # Per intended main label, since SKIP lines and incomplete cells can leave one label short on one platform.
+        "chats_by_main_and_platform": {label: {chatbot: by_label[(label, chatbot)] for chatbot in PLATFORMS}
+                                       for label in MAIN_LABELS},
         "unfinished_pastes": len(unfinished)}})
     return path
 

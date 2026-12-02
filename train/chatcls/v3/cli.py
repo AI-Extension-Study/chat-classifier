@@ -36,7 +36,8 @@ def add_commands(commands) -> dict[str, Callable[[argparse.Namespace], None]]:
                                                   "Commercial flag, and freeze v3-cells-<split>")
     cells_.add_argument("--split", choices=tuple(gen.RUNS), required=True)
     cells_.add_argument("--n", type=int, help=f"how many cells: train takes {gen.N_TRAIN_CELLS:,} unless given; test "
-                                              "needs N, the size the pilot's simulation picked")
+                                              "needs N, the size the pilot's simulation picked, in whole rounds of the "
+                                              "strata (20 cells) so every label comes out exact")
     gen_ = commands.add_parser("v3-gen", help="send a split's generator job (train: DeepSeek flash on line 1; test: "
                                               "Claude Haiku 5.5 on line 4), then collect its chats; or, with --freeze, "
                                               "freeze v3-synthetic-<split>")
@@ -258,9 +259,18 @@ def _gen(args: argparse.Namespace) -> None:
     print(f"Collected from each paste's best try: {len(found['accepted']):,} cells accepted, "
           f"{len(found['incomplete']):,} incomplete or not sent yet, {len(found['skips']):,} SKIP lines, "
           f"{len(found['chats']):,} chats in {shown}/results.jsonl; the replies are {shown}/<paste>.<try>.txt.")
-    if found["warnings"]:
-        print(f"Warnings ({len(found['warnings']):,}; the chats were kept), the first five:")
-        for warning in found["warnings"][:5]:
+    # The chats that name a label get their own list, so the many length warnings cannot hide them from a smoke run.
+    named = [warning for warning in found["warnings"] if gen.NAMES_A_LABEL in warning]
+    other = [warning for warning in found["warnings"] if gen.NAMES_A_LABEL not in warning]
+    if named:
+        print(f"Chats that name a label ({len(named):,}; the templates forbid it, and the chats were kept):")
+        for warning in named[:20]:
+            print(f"  {warning}")
+        if len(named) > 20:
+            print(f"  and {len(named) - 20:,} more")
+    if other:
+        print(f"Other warnings ({len(other):,}; the chats were kept), the first five:")
+        for warning in other[:5]:
             print(f"  {warning}")
 
 

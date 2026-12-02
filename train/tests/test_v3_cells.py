@@ -8,9 +8,12 @@ import platform as python_platform
 import re
 from collections import Counter
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
+from anthropic.types import MessageTokensCount
+from anthropic.types.messages import MessageBatch, MessageBatchIndividualResponse
 
 from chatcls import api_run, cli, store, taxonomy as t
 from chatcls.gen_replies import GenChat, parse_gen_reply
@@ -406,10 +409,10 @@ def test_make_job_puts_8_cells_in_each_paste_on_its_splits_line_and_template(fix
     with pytest.raises(ValueError, match="v3-cells-train"):
         gen.make_job("train")                                            # no cells frozen yet
     gen.freeze_cells("train", 20)
-    gen.freeze_cells("test", 9)
+    gen.freeze_cells("test", 40)
     for split, n, line, provider, model, template, need in (
             ("train", 20, 1, "deepseek", "deepseek-flash", "v3-generate-prompt.txt", NEED_TRAIN),
-            ("test", 9, 4, "anthropic", "claude-haiku-5-5", "v3-generate-prompt.test.txt", NEED_TEST)):
+            ("test", 40, 4, "anthropic", "claude-haiku-5-5", "v3-generate-prompt.test.txt", NEED_TEST)):
         name = gen.make_job(split)
         assert name == f"gen-{split}"
         job = jobs.read_job(name)
@@ -420,7 +423,7 @@ def test_make_job_puts_8_cells_in_each_paste_on_its_splits_line_and_template(fix
         assert len(frozen) == n and all(cell.split == split for cell in frozen)
         pastes = job["pastes"]
         assert [paste["id"] for paste in pastes] == [f"P{k:04d}" for k in range(1, len(pastes) + 1)]
-        assert [len(paste["cells"]) for paste in pastes] == {"train": [8, 8, 4], "test": [8, 1]}[split]
+        assert [len(paste["cells"]) for paste in pastes] == {"train": [8, 8, 4], "test": [8] * 5}[split]
         assert [cell_from_dict(row) for paste in pastes for row in paste["cells"]] == frozen
         for paste in pastes:
             assert paste["kind"] == "gen" and f"BATCH ID: {paste['id']}\n" in paste["paste"]
@@ -456,6 +459,20 @@ def test_freeze_cells_records_the_seed_size_and_inputs(fixture_lengths):
             gen.freeze_cells("train", n)
     with pytest.raises(ValueError):
         gen.freeze_cells("dev", 10)
+
+
+def test_the_test_split_takes_whole_rounds_of_20_cells_only(fixture_lengths):
+    # The synthetic test size is a multiple of one round of the strata (20 cells), so every label and the Commercial
+    # share come out exact (controller's ruling, 2026-12-02). A refused size names the nearest sizes that pass.
+    for n, nearest in ((1250, "use 1240 or 1260"), (1750, "use 1740 or 1760"), (10, "use 20"), (30, "use 20 or 40")):
+        with pytest.raises(ValueError, match=f"{nearest}$"):
+            gen.freeze_cells("test", n)
+    assert not (store.data_dir() / "pools" / "v3-cells-test.jsonl").exists()
+    gen.freeze_cells("test", 1260)
+    cells = [cell_from_dict(row) for row in store.read_records("v3-cells-test")]
+    assert Counter(c.need.main for c in cells) == dict.fromkeys(MAIN_LABELS, 252) and sum(c.need.commercial for c in cells) == 441
+    gen.freeze_cells("train", 16)                     # a training size need not be whole rounds
+    assert len(store.read_records("v3-cells-train")) == 16
 
 
 def test_collect_twice_changes_nothing_and_freeze_refuses_an_unfinished_job_unless_partial(fixture_lengths):
@@ -508,6 +525,14 @@ def test_collect_twice_changes_nothing_and_freeze_refuses_an_unfinished_job_unle
         "job": "gen-train", "model": "deepseek-flash", "template_sha256": t.PINNED["v3-generate-prompt.txt"],
         "cells": 24, "accepted_cells": 15, "chats": 59, "skips": 1, "unfinished_pastes": 1}
     assert record["chats_by_platform"] == {"chatgpt": 15, "gemini": 15, "claude": 15, "ai_mode": 14}
+    # And per intended main label and platform, every label and platform listed, zeros too: counted here from the
+    # cells and the versions the replies left out.
+    by_cell = {c.cell_id: c for c in cells}
+    written = Counter((by_cell[cell].need.main, name_) for cell in whole for name_ in t.PLATFORMS
+                      if (cell, name_) != ("v3tr00003", "ai_mode"))
+    assert record["chats_by_main_and_platform"] == {
+        label: {name_: written[(label, name_)] for name_ in t.PLATFORMS} for label in MAIN_LABELS}
+    assert sum(sum(row.values()) for row in record["chats_by_main_and_platform"].values()) == 59
     # A frozen pool is never rewritten, partial or not; a reply that comes in after it does not even reach results.jsonl.
     log_try(folder, "P0003", 1, reply_for("P0003", cells[16:]), True)
     frozen = results.read_bytes()
@@ -518,16 +543,17 @@ def test_collect_twice_changes_nothing_and_freeze_refuses_an_unfinished_job_unle
 
 
 def test_freeze_takes_a_finished_job_whole(fixture_lengths):
-    # Every paste finished: one passed, one failed both tries. freeze needs no --partial, and the failed paste's whole
+    # Every paste finished: two passed, one failed both tries. freeze needs no --partial, and the failed paste's whole
     # cells still go in.
-    gen.freeze_cells("test", 16)
+    gen.freeze_cells("test", 20)
     name = gen.make_job("test")
     folder = jobs.jobs_root() / name
     cells = [cell_from_dict(row) for row in store.read_records("v3-cells-test")]
     haiku = "claude-haiku-5-5-20261001"        # the API names a dated snapshot; the items name the job's model
     log_try(folder, "P0001", 1, reply_for("P0001", cells[:8]), True, haiku)
-    log_try(folder, "P0002", 1, reply_for("P0002", cells[8:], cut={("v3te00009", "chatgpt")}), False, haiku)
+    log_try(folder, "P0002", 1, reply_for("P0002", cells[8:16], cut={("v3te00009", "chatgpt")}), False, haiku)
     log_try(folder, "P0002", 2, "Sorry, I can't help with that.", False, haiku)
+    log_try(folder, "P0003", 1, reply_for("P0003", cells[16:]), True, haiku)
     # While a run holds the job's line, its log may still grow, so freeze waits for it to end.
     with budget.line_lock(4):
         with pytest.raises(budget.LineBusy):
@@ -535,12 +561,70 @@ def test_freeze_takes_a_finished_job_whole(fixture_lengths):
     assert not (store.data_dir() / "pools" / "v3-synthetic-test.jsonl").exists()
     gen.freeze("test")
     items = store.read_pool("v3-synthetic-test")
-    assert len(items) == 15 * 4 and items[0].item_id == "syn-v3te00001-chatgpt"
+    assert len(items) == 19 * 4 and items[0].item_id == "syn-v3te00001-chatgpt"
     assert all(item.meta == {"generator": "claude-haiku-5-5"} for item in items)
     rows = (folder / "results.jsonl").read_text(encoding="utf-8").split("\n")
     assert {json.loads(row)["model"] for row in rows if row} == {haiku}
     assert not any(item.item_id.startswith("syn-v3te00009-") for item in items)
     assert not (store.data_dir() / "pools" / "v3-synthetic-train.jsonl").exists()
+
+
+def append(path, *records):
+    with path.open("a", encoding="utf-8") as f:
+        f.writelines(json.dumps(record) + "\n" for record in records)
+
+
+def test_no_freeze_goes_ahead_while_a_batch_is_out_partial_included(fixture_lengths):
+    # A batch whose results are not all logged, or a create that may have made one, holds chats already paid for, and
+    # its reserve stays held on the line until a run collects it. A freeze, --partial too, would lose those chats for
+    # good, so it waits, and says how to collect them.
+    gen.freeze_cells("test", 20)
+    name = gen.make_job("test")
+    folder = jobs.jobs_root() / name
+    cells = [cell_from_dict(row) for row in store.read_records("v3-cells-test")]
+    haiku = "claude-haiku-5-5"
+    log_try(folder, "P0001", 1, reply_for("P0001", cells[:8]), True, haiku)
+    log_try(folder, "P0002", 1, reply_for("P0002", cells[8:16]), True, haiku)
+    intents = folder / "intents.jsonl"
+    append(intents, {"request": "r1", "kind": "batch", "ids": ["P0003"], "reserve": 0.02, "at": AT},
+           {"request": "r1", "batch_id": "msgbatch_0001"})
+    pool = store.data_dir() / "pools" / "v3-synthetic-test.jsonl"
+    for partial in (True, False):
+        with pytest.raises(ValueError, match=r"batch.*\./bin/paste v3-gen --split test --budget 0"):
+            gen.freeze("test", partial=partial)
+    assert not pool.exists() and not (folder / "results.jsonl").exists()
+    # The batch ended without P0003's result and a person settled it, but a later create lost its answer: still out.
+    append(intents, {"request": "r1", "settled": "by hand"},
+           {"request": "r2", "kind": "batch", "ids": ["P0003"], "reserve": 0.02, "at": AT}, {"request": "r2", "lost_at": AT})
+    with pytest.raises(ValueError, match="v3-gen --split test --budget 0"):
+        gen.freeze("test", partial=True)
+    append(intents, {"request": "r2", "settled": "not created"})
+    with pytest.raises(ValueError, match="P0003"):
+        gen.freeze("test")                                   # P0003 is unfinished
+    gen.freeze("test", partial=True)
+    assert len(store.read_pool("v3-synthetic-test")) == 16 * 4
+
+
+def test_collect_warns_once_for_each_chat_that_names_a_label(fixture_lengths):
+    # The templates say never to name the kind in the conversation; a chat that does would show the voters its label.
+    gen.freeze_cells("train", 8)
+    name = gen.make_job("train")
+    folder = jobs.jobs_root() / name
+    cells = [cell_from_dict(row) for row in store.read_records("v3-cells-train")]
+    text = reply_for("P0001", cells)
+    text = text.replace("[user]: v3tr00001/chatgpt/0", "[user]: navigational or fact_lookup, navigational? v3tr00001/chatgpt/0", 1)
+    text = text.replace("<<<CHAT v3tr00003 claude>>>\n",
+                        "<<<CHAT v3tr00003 claude>>>\n[user]: hi\n[assistant]: Social_Other aside, here it is\n", 1)
+    text = text.replace("[user]: v3tr00004/gemini/0", "[user]: can you make change for a twenty v3tr00004/gemini/0", 1)
+    log_try(folder, "P0001", 1, text, True)
+    found = gen.collect("train")
+    named = [warning for warning in found["warnings"] if gen.NAMES_A_LABEL in warning]
+    # One warning a chat, its names in MAIN_LABELS' order, whichever turn holds them and in any case; "make change" is
+    # not the name make_change.
+    assert named == [f"v3tr00001 chatgpt: {gen.NAMES_A_LABEL} navigational, fact_lookup",
+                     f"v3tr00003 claude: {gen.NAMES_A_LABEL} social_other"]
+    assert len(found["chats"]) == 32 and found["accepted"] == [c.cell_id for c in cells]     # the chats are kept
+    assert gen.collect("train")["warnings"] == found["warnings"]
 
 
 def test_a_test_cell_never_reaches_a_training_pool():
@@ -576,6 +660,8 @@ def test_v3_cells_freezes_a_split_and_the_test_split_needs_its_n(fixture_lengths
     assert "v3-cells-train" in out and "2,000 cells" in out
     # 2,000 cells make 250 pastes of 8.
     assert [len(paste["cells"]) for paste in jobs.read_job(gen.make_job("train"))["pastes"]] == [8] * 250
+    assert cli.main(["v3-cells", "--split", "test", "--n", "1250"]) == 1     # not whole rounds of 20
+    assert "use 1240 or 1260" in capsys.readouterr().err
     assert cli.main(["v3-cells", "--split", "test", "--n", "40"]) == 0
     assert len(store.read_records("v3-cells-test")) == 40
     assert cli.main(["v3-cells", "--split", "train"]) == 1                 # frozen already
@@ -583,15 +669,20 @@ def test_v3_cells_freezes_a_split_and_the_test_split_needs_its_n(fixture_lengths
     assert "frozen" in capsys.readouterr().err
 
 
-def fake_deepseek(calls):
-    """A fake api_run.post: a whole reply to the paste, one [user] turn per version, with the usage DeepSeek sends."""
+def whole_reply(paste, leak=()):
+    """A whole reply to a generator paste, one [user] turn per version; a version in leak names the label navigational."""
+    batch_id = re.search(r"^BATCH ID: (\S+)$", paste, re.M).group(1)
+    blocks = [f"<<<CHAT {cell} {name}>>>\n[user]: a {'navigational ' if (cell, name) in leak else ''}chat for {cell} "
+              f"on {name}\n<<<END {cell} {name}>>>"
+              for cell in re.findall(r"^CELL (\S+)$", paste, re.M) for name in t.PLATFORMS]
+    return batch_id, "\n".join([f"BATCH,{batch_id}", *blocks, f"END,{len(blocks)}"])
+
+
+def fake_deepseek(calls, leak=()):
+    """A fake api_run.post: a whole reply to the paste (whole_reply), with the usage DeepSeek sends."""
     def post(body, key, timeout=900):
-        paste = body["messages"][0]["content"]
-        batch_id = re.search(r"^BATCH ID: (\S+)$", paste, re.M).group(1)
+        batch_id, text = whole_reply(body["messages"][0]["content"], leak)
         calls.append(batch_id)
-        blocks = [f"<<<CHAT {cell} {name}>>>\n[user]: a chat for {cell} on {name}\n<<<END {cell} {name}>>>"
-                  for cell in re.findall(r"^CELL (\S+)$", paste, re.M) for name in t.PLATFORMS]
-        text = "\n".join([f"BATCH,{batch_id}", *blocks, f"END,{len(blocks)}"])
         return {"model": "deepseek-flash", "choices": [{"message": {"content": text}, "finish_reason": "stop"}],
                 "usage": {"prompt_tokens": 2000, "prompt_cache_hit_tokens": 0, "prompt_cache_miss_tokens": 2000,
                           "completion_tokens": 900}}
@@ -607,8 +698,8 @@ def test_v3_gen_sends_through_run_job_on_its_line_then_collects_and_freezes(fixt
     def run_job(name, budget_, check, **kwargs):
         # The real run_job, with DeepSeek's network and clock replaced.
         runs.append((name, budget_, check, kwargs))
-        return real_run_job(name, budget_, check, post=fake_deepseek(calls), key="sk-test", now=lambda: clock["now"],
-                            sleep=lambda s: None, workers=1, **kwargs)
+        return real_run_job(name, budget_, check, post=fake_deepseek(calls, leak={("v3tr00002", "claude")}), key="sk-test",
+                            now=lambda: clock["now"], sleep=lambda s: None, workers=1, **kwargs)
 
     monkeypatch.setattr(jobs, "run_job", run_job)
     capsys.readouterr()
@@ -616,6 +707,8 @@ def test_v3_gen_sends_through_run_job_on_its_line_then_collects_and_freezes(fixt
     out = capsys.readouterr().out
     assert runs == [("gen-train", 1.0, gen.check, {"peak_ok": False, "only": ["P0001"]})] and calls == ["P0001"]
     assert "Line 1" in out and "8 cells accepted" in out
+    # The smoke run's chats that name a label are all shown, apart from the many length warnings.
+    assert f"  v3tr00002 claude: {gen.NAMES_A_LABEL} navigational\n" in out
     rows = (jobs.jobs_root() / "gen-train" / "results.jsonl").read_text(encoding="utf-8").split("\n")
     assert len([row for row in rows if row]) == 32
     assert 0 < budget.line_spent(1) < 0.01 and budget.line_spent(4) == 0
@@ -638,3 +731,118 @@ def test_v3_gen_sends_through_run_job_on_its_line_then_collects_and_freezes(fixt
     # Once the pool is frozen, no chat sent for it could join it, so nothing more is sent.
     assert cli.main(["v3-gen", "--split", "train", "--budget", "1"]) == 1
     assert "frozen" in capsys.readouterr().err and calls == ["P0001", "P0002"]
+
+
+class Died(Exception):
+    """Stands for the process dying while a run waits on its batch (a crash, a closed laptop)."""
+
+
+def died(seconds):
+    raise Died
+
+
+class FakeAnthropic:
+    """Anthropic's client, faked with the SDK's own types, as test_v3_anthropic_run.py's FakeClient is. count_tokens
+    counts 2,500 input tokens a paste; each request of a batch gets a whole reply to its paste (whole_reply), written by
+    a dated snapshot of its model, with 3,000 output tokens. A batch has ended at its `polls`-th retrieve. It has no
+    list(): no create here loses its answer, so nothing should look for a batch."""
+
+    def __init__(self, polls=1):
+        self.polls, self.creates, self.counted, self.batches = polls, [], [], {}
+        self.messages = self._messages({})
+
+    def _messages(self, options):
+        return SimpleNamespace(count_tokens=self.count_tokens, batches=SimpleNamespace(
+            create=lambda **kwargs: self.create(options, **kwargs), retrieve=self.retrieve, results=self.results))
+
+    def with_options(self, **options):
+        return SimpleNamespace(messages=self._messages(options))
+
+    def count_tokens(self, **params):
+        self.counted.append(params)
+        return MessageTokensCount(input_tokens=2500)
+
+    def create(self, options, *, requests):
+        batch_id = f"msgbatch_{len(self.batches) + 1:04d}"
+        self.creates.append({"id": batch_id, "options": options, "requests": requests})
+        self.batches[batch_id] = {"polls": 0, "requests": requests}
+        return self._batch(batch_id)
+
+    def _batch(self, batch_id):
+        state = self.batches[batch_id]
+        ended, count = state["polls"] >= self.polls, len(state["requests"])
+        return MessageBatch.model_validate({
+            "id": batch_id, "type": "message_batch", "processing_status": "ended" if ended else "in_progress",
+            "created_at": OFF_PEAK.isoformat(), "expires_at": (OFF_PEAK + timedelta(days=1)).isoformat(),
+            "ended_at": (OFF_PEAK + timedelta(minutes=5)).isoformat() if ended else None,
+            "results_url": f"https://api.anthropic.com/v1/messages/batches/{batch_id}/results" if ended else None,
+            "request_counts": {"processing": 0 if ended else count, "succeeded": count if ended else 0, "errored": 0,
+                               "canceled": 0, "expired": 0}})
+
+    def retrieve(self, batch_id):
+        self.batches[batch_id]["polls"] += 1
+        return self._batch(batch_id)
+
+    def results(self, batch_id):
+        state = self.batches[batch_id]
+        assert state["polls"] >= self.polls, "results asked for before the batch ended"
+        return iter([self._result(request) for request in state["requests"]])
+
+    def _result(self, request):
+        params = request["params"]
+        _, text = whole_reply(params["messages"][0]["content"])
+        return MessageBatchIndividualResponse.model_validate({"custom_id": request["custom_id"], "result": {
+            "type": "succeeded", "message": {
+                "id": f"msg_{request['custom_id']}", "type": "message", "role": "assistant",
+                "model": f"{params['model']}-20261001", "content": [{"type": "text", "text": text}],
+                "stop_reason": "end_turn", "stop_sequence": None, "usage": {"input_tokens": 2500, "output_tokens": 3000}}}})
+
+
+def test_v3_gen_on_the_test_split_sends_one_haiku_batch_on_line_4_and_freezes_the_test_pool(fixture_lengths, monkeypatch,
+                                                                                            capsys):
+    assert cli.main(["v3-cells", "--split", "test", "--n", "20"]) == 0
+    client, runs, sleep = FakeAnthropic(polls=2), [], {"now": died}
+    real_run_job = jobs.run_job
+
+    def run_job(name, budget_, check, **kwargs):
+        # The real run_job, with Anthropic's client and the clock replaced.
+        runs.append((name, budget_, check, kwargs))
+        return real_run_job(name, budget_, check, client=client, now=lambda: OFF_PEAK,
+                            sleep=lambda seconds: sleep["now"](seconds), **kwargs)
+
+    monkeypatch.setattr(jobs, "run_job", run_job)
+    # The first run sends the three pastes in one batch, then dies while it waits on it.
+    with pytest.raises(Died):
+        cli.main(["v3-gen", "--split", "test", "--budget", "1"])
+    job = jobs.read_job("gen-test")
+    assert (job["line"], job["provider"], job["model"], job["template"]) == (4, "anthropic", "claude-haiku-5-5",
+                                                                           "v3-generate-prompt.test.txt")
+    assert runs == [("gen-test", 1.0, gen.check, {"peak_ok": False, "only": None})] and len(client.creates) == 1
+    requests = client.creates[0]["requests"]
+    assert [request["custom_id"] for request in requests] == ["P0001-t1", "P0002-t1", "P0003-t1"]
+    for request, paste in zip(requests, job["pastes"]):
+        assert request["params"] == {"model": "claude-haiku-5-5", "max_tokens": 16384,
+                                     "messages": [{"role": "user", "content": paste["paste"]}],
+                                     "thinking": {"type": "disabled"}, "output_config": {"effort": "medium"}}
+    assert client.creates[0]["options"]["max_retries"] == 0
+    held = jobs.ledger("gen-test")
+    assert held["unsettled"] == 1 and held["held"] > 0 and budget.line_spent(4) == held["spent"] and budget.line_spent(1) == 0
+    # The batch is out: its chats are paid for and its reserve is held, so even a partial freeze waits for it.
+    capsys.readouterr()
+    assert cli.main(["v3-gen", "--split", "test", "--freeze", "--partial"]) == 1
+    assert "./bin/paste v3-gen --split test --budget 0" in capsys.readouterr().err
+    assert not (store.data_dir() / "pools" / "v3-synthetic-test.jsonl").exists()
+    # --budget 0 sends nothing new, and collects the batch.
+    sleep["now"] = lambda seconds: None
+    assert cli.main(["v3-gen", "--split", "test", "--budget", "0"]) == 0
+    assert "20 cells accepted" in capsys.readouterr().out and len(client.creates) == 1
+    per_result = 0.5 * (2500 * 0.10 + 3000 * 0.50) / 1e6           # Haiku's batch price, by hand
+    assert jobs.ledger("gen-test") == pytest.approx({"logged": 3 * per_result, "held": 0, "unsettled": 0,
+                                                     "spent": 3 * per_result})
+    assert cli.main(["v3-gen", "--split", "test", "--freeze"]) == 0
+    items = store.read_pool("v3-synthetic-test")
+    assert [item.item_id for item in items[:5]] == ["syn-v3te00001-chatgpt", "syn-v3te00001-gemini", "syn-v3te00001-claude",
+                                                    "syn-v3te00001-ai_mode", "syn-v3te00002-chatgpt"]
+    assert len(items) == 80 and all(item.meta == {"generator": "claude-haiku-5-5"} for item in items)
+    assert items[0].turns == (Turn("user", "a chat for v3te00001 on chatgpt"),)
+    assert not (store.data_dir() / "pools" / "v3-synthetic-train.jsonl").exists()
