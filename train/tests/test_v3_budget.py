@@ -347,6 +347,9 @@ def test_best_text_is_the_try_the_check_stores_the_most_of():
     assert jobs.best_text("vote-haiku", "P0001", count_rows) == "row and row"
     assert jobs.best_text("vote-haiku", "P0002", count_rows) is None          # no try with anything usable
     assert jobs.best_text("vote-haiku", "P0003", count_rows) is None          # no try yet
+    # A try a person logged by hand (a billed request whose result never came) has no reply file: it holds no text.
+    append(folder / "log.jsonl", {**entry("P0003", 1, 0.01, "r8", ok=False), "why": "billed, no result"})
+    assert jobs.best_text("vote-haiku", "P0003", count_rows) is None
     with pytest.raises(ValueError, match="P0004 is not a paste of job vote-haiku"):
         jobs.best_text("vote-haiku", "P0004", count_rows)
 

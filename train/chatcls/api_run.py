@@ -155,8 +155,8 @@ def append_jsonl(path: Path, record: dict) -> None:
 
 def read_intents(path: Path) -> dict[str, dict]:
     """Each request's intent in intents.jsonl, by request id, in the order written: the fields of its first line
-    ("kind", "ids", "reserve", "at", and "try" for a single request), plus "batch_id" and "settled" once lines with
-    them follow."""
+    ("kind", "ids", "reserve", "at", and "try" for a single request), plus "batch_id", "settled" and "lost_at" (when a
+    batch create gave up with no answer that settles it) once lines with them follow."""
     intents: dict[str, dict] = {}
     if not path.exists():
         return intents
@@ -172,7 +172,7 @@ def read_intents(path: Path) -> dict[str, dict]:
             if request in intents:
                 raise ValueError(f"{path} line {n} opens request {request} a second time")
             intents[request] = dict(record)
-        elif request in intents and set(record) in ({"request", "batch_id"}, {"request", "settled"}):
+        elif request in intents and set(record) in ({"request", "batch_id"}, {"request", "settled"}, {"request", "lost_at"}):
             intents[request].update(record)
         else:
             raise ValueError(f"{path} line {n} is not an intent, or names a request no earlier line opens: {line[:200]}")

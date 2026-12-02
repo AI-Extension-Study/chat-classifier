@@ -204,7 +204,9 @@ def best_text(name: str, paste_id: str, check: Check) -> str | None:
     if paste is None:
         raise ValueError(f"{paste_id} is not a paste of job {name}")
     entries = _log_by_id(str(log_path), _stamp(log_path)).get(paste_id, []) if log_path.exists() else []
-    texts = [(folder / f"{paste_id}.{entry['try']}.txt").read_text(encoding="utf-8") for entry in entries]
+    # A try a person logged by hand (a billed request whose result never came) has no reply file, and no text.
+    texts = [path.read_text(encoding="utf-8") if path.exists() else ""
+             for path in (folder / f"{paste_id}.{entry['try']}.txt" for entry in entries)]
     best = api_run.best_last(texts, lambda text: check(paste, text))
     return best[-1] if best and check(paste, best[-1])[2] >= 0 else None
 
@@ -264,7 +266,7 @@ def run_job(name: str, budget: float, check: Check, *, peak_ok: bool = False, wo
                 source = "the client passed in by the caller"
             print(f"Anthropic key: {source}.", flush=True)
             sent = anthropic_run.send_batches(sends, folder, allowed, job["model"], client=client, now=now, sleep=sleep,
-                                              poll_seconds=poll_seconds, claimed=_claimed_batches(name))
+                                              poll_seconds=poll_seconds, elsewhere=lambda: _elsewhere(name))
         line_spent = caps.line_spent(line)
     tries = sent["tries"]
     failed = [paste["id"] for paste in todo
@@ -279,8 +281,17 @@ def _batches_out(folder: Path) -> bool:
     return any(intent["kind"] == "batch" and "settled" not in intent for intent in intents.values())
 
 
-def _claimed_batches(name: str) -> set[str]:
-    """The batch ids the other jobs' intents name: a batch one of them made is never taken for this job's open
-    create, even when it was made in the same minutes with as many requests."""
-    return {intent["batch_id"] for other in job_names() if other != name
-            for intent in api_run.read_intents(_folder(other) / "intents.jsonl").values() if "batch_id" in intent}
+def _elsewhere(name: str) -> tuple[set[str], list[dict]]:
+    """What the other jobs' intents hold, read afresh: the batch ids they name, which are never taken for this job's
+    open create; and their open creates (batch intents with no batch id, not settled), each with its "job" and
+    "request", which stop this job's open create from taking a batch while their windows overlap."""
+    claimed, open_creates = set(), []
+    for other in job_names():
+        if other == name:
+            continue
+        for request, intent in api_run.read_intents(_folder(other) / "intents.jsonl").items():
+            if "batch_id" in intent:
+                claimed.add(intent["batch_id"])
+            elif intent["kind"] == "batch" and "settled" not in intent:
+                open_creates.append({"job": other, "request": request, **intent})
+    return claimed, open_creates
