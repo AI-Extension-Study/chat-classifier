@@ -609,7 +609,7 @@ def test_the_shift_is_fitted_on_wildchat_rows_to_wildchat_shares(monkeypatch):
         assert np.abs(rebalance.label_shares(codes, len(labels)) - target).max() > 0.05
 
 
-def test_a_label_with_no_wildchat_item_stops_the_run(monkeypatch, toy_bases):
+def test_a_label_with_no_wildchat_item_stops_the_run(monkeypatch, toy_bases, capsys):
     # fit_shift cannot aim at a share of 0, so the run stops, naming the label and the items the shift is fitted on.
     pools, labels = toy_pools()
     labels = [dataclasses.replace(record, intent="asking")
@@ -618,11 +618,28 @@ def test_a_label_with_no_wildchat_item_stops_the_run(monkeypatch, toy_bases):
     monkeypatch.setattr(train_model, "CURVE_SIZES", (20, 40))
     train, dev, first = train_model.split()
     assert "expressing" in train_model.targets(train, first)["intent"]           # synthetic chats still have it
-    with pytest.raises(ValueError, match="no WildChat item in the training split is labelled expressing"):
-        train_model.run(2, "org/toy-4")
+    # model-train prints what it had computed, up to the curve, then the stop as one line on stderr.
+    assert cli.main(["model-train", "--version", "2", "--base", "org/toy-4"]) == 1
+    printed = capsys.readouterr()
+    assert printed.out.startswith("Split: ") and printed.out.splitlines()[-1].startswith("Last doubling, ")
+    assert printed.err.count("\n") == 1
+    assert "no WildChat item in the training split is labelled expressing" in printed.err
     # build has no dev check, so it meets the label missing from the final fit's items.
-    with pytest.raises(ValueError, match="no WildChat item in train plus dev is labelled expressing"):
+    with pytest.raises(train_model.Stopped, match="no WildChat item in train plus dev is labelled expressing"):
         train_model.build(2, "org/toy-4")
+    assert no_model_file()
+
+
+def test_a_dev_split_with_no_item_on_a_platform_stops_the_run(monkeypatch, toy_bases, capsys):
+    # The dev check reports each platform's shares, and with no claude chat it has none to report there.
+    pools, labels = toy_pools()
+    pools["synthetic-train"] = [item for item in pools["synthetic-train"] if item.platform != "claude"]
+    Faked(monkeypatch, pools, labels)
+    monkeypatch.setattr(train_model, "CURVE_SIZES", (20, 40))
+    assert cli.main(["model-train", "--version", "2", "--base", "org/toy-4"]) == 1
+    printed = capsys.readouterr()
+    assert printed.out.startswith("Split: ") and printed.out.splitlines()[-1].startswith("Last doubling, ")
+    assert printed.err.count("\n") == 1 and "the dev split has no synthetic claude items" in printed.err
     assert no_model_file()
 
 
@@ -671,7 +688,7 @@ def test_the_dev_check_reports_kappa_and_share_errors_with_and_without_the_shift
     keep = [k for k, item in enumerate(dev_items) if item.platform != "claude"]
     p.dev_items, p.raw_dev = [dev_items[k] for k in keep], raw_dev[keep]
     p.ydev = {head: [labels[k] for k in keep] for head, labels in ydev.items()}
-    with pytest.raises(ValueError, match="claude"):
+    with pytest.raises(train_model.Stopped, match="no synthetic claude items"):
         train_model.rebalance_check(candidate)
 
 
@@ -699,14 +716,22 @@ def test_model_train_stops_before_writing_when_the_shift_costs_dev_kappa(monkeyp
     monkeypatch.setattr(train_model, "CURVE_SIZES", (20, 40))
     # Dev mean kappa 0.665 without the shift and 0.6449 with it: a drop of 0.0201.
     fake_kappas(monkeypatch, 0.71, 0.69, 0.62, 0.5998)
-    with pytest.raises(ValueError, match="from 0.6650 to 0.6449") as stopped:
+    with pytest.raises(train_model.Stopped, match="from 0.6650 to 0.6449") as stopped:
         train_model.run(2, "org/toy-4")
     assert "0.0201" in str(stopped.value) and "v2 is not written" in str(stopped.value)
+    # The stop carries what the run had computed, under run's keys: all but the shift and the file.
+    assert set(stopped.value.partial) == {"train", "dev", "choice", "curve", "doubling", "check"}
     assert no_model_file()
-    # model-train prints the stop as one line on stderr, with exit code 1.
+    # model-train prints that, the dev check included, so that train.txt keeps it; then the stop as one line on
+    # stderr, with exit code 1.
     assert cli.main(["model-train", "--version", "2", "--base", "org/toy-4"]) == 1
     printed = capsys.readouterr()
-    assert printed.out == "" and printed.err.count("\n") == 1 and "from 0.6650 to 0.6449" in printed.err
+    assert printed.out.startswith("Split: ")
+    assert "\nDev check, intent: kappa 0.710 without the shift, 0.690 with it; " in printed.out
+    assert "\nDev check, topic group: kappa 0.620 without the shift, 0.600 with it; " in printed.out
+    assert printed.out.endswith("\nDev mean kappa 0.665 without the shift, 0.645 with it (-0.0201); the run stops "
+                                "when the shift lowers it by more than 0.02.\n")
+    assert printed.err.count("\n") == 1 and "from 0.6650 to 0.6449" in printed.err
     assert no_model_file()
     # A drop of exactly 0.02, though 0.665 - 0.645 is 0.020000000000000018 in floats: the file is written.
     fake_kappas(monkeypatch, 0.71, 0.69, 0.62, 0.60)
@@ -715,7 +740,7 @@ def test_model_train_stops_before_writing_when_the_shift_costs_dev_kappa(monkeyp
     assert sorted(path.name for path in (store.data_dir() / "models").iterdir()) == ["v2-toy-4.bin"]
 
 
-def test_model_train_stops_when_a_shift_misses_its_target(monkeypatch, toy_bases):
+def test_model_train_stops_when_a_shift_misses_its_target(monkeypatch, toy_bases, capsys):
     # The bar's share rule is +-3 points; a shift that leaves a share more than a point off its target does not do its
     # job, in the dev check or in the final fit.
     assert train_model.SHIFT_MAX_RESIDUAL == 0.01
@@ -735,12 +760,32 @@ def test_model_train_stops_when_a_shift_misses_its_target(monkeypatch, toy_bases
 
     for rows, where in ((on_train, "the training split"), (on_both, "train plus dev")):
         leaving(rows, 0.0101)
-        with pytest.raises(ValueError, match=f"the intent shift fitted on {where} leaves a WildChat share 1.01 points"):
-            train_model.run(2, "org/toy-4")
+        assert cli.main(["model-train", "--version", "2", "--base", "org/toy-4"]) == 1
+        printed = capsys.readouterr()
+        assert printed.err.count("\n") == 1
+        assert f"the intent shift fitted on {where} leaves a WildChat share 1.01 points" in printed.err
+        # Both heads' dev check lines either way, and the final fit's shift lines, with the residual that stopped it,
+        # when the stop comes there.
+        assert "\nDev check, intent: " in printed.out and "\nDev check, topic group: " in printed.out
+        shifts = [line for line in printed.out.splitlines() if line.startswith("Shift (train plus dev), ")]
+        assert len(shifts) == (2 if rows == on_both else 0)
+        assert all(line.endswith("; residual 1.01 points.") for line in shifts) and "Wrote" not in printed.out
         assert no_model_file()
     # A residual of exactly a point is within.
     leaving(on_both, 0.01)
     assert train_model.run(2, "org/toy-4")["shift"]["topic_group"]["residual"] == 0.01
+
+
+def test_the_dev_checks_baseline_is_the_kappa_the_base_was_scored_on(monkeypatch, toy_bases, any_residual):
+    # Nothing faked: without the shift, the dev check's kappa is the dev kappa choose_base scored at the chosen kind
+    # and C, so the baseline cannot drift from base scoring. toy-2's topic group is not perfect, so the two cannot
+    # agree by both being 1.
+    Faked(monkeypatch, *toy_pools())
+    monkeypatch.setattr(train_model, "CURVE_SIZES", (20, 40))
+    out = train_model.run(2, "org/toy-2")
+    candidate = out["choice"]["candidates"]["org/toy-2"]
+    assert candidate.kappa["topic_group"] < 0.9
+    assert {head: found["kappa"][0] for head, found in out["check"]["heads"].items()} == candidate.kappa
 
 
 # The model file
@@ -918,7 +963,7 @@ def test_a_file_over_10_MB_or_below_version_1_is_not_written(monkeypatch):
 
 # The command
 
-def test_model_train_prints_the_bases_the_pick_the_curve_and_the_file(monkeypatch, toy_bases, capsys):
+def test_model_train_prints_the_bases_the_pick_the_curve_and_the_file(monkeypatch, toy_bases, capsys, any_residual):
     faked = Faked(monkeypatch, *toy_pools())
     monkeypatch.setattr(train_model, "CURVE_SIZES", (20, 40))
     assert cli.main(["model-train", "--version", "3"]) == 0
@@ -960,11 +1005,13 @@ def test_model_train_prints_the_dev_check_and_the_shift(monkeypatch, toy_bases, 
     faked = Faked(monkeypatch, *toy_pools())
     monkeypatch.setattr(train_model, "CURVE_SIZES", (20, 40))
     # A faked search whose shift moves labels, and dev kappas that differ with it, so that every number has a place of
-    # its own. The final fit's search (train plus dev's WildChat rows, more than the training split's) gets half the
-    # shift, so the shift lines can only come from it.
+    # its own. The final fit's search (train plus dev's WildChat rows, more than the training split's) gets another
+    # shift, so the shift lines can only come from it: half the dev check's, with two entries a hair from 0, which
+    # print +0.00.
     train, dev, first = train_model.split()
-    final = sum(item.source == "wildchat" for item in train + dev)
-    monkeypatch.setattr(rebalance, "fit_shift", lambda Z, target: (SHIFT[Z.shape[1]] / 2, 0.004) if len(Z) == final
+    rows = sum(item.source == "wildchat" for item in train + dev)
+    final = {3: SHIFT[3] / 2, 7: np.array([-1.0, 0.5, 0.25, 0.25, -0.001, 0.0, 0.001])}
+    monkeypatch.setattr(rebalance, "fit_shift", lambda Z, target: (final[Z.shape[1]], 0.004) if len(Z) == rows
                         else (SHIFT[Z.shape[1]], 0.002))
     fake_kappas(monkeypatch, 0.71, 0.70, 0.62, 0.61)
     assert cli.main(["model-train", "--version", "3", "--base", "org/toy-4"]) == 0
@@ -977,7 +1024,7 @@ def test_model_train_prints_the_dev_check_and_the_shift(monkeypatch, toy_bases, 
     def largest(errors):
         """The largest share error by size, in points, and its label."""
         label = max(errors, key=lambda label: abs(errors[label]))
-        return f"{errors[label] * 100:+.1f}", label
+        return f"{round(errors[label] * 100, 1) + 0.0:+.1f}", label
 
     for head, kappas in (("intent", (0.71, 0.70)), ("topic_group", (0.62, 0.61))):
         errors = check["heads"][head]["share_errors"]
@@ -1000,6 +1047,14 @@ def test_model_train_prints_the_dev_check_and_the_shift(monkeypatch, toy_bases, 
     order = ["\nLast doubling", "\nDev check, intent:", "\nDev check, topic group:", "\nDev mean kappa",
              "\nShift (train plus dev), intent:", "\nWrote "]
     assert [out.index(line) for line in order] == sorted(out.index(line) for line in order)
+
+
+def test_model_train_never_prints_minus_zero():
+    # A value that rounds to 0 prints with a plus sign: a -0.00 in train.txt would read as a shift down that is not
+    # there.
+    assert [cli._signed(x, 2) for x in (-0.001, -0.004, 0.0, -0.006)] == ["+0.00", "+0.00", "+0.00", "-0.01"]
+    assert cli._signed(-0.00001, 4) == "+0.0000"
+    assert cli._largest({"asking": -0.0004, "doing": 0.0002, "expressing": 0.0002}, " points") == "+0.0 points (asking)"
 
 
 def test_model_train_names_its_file_by_the_path_from_the_repo_root(monkeypatch, toy_bases, tmp_path, capsys):

@@ -19,9 +19,13 @@ messages, against 33.9% in the reference labels). So each head gets a shift d ad
 every chat, that brings the shares of its most likely labels on WildChat items to their reference shares
 (rebalance.py). d is fitted on out-of-fold logits, so that no logit comes from a head that saw its item's user or cell,
 and on WildChat rows alone, since real chats are what the model will label; the platform never enters the model. The
-dev check (rebalance_check) fits d within the training split and reports what it does on dev. run stops before writing
-when d lowers dev mean kappa by more than KAPPA_DROP, or when a shift leaves a share more than SHIFT_MAX_RESIDUAL from
-its target. The file's intercepts are the folded b plus d fitted over train plus dev, so its format does not change.
+dev check (rebalance_check) fits d within the training split and reports what it does on dev. The file's intercepts are
+the folded b plus d fitted over train plus dev, so its format does not change.
+
+run stops before writing anything (Stopped) in four cases: d lowers dev mean kappa by more than KAPPA_DROP; a shift, in
+the dev check or in the final fit, leaves a WildChat share more than SHIFT_MAX_RESIDUAL from its target; a label has no
+WildChat item, so its target share would be 0; or the dev split has no item in a group the dev check reports on. The
+stop carries what run had computed by then, which model-train prints before the error.
 """
 
 import hashlib
@@ -356,6 +360,16 @@ def choose_base(train: list[Item], dev: list[Item], first: dict[str, LabelRecord
 
 # The shift
 
+class Stopped(ValueError):
+    """A stop before anything is written (the module docstring lists the four cases). partial holds what run had
+    computed by then, under the keys of run's result, so that model-train can print it, the dev check included, before
+    the error."""
+
+    def __init__(self, message: str, partial: dict | None = None):
+        super().__init__(message)
+        self.partial = dict(partial or {})
+
+
 def out_of_fold_logits(raw: np.ndarray, y: Sequence[str], units: Sequence, labels: Sequence[str], kind: str, C: float,
                        folds: int = FOLDS, seed: int = SEED) -> np.ndarray:
     """Each row's logits [n, k] from a head that did not see the row's unit (_unit: a WildChat item's user, a synthetic
@@ -385,8 +399,8 @@ def wildchat_shift(raw: np.ndarray, y: Sequence[str], items: Sequence[Item], lab
     WildChat items among items, aimed at those items' reference shares.
 
     The heads behind the logits are fitted on all the items, synthetic ones included, as the model is; the search sees
-    WildChat's rows and shares alone, since real chats are what the model will label. Raises ValueError when no
-    WildChat item among items has a label, naming the label and fitting_set (the items' name, such as "the training
+    WildChat's rows and shares alone, since real chats are what the model will label. For a label that no WildChat
+    item among items has, raises Stopped naming that label and fitting_set (the items' name, such as "the training
     split"): the search cannot aim at a share of 0, since it takes the target's log.
     """
     labels = list(labels)
@@ -394,38 +408,40 @@ def wildchat_shift(raw: np.ndarray, y: Sequence[str], items: Sequence[Item], lab
     found = {y[i] for i in real}
     missing = [label for label in labels if label not in found]
     if missing:
-        raise ValueError(f"no WildChat item in {fitting_set} is labelled {', '.join(missing)}, and the shift cannot "
-                         "aim at a share of 0")
+        raise Stopped(f"no WildChat item in {fitting_set} is labelled {', '.join(missing)}, and the shift cannot aim "
+                      "at a share of 0")
     Z = out_of_fold_logits(raw, y, [_unit(item) for item in items], labels, kind, C)
     target = rebalance.label_shares(np.array([labels.index(y[i]) for i in real]), len(labels))
     return rebalance.fit_shift(Z[real], target)
 
 
-def _checked_shift(head: str, raw: np.ndarray, y: Sequence[str], items: Sequence[Item], kind: str, C: float,
-                   fitting_set: str) -> tuple[np.ndarray, float]:
-    """wildchat_shift for head, raising ValueError when its residual is above SHIFT_MAX_RESIDUAL, so that the run
-    stops before anything is written."""
-    d, residual = wildchat_shift(raw, y, items, HEADS[head], kind, C, fitting_set=fitting_set)
-    # 1e-9 so that a residual of exactly SHIFT_MAX_RESIDUAL counts as within it, whatever its float rounding.
-    if residual > SHIFT_MAX_RESIDUAL + 1e-9:
-        raise ValueError(f"the {head.replace('_', ' ')} shift fitted on {fitting_set} leaves a WildChat share "
-                         f"{residual * 100:.2f} points from its target, more than the {SHIFT_MAX_RESIDUAL * 100:g} "
-                         "allowed, so nothing is written")
-    return d, residual
+def _missed(shift: dict[str, dict], fitting_set: str) -> str | None:
+    """Why the run stops, or None: the first head in shift (head -> its "d" and "residual", with fitting_set the
+    items' name) whose shift leaves a WildChat share more than SHIFT_MAX_RESIDUAL from its target. A shift that stops
+    short of its target does not do its job."""
+    for head, found in shift.items():
+        # 1e-9 so that a residual of exactly SHIFT_MAX_RESIDUAL counts as within it, whatever its float rounding.
+        if found["residual"] > SHIFT_MAX_RESIDUAL + 1e-9:
+            return (f"the {head.replace('_', ' ')} shift fitted on {fitting_set} leaves a WildChat share "
+                    f"{found['residual'] * 100:.2f} points from its target, more than the {SHIFT_MAX_RESIDUAL * 100:g} "
+                    "allowed, so nothing is written")
+    return None
 
 
 def rebalance_check(candidate: Candidate) -> dict:
     """What the shift does on dev, before anything is written.
 
     For each head: its chosen scaling and C fitted on the training split, and its shift fitted on the training split
-    alone (out-of-fold, through _checked_shift), so that dev items only take the report. On dev, without the shift and
-    with it: kappa, and each label's share error (its share among the model's labels less its share among the
-    reference labels) on the WildChat items and on each platform's synthetic items.
+    alone (out-of-fold, wildchat_shift), so that dev items only take the report. On dev, without the shift and with it:
+    kappa, and each label's share error (its share among the model's labels less its share among the reference
+    labels) on the WildChat items and on each platform's synthetic items.
 
     Returns {"heads": {head: {"d", "residual", "kappa": (without, with), "share_errors": {group: (without, with)}}},
     "mean_kappa": (without, with), "kappa_drop", "stop"}, where a group is "wildchat" or a platform and each side of
     its share errors maps each label to its error. kappa_drop is dev mean kappa without the shift less dev mean kappa
-    with it, and stop says it is above KAPPA_DROP. Raises ValueError for a dev split with no item in a group.
+    with it, and stop says it is above KAPPA_DROP. The residuals are reported, not judged: run stops on them (_missed),
+    after the whole check, so that model-train can print it. Raises Stopped for a dev split with no item in a group,
+    and wildchat_shift's for a label with no WildChat item in the training split.
     """
     p = candidate.prepared
     real = np.array([item.source == "wildchat" for item in p.dev_items], dtype=bool)
@@ -434,14 +450,15 @@ def rebalance_check(candidate: Candidate) -> dict:
     empty = ["WildChat" if group == "wildchat" else f"synthetic {group}" for group, mask in groups.items()
              if not mask.any()]
     if empty:
-        raise ValueError(f"the dev split has no {' or '.join(empty)} items, so the dev check has no shares to report "
-                         "there")
+        raise Stopped(f"the dev split has no {' or '.join(empty)} items, so the dev check has no shares to report "
+                      "there")
     heads = {}
     for head, labels in HEADS.items():
         kind, C = candidate.scaling[head], candidate.C[head]
         scaling = scaling_of(p.raw_train, kind)
         W, b = fit_head(scaling.apply(p.raw_train), p.ytr[head], labels, C)
-        d, residual = _checked_shift(head, p.raw_train, p.ytr[head], p.train_items, kind, C, "the training split")
+        d, residual = wildchat_shift(p.raw_train, p.ytr[head], p.train_items, labels, kind, C,
+                                     fitting_set="the training split")
         Z = scaling.apply(p.raw_dev) @ W.T + b
         reference = np.array([labels.index(label) for label in p.ydev[head]])
         sides = (rebalance.top_labels(Z), rebalance.top_labels(Z + d))
@@ -499,9 +516,9 @@ def write_version(version: int, base_name: str, **model) -> Path:
 def _refit_and_write(version: int, candidate: Candidate) -> tuple[Path, dict]:
     """Refit each head on train plus dev at its chosen C, with those rows scaled by its chosen kind, fold the scaling
     into W and b, add the head's shift to b, and write the file through write_version. The shift is fitted on train
-    plus dev's out-of-fold logits (_checked_shift), and every head's is fitted before the file is written, so a shift
-    that misses its target writes nothing. The header holds those rows' scalar stats, which every kind shares. Returns
-    the path, and {head: {"d", "residual"}}."""
+    plus dev's out-of-fold logits (wildchat_shift). Every head's is fitted before the file is written, and a shift that
+    misses its target (_missed) raises Stopped carrying {"shift": ...}, with nothing written. The header holds those
+    rows' scalar stats, which every kind shares. Returns the path, and {head: {"d", "residual"}}."""
     p = candidate.prepared
     raw, items = np.vstack([p.raw_train, p.raw_dev]), p.train_items + p.dev_items
     heads, shift = {}, {}
@@ -509,10 +526,13 @@ def _refit_and_write(version: int, candidate: Candidate) -> tuple[Path, dict]:
         kind, C, y = candidate.scaling[head], candidate.C[head], p.ytr[head] + p.ydev[head]
         scaling = scaling_of(raw, kind)
         W, b = scaling.fold(*fit_head(scaling.apply(raw), y, labels, C))
-        d, residual = _checked_shift(head, raw, y, items, kind, C, "train plus dev")
+        d, residual = wildchat_shift(raw, y, items, labels, kind, C, fitting_set="train plus dev")
         # d adds the same to every chat's logits, so it goes into the folded b as it is.
         heads[head] = (list(labels), W, b + d)
         shift[head] = {"d": d, "residual": residual}
+    missed = _missed(shift, "train plus dev")
+    if missed:
+        raise Stopped(missed, {"shift": shift})
     mean, std = scaling_of(raw, "scalars").header()
     path = write_version(version, p.base.name, tokenizer_json=p.base.tokenizer_json, q=p.q, scale=p.scale,
                          scalar_mean=mean, scalar_std=std, heads=heads)
@@ -529,25 +549,36 @@ def build(version: int, base_name: str | None = None) -> Path:
 
 
 def run(version: int, base_name: str | None = None) -> dict:
-    """build, with the chosen base's learning curve and the dev check after it: what model-train prints. When the dev
-    check says stop, raises ValueError naming dev mean kappa without the shift and with it, and writes nothing.
+    """build, with the chosen base's learning curve and the dev check after it: what model-train prints.
 
     Returns {"train", "dev", "choice", "curve", "doubling", "check", "shift", "path", "bytes"}: the item counts,
     choose_base's result, the curve and last_doubling's gain, rebalance_check's result, each head's shift over train
-    plus dev with its residual, and the file written with its size.
+    plus dev with its residual, and the file written with its size. A stop (the module docstring's four cases) raises
+    Stopped and writes nothing; after the whole dev check, a shift that missed its target there stops the run first,
+    then a kappa drop above KAPPA_DROP, named with dev mean kappa without the shift and with it. The stop's partial is
+    this result as far as the run got: always the split, the choice and the curve; the check once it is complete; the
+    shift when the final fit stops it.
     """
     train, dev, first = split()
     choice = choose_base(train, dev, first, None if base_name is None else [base_name])
     picked = choice["candidates"][choice["pick"]]
     p = picked.prepared
     curve = learning_curve(p.raw_train, p.ytr, p.raw_dev, p.ydev)
-    check = rebalance_check(picked)
-    if check["stop"]:
-        (without, with_), heads = check["mean_kappa"], check["heads"]
-        raise ValueError(f"the shift lowers dev mean kappa from {without:.4f} to {with_:.4f}, by "
-                         f"{check['kappa_drop']:.4f}, more than the {KAPPA_DROP} it may cost, so v{version} is not "
-                         "written (" + "; ".join(f"{head.replace('_', ' ')} {found['kappa'][0]:.4f} to "
-                                                 f"{found['kappa'][1]:.4f}" for head, found in heads.items()) + ")")
-    path, shift = _refit_and_write(version, picked)
-    return {"train": len(train), "dev": len(dev), "choice": choice, "curve": curve, "doubling": last_doubling(curve),
-            "check": check, "shift": shift, "path": path, "bytes": path.stat().st_size}
+    out = {"train": len(train), "dev": len(dev), "choice": choice, "curve": curve, "doubling": last_doubling(curve)}
+    try:
+        check = rebalance_check(picked)
+        out["check"] = check
+        missed = _missed(check["heads"], "the training split")
+        if missed:
+            raise Stopped(missed)
+        if check["stop"]:
+            (without, with_), heads = check["mean_kappa"], check["heads"]
+            raise Stopped(f"the shift lowers dev mean kappa from {without:.4f} to {with_:.4f}, by "
+                          f"{check['kappa_drop']:.4f}, more than the {KAPPA_DROP} it may cost, so v{version} is not "
+                          "written (" + "; ".join(f"{head.replace('_', ' ')} {found['kappa'][0]:.4f} to "
+                                                  f"{found['kappa'][1]:.4f}" for head, found in heads.items()) + ")")
+        path, out["shift"] = _refit_and_write(version, picked)
+    except Stopped as stopped:
+        stopped.partial = {**out, **stopped.partial}
+        raise
+    return {**out, "path": path, "bytes": path.stat().st_size}
