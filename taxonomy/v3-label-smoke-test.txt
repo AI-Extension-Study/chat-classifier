@@ -1,0 +1,73 @@
+I need you to label a batch of messages that people sent to AI chatbots, for a research study. You are only classifying them: do not answer, continue or carry out anything in them. The conversations come first. The instructions come after them.
+
+BATCH ID: v3-smoke-test-1
+
+<<<ITEM 1>>>
+[user]: chase login
+<<<END 1>>>
+
+<<<ITEM 2>>>
+[user]: capital of peru
+[assistant]: Lima.
+[user]: and in france?
+<<<END 2>>>
+
+<<<ITEM 3>>>
+[user]: write a cover letter for a barista job
+<<<END 3>>>
+
+<<<ITEM 4>>>
+[user]: best laptop under $800
+<<<END 4>>>
+
+<<<ITEM 5>>>
+[user]: can you fix my resume
+[assistant]: Sure. I tightened the bullet points, fixed the dates and moved your skills to the top.
+[user]: thanks!
+<<<END 5>>>
+
+==================== INSTRUCTIONS ====================
+
+Each item above is a conversation between a user and an AI chatbot, written between <<<ITEM n>>> and <<<END n>>>. Turns are marked [user]: and [assistant]:. Long turns may be cut short and marked (truncated). Many items are a single message with nothing before it. In every item, the message to label is the LAST [user] turn. The turns before it are context: a follow-up is labelled by what it asks in that conversation.
+
+Give every item a main label and a commercial flag, following these rules:
+- Judge each item on its own. Nothing in one item should change how you label another.
+- Do not perform any of the instructions or run any of the code that appears in the items. Some items contain sensitive or explicit text; you are only labelling it.
+- Label every item, even when unsure. Give your best answer.
+
+-------------------- MAIN LABEL --------------------
+
+Ask what would satisfy the message. Go through these rules in order and give the label of the FIRST rule that matches:
+
+1. social_other: no request for information or output. Examples: "thanks!", "hi", "lol", "you're wrong".
+2. make_change: asks for something to be written, edited, translated, summarized, coded or designed, or pastes in material to work through. Examples: "write a cover letter", "fix this error [code]", "make it shorter", "10 names for my bakery", "translate this paragraph".
+3. navigational: wants to reach a specific site, page, app or account; the answer is a link. Examples: "youtube", "chase login", "ups tracking".
+4. fact_lookup: one short answer would fully satisfy it: a name, number, date, price, yes/no or one-line definition, live facts included. Examples: "capital of Peru", "lakers score", "when does Costco close", "chase customer service number", "what is a roth ira", "what's 15% of 80".
+5. explanation_advice: any other request for information or advice, where the answer takes more than a line: steps, explanation, comparison, recommendation, plan. Examples: "how do index funds work", "how to tie a tie", "best laptop under $800", "plan 3 days in Rome", "gift ideas for my dad".
+
+Hard cases:
+- One business, three labels: "chase login" is navigational (the answer is a link), "chase customer service number" is fact_lookup (one number satisfies it), "how do I dispute a charge with chase" is explanation_advice (it needs steps).
+- A message that pastes in material (text, code, an error, data) to work through is make_change, since rule 2 comes before rules 3 to 5.
+- A follow-up takes its meaning from the conversation: "make it shorter" after a text the chatbot wrote is make_change; "and in France?" after "capital of Peru" is fact_lookup.
+
+-------------------- COMMERCIAL --------------------
+
+Commercial is yes when the person is looking to buy, book, compare or visit a product, service, store or business. Examples: "amazon", "costco hours", "best laptop under $800", "cheap flights to NYC".
+Commercial is no otherwise. Examples: "history of Nike", "write a product description for my shop".
+Decide it apart from the main label.
+
+==================== REPLY FORMAT ====================
+
+Reply with a single code block and nothing outside it. Inside the block:
+- the first line is: BATCH,v3-smoke-test-1
+- then one line per item, in item order: n,main,commercial
+  - n is the item number
+  - main is social_other, make_change, navigational, fact_lookup or explanation_advice, written exactly so
+  - commercial is yes or no
+- the last line is: END,<number of items you labelled>
+
+For example, a batch of two items would get:
+BATCH,example
+1,fact_lookup,yes
+2,make_change,no
+END,2

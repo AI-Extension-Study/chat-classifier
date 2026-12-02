@@ -1,12 +1,14 @@
 """Label batches: the paste for the chatbot, and a strict reader for its reply.
 
 taxonomy/label-batch-prompt.txt asks for a reply of the form BATCH,<id>, then one
-n,work,intent,topic line per item, then END,<count>.
+n,work,intent,topic line per item, then END,<count>. read_rows is the reader with the row parser left
+open, so that v3's n,main,commercial rows (chatcls.v3.labels) get the same BATCH, END and numbering
+checks.
 """
 
 import re
 from dataclasses import dataclass
-from typing import Sequence
+from typing import Any, Callable, Sequence
 
 from chatcls.items import Item, render_item
 from chatcls.taxonomy import INTENTS, PROMPT_OPENINGS, TOPIC_CATEGORIES, WORK_CODES
@@ -19,6 +21,7 @@ MAX_PASTE_CHARS = 60_000
 
 _NUMBER = re.compile("[0-9]+")    # not int() alone, which also takes "+1", "1_0" and non-ASCII digits
 _BACKTICKS = re.compile("`+")
+_ROW_FORM = "n,work,intent,topic"
 
 
 def build_label_batch(batch_id: str, items: Sequence[Item], template: str, max_items: int = MAX_LABEL_ITEMS,
@@ -60,7 +63,7 @@ class LabelRow:
 @dataclass(frozen=True)
 class LabelReply:
     batch_id: str | None
-    rows: dict[int, LabelRow]
+    rows: dict[int, Any]    # item number -> its row: a LabelRow here, a chatcls.v3.labels.Row in v3
     errors: list[str]
     fatal: str | None    # when set, rows is empty and nothing from the reply may be stored
     ended: bool = False  # an END, line came after the BATCH, line
@@ -83,13 +86,25 @@ def find_batch_id(text: str) -> str | None:
 
 
 def parse_label_reply(text: str, expected_batch_id: str, n_items: int) -> LabelReply:
-    """Read the rows between the first BATCH, line and the first END, line after it.
+    """Read a reply of n,work,intent,topic rows with read_rows.
 
     Values match after trimming and lowercasing; anything else is an error for its line, never
-    coerced. The first valid row for an item wins. A fatal problem returns no rows at all: empty
-    text, the prompt itself, no BATCH, line, another batch's reply, no row-shaped line at all, or
-    numbering that cannot be trusted (a row numbered 0, rows that stop before the last item or run
-    one past it).
+    coerced.
+    """
+    return read_rows(text, expected_batch_id, n_items, _parse_row, _ROW_FORM)
+
+
+def read_rows(text: str, expected_batch_id: str, n_items: int,
+              parse_row: Callable[[str], tuple[Any | None, str | None]], row_form: str) -> LabelReply:
+    """Read the rows between the first BATCH, line and the first END, line after it.
+
+    parse_row(line) gives (row, None) for a valid row, whose .n is its item number, or (None, problem);
+    row_form names the asked row in messages, as "n,work,intent,topic". The first valid row for an
+    item wins. A fatal problem returns no rows at all: empty text, the prompt itself, no BATCH, line,
+    another batch's reply, no row-shaped line at all, or numbering that cannot be trusted (a row
+    numbered 0, rows that stop before the last item or run one past it). A line is row-shaped when it
+    starts with a number and a comma, whether or not parse_row takes it, so a bad row still counts
+    in the numbering checks.
     """
     if not text.strip():
         return LabelReply(None, {}, [], "the reply is empty")
@@ -103,7 +118,7 @@ def parse_label_reply(text: str, expected_batch_id: str, n_items: int) -> LabelR
     if batch_id != expected_batch_id:
         return LabelReply(batch_id, {}, [], f"the reply is for batch {batch_id}, not {expected_batch_id}")
 
-    rows: dict[int, LabelRow] = {}
+    rows: dict[int, Any] = {}
     errors: list[str] = []
     numbered: dict[int, int] = {}            # item number of each row-shaped line, valid or not -> its first line
     other: tuple[int, str] | None = None     # the first line that is not row-shaped
@@ -125,7 +140,7 @@ def parse_label_reply(text: str, expected_batch_id: str, n_items: int) -> LabelR
             other = other or (line_no, line)
         else:
             numbered.setdefault(item_no, line_no)
-        row, problem = _parse_row(line)
+        row, problem = parse_row(line)
         if problem:
             errors.append(f"line {line_no}: {problem}: {line}")
         elif not 1 <= row.n <= n_items:
@@ -137,7 +152,7 @@ def parse_label_reply(text: str, expected_batch_id: str, n_items: int) -> LabelR
     if not ended:
         errors.append("no END, line after the BATCH, line, so the reply may have been cut off")
 
-    fatal = _numbering_problem(numbered, other, ended, n_items)
+    fatal = _numbering_problem(numbered, other, ended, n_items, row_form)
     if fatal:
         return LabelReply(batch_id, {}, [], fatal, ended)
     missing = [n for n in range(1, n_items + 1) if n not in rows]
@@ -147,7 +162,7 @@ def parse_label_reply(text: str, expected_batch_id: str, n_items: int) -> LabelR
 
 
 def _numbering_problem(numbered: dict[int, int], other: tuple[int, str] | None, ended: bool,
-                       n_items: int) -> str | None:
+                       n_items: int, row_form: str) -> str | None:
     """Why the rows' numbering cannot be trusted, or None.
 
     A shifted numbering puts each label after the shift on the wrong item, and the rows cannot show
@@ -164,7 +179,7 @@ def _numbering_problem(numbered: dict[int, int], other: tuple[int, str] | None, 
         return (f"rows run past {n_items} (line {numbered[n_items + 1]} is numbered {n_items + 1}): the chatbot may "
                 "have labelled an item twice and renumbered the rest, so no row can be trusted")
     if not numbered and other is not None:
-        return ("no line is a row of the form n,work,intent,topic, so the chatbot did not answer in the asked "
+        return (f"no line is a row of the form {row_form}, so the chatbot did not answer in the asked "
                 f"format; the first line after the BATCH line is line {other[0]}: {other[1]}")
     if not numbered and ended:
         return "the reply has no rows between its BATCH and END lines"
@@ -187,7 +202,7 @@ def _row_number(line: str) -> int | None:
 def _parse_row(line: str) -> tuple[LabelRow | None, str | None]:
     fields = [field.strip() for field in line.split(",")]
     if len(fields) != 4:
-        return None, "expected n,work,intent,topic"
+        return None, f"expected {_ROW_FORM}"
     n, work, intent, topic = fields
     problems = []
     if not _NUMBER.fullmatch(n):

@@ -60,6 +60,7 @@ About 52,000 messages, from three sources:
 ## Labelling
 
 - One prompt, built from the labels section above (rules, order, hard cases), asking for the main label and the Commercial flag for each message in a batch.
+- The prompt is `taxonomy/v3-label-prompt.txt`, pinned in `train/chatcls/taxonomy.py` at sha256 `601810e9fe69ec247e6f51c9771143981eee43684a09a1c3781e6ebd03d65f03` (2026-12-02).
 - Every message: DeepSeek flash and Claude Haiku 5.5 (thinking off). Where they differ on the main label or the flag, Claude Sonnet 5.5 decides. Each message keeps its votes, so training can use the share of votes for each label.
 - **Pilot first:** 300 messages, labelled by all three models, show which labels get confused. A rule is sharpened, or two labels merged, before the full run; the reserve line pays for a rerun.
 - **Quality checks, two sets (my call):** before the full spend, Claude Opus 5.5 labels about 500 messages from the training and dev pools, to check the voters; after it, Opus labels about 1,000 messages from the test pools, stratified by source and platform, to score the chosen model. Agreement with Opus is the yardstick, since no paid human labels are in the budget. Optionally, the team labels about 200 hard messages as a human sanity check.

@@ -1,0 +1,7 @@
+BATCH,v3-smoke-test-1
+1,navigational,yes
+2,fact_lookup,no
+3,make_change,no
+4,explanation_advice,yes
+5,social_other,no
+END,5

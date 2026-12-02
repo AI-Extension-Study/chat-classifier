@@ -67,11 +67,12 @@ PLATFORMS = ("chatgpt", "gemini", "claude", "ai_mode")
 PROMPT_OPENINGS = ("I need you to label", "I need realistic example conversations")
 
 # sha256 of each file in taxonomy/ that load_prompt may return. Editing a prompt means a new pin
-# here and a line in the design doc.
+# here and a line in the design doc (the v3 design's for v3- prompts).
 PINNED = {
     "label-batch-prompt.txt": "5798d8d91e88ae090986d80aad3a73f287ac5b5f89dbd417080612a3fb5cd3c3",
     "generate-batch-prompt.txt": "339078a5f9ec269379485b572d7c63d34a93a0cc31fc65f4ccc1e206e6ae5984",
     "generate-batch-prompt.test.txt": "4eb332a4e549f671c031b7f76f2f413bc7b05a6eac02170d05ddf91b41b1ae4b",
+    "v3-label-prompt.txt": "601810e9fe69ec247e6f51c9771143981eee43684a09a1c3781e6ebd03d65f03",
 }
 
 

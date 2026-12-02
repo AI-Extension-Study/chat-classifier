@@ -1,6 +1,6 @@
 # taxonomy
 
-The prompts pasted into ChatGPT, and their smoke tests. The labels are those of Chatterji et al. (2025), "How People Use ChatGPT" (NBER w34255), Appendix A.
+The prompts the labelling and generating models get, and their smoke tests. v1's labels are those of Chatterji et al. (2025), "How People Use ChatGPT" (NBER w34255), Appendix A. v3's are the five main labels and the Commercial flag of the v3 design (`docs/superpowers/specs/2026-12-02-classifier-v3-design.md`).
 
 | File | What it is |
 |---|---|
@@ -11,7 +11,10 @@ The prompts pasted into ChatGPT, and their smoke tests. The labels are those of 
 | `label-batch-smoke-test.reply.txt` | ChatGPT's reply to it (2026-11-30, "medium" mode). |
 | `generate-batch-smoke-test.txt` | Two cells in the training generator paste, batch `gen-smoke-test-1`. |
 | `generate-batch-smoke-test.reply.txt` | ChatGPT's reply to it (2026-11-30, "medium" mode): 8 conversations. |
+| `v3-label-prompt.txt` | v3's label prompt. Conversations first (`{{ITEMS}}`), then the design's five rules in order, each naming its label with the design's examples, the hard cases, the Commercial flag, and the reply format: `BATCH,<id>`, one `n,main,commercial` line per item, `END,<count>`. |
+| `v3-label-smoke-test.txt` | Five made-up items in v3's label paste, batch `v3-smoke-test-1`. |
+| `v3-label-smoke-test.reply.txt` | A reply to it written by hand (2026-12-02), not a model's: the labels the design's rules give. |
 
 The Appendix A text in `label-batch-prompt.txt` was rebuilt from the paper's PDF (`misc/w34255.pdf` in the home): extracted with `pdftotext -layout`, then line-wrap markers, page breaks and split accents removed. The generator templates' CATEGORIES section repeats the 24 one-line category descriptions of that prompt's topic task.
 
-The three templates are pinned by sha256 in `PINNED` in `train/chatcls/taxonomy.py`, and `load_prompt` refuses a file whose hash differs. An edit needs a new pin there and a line in the design doc (`docs/superpowers/specs/2026-11-30-chat-classifier-design.md`). The smoke files are not pinned: the tests rebuild each smoke paste byte for byte and parse each smoke reply.
+The templates are pinned by sha256 in `PINNED` in `train/chatcls/taxonomy.py`, and `load_prompt` refuses a file whose hash differs. An edit needs a new pin there and a line in the design doc: `docs/superpowers/specs/2026-11-30-chat-classifier-design.md` for v1's prompts, `docs/superpowers/specs/2026-12-02-classifier-v3-design.md` for the `v3-` ones. The smoke files are not pinned: the tests rebuild each smoke paste byte for byte and parse each smoke reply.

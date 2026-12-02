@@ -1,0 +1,5 @@
+{"item_id": "v3smoke-1", "source": "synthetic", "platform": "chatgpt", "turns": [{"role": "user", "text": "chase login"}], "intended": null, "meta": null}
+{"item_id": "v3smoke-2", "source": "synthetic", "platform": "chatgpt", "turns": [{"role": "user", "text": "capital of peru"}, {"role": "assistant", "text": "Lima."}, {"role": "user", "text": "and in france?"}], "intended": null, "meta": null}
+{"item_id": "v3smoke-3", "source": "synthetic", "platform": "chatgpt", "turns": [{"role": "user", "text": "write a cover letter for a barista job"}], "intended": null, "meta": null}
+{"item_id": "v3smoke-4", "source": "synthetic", "platform": "chatgpt", "turns": [{"role": "user", "text": "best laptop under $800"}], "intended": null, "meta": null}
+{"item_id": "v3smoke-5", "source": "synthetic", "platform": "chatgpt", "turns": [{"role": "user", "text": "can you fix my resume"}, {"role": "assistant", "text": "Sure. I tightened the bullet points, fixed the dates and moved your skills to the top."}, {"role": "user", "text": "thanks!"}], "intended": null, "meta": null}
