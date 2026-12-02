@@ -51,16 +51,22 @@ def download(dest: Path) -> list[Path]:
     return paths
 
 
-def iter_rows(paths: Sequence[Path]) -> Iterator[dict]:
-    """The rows that pass ROW_FILTER, file by file in the order given, with the six columns sampling needs.
+def iter_rows(paths: Sequence[Path], row_filter: dict = ROW_FILTER) -> Iterator[dict]:
+    """The rows that pass row_filter (v1's ROW_FILTER unless given), file by file in the order given, with the six
+    columns sampling needs. v3 passes its own filter, which keeps any country.
 
     The filter is a pyarrow.dataset expression: row groups whose Parquet statistics rule out a match
     are skipped, and failing rows are dropped inside pyarrow, so only passing rows become Python dicts.
     """
-    keep = functools.reduce(operator.and_, [ds.field(column) == value for column, value in ROW_FILTER.items()])
     dataset = ds.dataset([str(path) for path in paths], format="parquet")
-    for batch in dataset.to_batches(columns=_COLUMNS, filter=keep):
+    for batch in dataset.to_batches(columns=_COLUMNS, filter=filter_expression(row_filter)):
         yield from batch.to_pylist()
+
+
+def filter_expression(row_filter: dict) -> ds.Expression:
+    """row_filter as a pyarrow.dataset expression: each column equals its value. A null fails the comparison, so a
+    row with a null in a filtered column is dropped."""
+    return functools.reduce(operator.and_, [ds.field(column) == value for column, value in row_filter.items()])
 
 
 def template_key(text: str) -> str:

@@ -1,9 +1,12 @@
 """Test helpers shared by the generator tests and the paste-loop tests, and the toy base the embedding
 and feature tests build."""
 
+import gzip
 import json
 
 import numpy as np
+import pyarrow as pa
+import pyarrow.parquet as pq
 from safetensors.numpy import save_file
 from tokenizers import Tokenizer
 from tokenizers.models import WordPiece
@@ -82,4 +85,18 @@ def use_batching(path, monkeypatch, **changes) -> None:
     values = {key: value for key, value in {**BATCHING, **changes}.items() if value is not None}
     path.write_text(json.dumps(values), encoding="utf-8")
     monkeypatch.setenv("CHATCLS_BATCHING", str(path))
+
+
+def write_parquet(path, rows: list[dict]):
+    """rows as a Parquet file at path, the format of WildChat's, Natural Questions' and MS MARCO's files. Returns path."""
+    pq.write_table(pa.Table.from_pylist(rows), path)
+    return path
+
+
+def write_orcas(path, rows) -> bytes:
+    """rows, tuples of strings, as a gzipped TSV at path with the \\r\\n line ends of the real orcas.tsv.gz. Returns the
+    file's bytes, whose sha256 a test pins in place of the real one."""
+    data = gzip.compress("".join("\t".join(row) + "\r\n" for row in rows).encode("utf-8"), mtime=0)
+    path.write_bytes(data)
+    return data
 

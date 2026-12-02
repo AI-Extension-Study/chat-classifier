@@ -1,12 +1,19 @@
-"""v3's commands for ./bin/paste, which chatcls/cli.py registers: so far v3-spend; later tasks add the rest."""
+"""v3's commands for ./bin/paste, which chatcls/cli.py registers: so far v3-spend and v3-pools; later tasks add the
+rest."""
 
 import argparse
+import importlib.metadata
 import json
-from typing import Callable
+import platform
+from collections import Counter
+from pathlib import Path
+from typing import Callable, Iterable, Iterator
 
-from chatcls import store
+from chatcls import store, wildchat
+from chatcls.items import Item
 from chatcls.taxonomy import REPO_ROOT
-from chatcls.v3 import anthropic_run, budget, jobs
+from chatcls.v3 import anthropic_run, budget, jobs, pools, search
+from chatcls.v3 import wildchat as v3_wildchat
 
 # What v3's commands print as one line with exit code 1, like the paste loop's (chatcls.cli.LOOP_ERRORS).
 ERRORS = (budget.LineBusy, budget.OverBudget, jobs.PeakHours, anthropic_run.ApiError, anthropic_run.IncompleteBatch,
@@ -18,7 +25,12 @@ def add_commands(commands) -> dict[str, Callable[[argparse.Namespace], None]]:
     spend = commands.add_parser("v3-spend", help="show each v3 budget line's cap, spending and what is left, then "
                                                  "each job's spending")
     spend.add_argument("--write", action="store_true", help="also write reports/v3/spend.json")
-    return {"v3-spend": _spend}
+    pools_ = commands.add_parser("v3-pools", help="sample and split v3's WildChat and search-query pools and print the "
+                                                  "counts; nothing is frozen without --freeze")
+    pools_.add_argument("--freeze", action="store_true", help="also freeze v3-wildchat-test, v3-wildchat-train, "
+                                                              "v3-search-test and v3-search-train, and record v3_wildchat "
+                                                              "and v3_search in MANIFEST.json")
+    return {"v3-spend": _spend, "v3-pools": _pools}
 
 
 def spend_record() -> dict:
@@ -59,3 +71,114 @@ def _spend(args: argparse.Namespace) -> None:
             tmp.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
         # Relative to the repo when it is in it, so the printout names no machine path.
         print(f"Wrote {path.relative_to(REPO_ROOT) if path.is_relative_to(REPO_ROOT) else path}.")
+
+
+# The four pools v3-pools makes, in the order it freezes them.
+POOLS = (pools.WILDCHAT_TEST, pools.WILDCHAT_TRAIN, pools.SEARCH_TEST, pools.SEARCH_TRAIN)
+
+
+def _pools(args: argparse.Namespace) -> None:
+    """Sample and split the WildChat and search pools and print the counts; with --freeze, freeze the four pools and
+    record how they were made under v3_wildchat and v3_search in MANIFEST.json."""
+    if args.freeze:
+        # Checked before the minutes of sampling, so a second --freeze stops at once and freezes nothing.
+        frozen = [name for name in POOLS if store._pool_path(name).exists()]
+        if frozen:
+            raise store.PoolExists(f"{', '.join(frozen)} {'is' if len(frozen) == 1 else 'are'} frozen already, and a "
+                                   "frozen pool is never rewritten")
+    external = store.data_dir() / "external"
+    wildchat_test, wildchat_train, wildchat_record = _wildchat_pools(external / "wildchat-1m")
+    search_test, search_train, search_record = _search_pools(external)
+    if not args.freeze:
+        print("Nothing frozen: ./bin/paste v3-pools --freeze freezes these four pools.")
+        return
+    made = dict(zip(POOLS, (wildchat_test, wildchat_train, search_test, search_train)))
+    for name, items in made.items():
+        store.freeze_pool(name, items)
+    store.record_manifest("v3_wildchat", wildchat_record)
+    store.record_manifest("v3_search", search_record)
+    sizes = [f"{name} ({len(items):,}{' items' if k == 0 else ''})" for k, (name, items) in enumerate(made.items())]
+    print(f"Froze {', '.join(sizes[:-1])} and {sizes[-1]}; MANIFEST.json has their sha256, v3_wildchat and v3_search.")
+
+
+def _wildchat_pools(folder: Path) -> tuple[list[Item], list[Item], dict]:
+    paths = wildchat.download(folder)
+    excluded = v3_wildchat.excluded_users()
+    rows = v3_wildchat.row_counts(paths, excluded)
+    sampled = v3_wildchat.sample(paths, v3_wildchat.SEED)
+    counts = v3_wildchat.counts(sampled, excluded)
+    # The sizes are read here rather than as split's defaults, so that a test can make them small.
+    test, train = v3_wildchat.split(sampled, excluded, seed=v3_wildchat.SEED, n_test=v3_wildchat.N_TEST,
+                                    n_train=v3_wildchat.N_TRAIN)
+    print(f"WildChat ({wildchat.WILDCHAT_REPO} at {wildchat.WILDCHAT_REVISION[:12]}, {len(paths)} files):")
+    print(f"  rows after the v3 filter (English, not toxic, any country): {rows['rows_after_filter']:,}")
+    print(f"  users in those rows: {rows['users_in_rows']:,}; "
+          f"outside real-test: {rows['users_in_rows_outside_real_test']:,}; "
+          f"US users among them: {rows['us_users_in_rows_outside_real_test']:,}")
+    print(f"  items after dedupe: {counts['items_after_dedupe']:,}")
+    # The dedupe drops whole users (repeated conversations, templates), so the sample has fewer than the rows.
+    print(f"  users in the sample: {counts['users']:,}; outside real-test: {counts['users_outside_real_test']:,}; "
+          f"US users among them: {counts['us_users_outside_real_test']:,}")
+    print(f"  {pools.WILDCHAT_TEST}: {len(test):,} items from {_users(test):,} US users")
+    print(f"  {pools.WILDCHAT_TRAIN}: {len(train):,} items from {_users(train):,} users")
+    record = {"repo": wildchat.WILDCHAT_REPO, "revision": wildchat.WILDCHAT_REVISION, "filter": v3_wildchat.FILTER,
+              "test_country": v3_wildchat.TEST_COUNTRY, "excluded": f"the users of {v3_wildchat.EXCLUDED_POOL}",
+              "excluded_users": len(excluded), "seed": v3_wildchat.SEED, **rows, **counts,
+              "pool_sizes": {pools.WILDCHAT_TEST: len(test), pools.WILDCHAT_TRAIN: len(train)}, "versions": _versions()}
+    return test, train, record
+
+
+def _users(items: list[Item]) -> int:
+    return len({wildchat.user_of(item) for item in items})
+
+
+def _search_pools(external: Path) -> tuple[list[Item], list[Item], dict]:
+    paths = search.download(external)
+    readers = {"nq": search.read_nq, "msmarco": search.read_msmarco, "orcas": lambda files: search.read_orcas(files[0])}
+    rows = {name: _Counted(readers[name](files)) for name, files in paths.items()}
+    found = search.candidates(rows.get("nq"), rows.get("msmarco"), rows.get("orcas"))
+    items = search.draw(found, seed=search.SEED, sizes=search.SIZES)
+    test, train = search.split(items)
+    print("Search queries:")
+    sources = {}
+    for name, source in search.SOURCES.items():
+        sources[name] = {key: list(value) if isinstance(value, tuple) else value for key, value in source.items()}
+        if not source["use"]:
+            navigational = "; Navigational comes from synthetic chats only" if name == "orcas" else ""
+            print(f"  {name}: not used (use is False in search.SOURCES: {source['licence']}){navigational}")
+            continue
+        counts = {"rows": rows[name].n, "candidates": len(found[name]),
+                  "sample": sum(item.source == name for item in items),
+                  "test": sum(item.source == name for item in test), "train": sum(item.source == name for item in train)}
+        by_type = ""
+        if name == "msmarco":
+            found_kinds = Counter(meta["query_type"] for _, meta in found[name].values())
+            kinds = {kind: found_kinds[kind] for kind in search.MSMARCO_TYPES}
+            counts["candidates_by_type"] = kinds
+            by_type = f" ({', '.join(f'{kind} {n:,}' for kind, n in kinds.items())})"
+        sources[name].update(counts)
+        print(f"  {name}: {counts['rows']:,} rows, {counts['candidates']:,} candidates{by_type}, {counts['sample']:,} "
+              f"sampled: {counts['test']:,} test, {counts['train']:,} train")
+    print(f"  {pools.SEARCH_TEST}: {len(test):,} queries; {pools.SEARCH_TRAIN}: {len(train):,} queries")
+    record = {"seed": search.SEED, "sizes": search.SIZES, "msmarco_types": list(search.MSMARCO_TYPES),
+              "test_share": search.TEST_SHARE, "sources": sources,
+              "pool_sizes": {pools.SEARCH_TEST: len(test), pools.SEARCH_TRAIN: len(train)}, "versions": _versions()}
+    return test, train, record
+
+
+class _Counted:
+    """Passes rows through and counts them, so a source's rows can stream into search.candidates."""
+
+    def __init__(self, rows: Iterable):
+        self.rows, self.n = rows, 0
+
+    def __iter__(self) -> Iterator:
+        for row in self.rows:
+            self.n += 1
+            yield row
+
+
+def _versions() -> dict[str, str]:
+    """The versions that made the pools, as chatcls.cli records them for v1's, so a rebuild can be traced."""
+    packages = ("numpy", "pandas", "pyarrow", "huggingface_hub")
+    return {"python": platform.python_version(), **{name: importlib.metadata.version(name) for name in packages}}

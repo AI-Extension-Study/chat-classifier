@@ -4,7 +4,7 @@ A small classifier that runs in a study participant's browser and labels each us
 
 Status: the labelling pipeline (issue #1) is built, and every pool is labelled to its target through deepseek-flash (2026-12-01). v1 is trained and evaluated and fails the bar (`reports/v1/report.md`). Design: `docs/superpowers/specs/2026-11-30-chat-classifier-design.md`. Plans: `docs/superpowers/plans/2026-11-30-labelling-pipeline.md` and `docs/superpowers/plans/2026-12-01-classifier-v1.md`.
 
-Credits: real chats come from WildChat-1M (Zhao et al. 2024, `allenai/WildChat-1M`, ODC-BY). The labelling prompts are Appendix A of Chatterji et al. (2025), used verbatim.
+Credits: real chats come from WildChat-1M (Zhao et al. 2024, `allenai/WildChat-1M`, ODC-BY). The labelling prompts are Appendix A of Chatterji et al. (2025), used verbatim. v3 also trains and tests on public search queries: NQ-open from Natural Questions (Kwiatkowski et al. 2019; Lee et al. 2019; `google-research-datasets/nq_open`, CC BY-SA 3.0), MS MARCO v2.1 (Nguyen et al. 2016, `microsoft/ms_marco`) and ORCAS (Craswell et al. 2020). Microsoft's terms allow MS MARCO and ORCAS for non-commercial research only and grant no licence (https://microsoft.github.io/msmarco/, https://microsoft.github.io/msmarco/ORCAS); `train/chatcls/v3/search.py` pins each source and records its terms.
 
 ## Labelling
 
