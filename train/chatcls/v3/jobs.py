@@ -214,25 +214,30 @@ def run_job(name: str, budget: float, check: Check, *, peak_ok: bool = False, wo
             sleep: Callable[[float], None] = time.sleep, poll_seconds: int = 60, only: list[str] | None = None) -> dict:
     """Send the job's unfinished pastes (only those named in `only`, if given), within `budget` dollars and what its
     line has left, holding the line's lock for the whole run. A DeepSeek job goes through api_run.send_all (key:
-    DeepSeek's, from the Keychain unless given); an Anthropic job through anthropic_run.send_batches (client: made
-    from key, or from Anthropic's key in the Keychain, unless given).
+    DeepSeek's, from $DEEPSEEK_API_KEY or the Keychain unless given); an Anthropic job through
+    anthropic_run.send_batches (client: made from key, or from Anthropic's key, unless given). Before it sends, the run
+    prints where its key came from, never the key.
 
     Returns {"cost", "unfinished", "failed", "line", "line_spent", "line_left"}: this run's spending; the pastes still
     to send; the finished pastes with no try that passed check; and the line's spending and what is left after the
-    run. Raises PeakHours for a DeepSeek job at DeepSeek's peak unless peak_ok, LineBusy, and OverBudget when the
-    line has $0.001 or less left, unless the job has batches out: then the run collects them and sends nothing new.
+    run. Raises ValueError for an `only` that names no paste (an empty list never means every paste), PeakHours for a
+    DeepSeek job at DeepSeek's peak unless peak_ok, LineBusy, and OverBudget when the line has $0.001 or less left,
+    unless the job has batches out or creates open: then the run collects or resolves them and sends nothing new.
     """
     job = read_job(name)
     folder = _folder(name)
     ids = [paste["id"] for paste in job["pastes"]]
-    for paste_id in only or []:
-        if paste_id not in ids:
-            raise ValueError(f"{paste_id} is not a paste of job {name}")
+    if only is not None:
+        if not only:
+            raise ValueError(f"only names no paste of job {name}: name the pastes to send, or leave it out to send them all")
+        for paste_id in only:
+            if paste_id not in ids:
+                raise ValueError(f"{paste_id} is not a paste of job {name}")
     if job["provider"] == "deepseek" and not peak_ok and api_run.is_peak(now()):
         raise PeakHours("it is DeepSeek's peak (01:00-04:00 and 06:00-10:00 UTC, Monday to Friday), when its prices "
                         f"are twice the off-peak ones; run job {name} off-peak, or pass --peak-ok")
     line = job["line"]
-    todo = [paste for paste in job["pastes"] if not only or paste["id"] in only]
+    todo = [paste for paste in job["pastes"] if only is None or paste["id"] in only]
     sends = [{"id": paste["id"], "kind": paste["kind"], "paste": paste["paste"],
               "check": (lambda text, paste=paste: check(paste, text))} for paste in todo]
     with caps.line_lock(line):
@@ -241,15 +246,25 @@ def run_job(name: str, budget: float, check: Check, *, peak_ok: bool = False, wo
         except caps.OverBudget:
             if not _batches_out(folder):
                 raise
-            allowed = 0.0                  # collect what is out, which may free money; send nothing new
+            allowed = 0.0                  # collect or resolve what is out, which may free money; send nothing new
         if job["provider"] == "deepseek":
+            source = "passed in by the caller"
+            if key is None:
+                source, key = api_run.key_source(), api_run.api_key()
+            print(f"DeepSeek key: {source}.", flush=True)
             sent = api_run.send_all(sends, folder, allowed, model=job["model"], post=post, key=key, now=now, sleep=sleep,
                                     workers=workers)
         else:
             if client is None:
-                client = anthropic_run.make_client(key if key is not None else anthropic_run.api_key())
+                source = "passed in by the caller"
+                if key is None:
+                    source, key = anthropic_run.key_source(), anthropic_run.api_key()
+                client = anthropic_run.make_client(key)
+            else:
+                source = "the client passed in by the caller"
+            print(f"Anthropic key: {source}.", flush=True)
             sent = anthropic_run.send_batches(sends, folder, allowed, job["model"], client=client, now=now, sleep=sleep,
-                                              poll_seconds=poll_seconds)
+                                              poll_seconds=poll_seconds, claimed=_claimed_batches(name))
         line_spent = caps.line_spent(line)
     tries = sent["tries"]
     failed = [paste["id"] for paste in todo
@@ -259,6 +274,13 @@ def run_job(name: str, budget: float, check: Check, *, peak_ok: bool = False, wo
 
 
 def _batches_out(folder: Path) -> bool:
-    """Whether an earlier run left a batch out: created (it has a batch id), its results not all logged."""
+    """Whether an earlier run left a batch out (its results not all logged) or a create open (it may have made one)."""
     intents = api_run.read_intents(folder / "intents.jsonl")
-    return any(intent["kind"] == "batch" and "batch_id" in intent and "settled" not in intent for intent in intents.values())
+    return any(intent["kind"] == "batch" and "settled" not in intent for intent in intents.values())
+
+
+def _claimed_batches(name: str) -> set[str]:
+    """The batch ids the other jobs' intents name: a batch one of them made is never taken for this job's open
+    create, even when it was made in the same minutes with as many requests."""
+    return {intent["batch_id"] for other in job_names() if other != name
+            for intent in api_run.read_intents(_folder(other) / "intents.jsonl").values() if "batch_id" in intent}

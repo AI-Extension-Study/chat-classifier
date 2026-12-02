@@ -9,7 +9,8 @@ from chatcls.taxonomy import REPO_ROOT
 from chatcls.v3 import anthropic_run, budget, jobs
 
 # What v3's commands print as one line with exit code 1, like the paste loop's (chatcls.cli.LOOP_ERRORS).
-ERRORS = (budget.LineBusy, budget.OverBudget, jobs.PeakHours, anthropic_run.ApiError)
+ERRORS = (budget.LineBusy, budget.OverBudget, jobs.PeakHours, anthropic_run.ApiError, anthropic_run.IncompleteBatch,
+          anthropic_run.OpenCreate)
 
 
 def add_commands(commands) -> dict[str, Callable[[argparse.Namespace], None]]:

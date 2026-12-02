@@ -1,6 +1,6 @@
 # test_api_run.py: running a round's batches through DeepSeek's API, with the API faked (conftest.py points
 # CHATCLS_DATA at tmp_path and CHATCLS_BATCHING at helpers.BATCHING). No test reaches the network.
-import dataclasses, json, re
+import dataclasses, json, re, threading
 from datetime import datetime, timezone
 import pytest
 from chatcls import api_run, rounds, store, taxonomy as t
@@ -248,6 +248,67 @@ def test_the_reservation_counts_utf8_bytes(tmp_path):
     # A budget that would hold the paste counted in characters, but not in bytes, sends nothing.
     out = send(tmp_path / "b", (by_chars + by_bytes) / 2)
     assert len(calls) == 1 and out["unfinished"] == ["X"]
+
+
+def test_an_interrupt_in_one_send_stops_every_worker_before_the_run_lets_go(tmp_path, monkeypatch):
+    stopped = threading.Event()
+
+    class Watched(threading.Event):
+        """send_all's stop flag, watched: setting it also sets `stopped`."""
+
+        def set(self):
+            super().set()
+            stopped.set()
+
+    monkeypatch.setattr(api_run, "Event", Watched)
+    a_sent, calls = threading.Event(), []
+
+    def post(payload, key, timeout=600):
+        paste = payload["messages"][0]["content"]
+        calls.append(paste)
+        if paste == "A":
+            a_sent.set()
+            raise api_run.ApiError(None, "timed out", fatal=False)     # A tries again after its sleep
+        a_sent.wait(5)
+        raise KeyboardInterrupt                                        # B is interrupted while A is in flight
+
+    def sleep(seconds):
+        stopped.wait(5)                                                # A sleeps until the run has stopped
+
+    jobs = [{"id": paste, "kind": "label", "paste": paste, "check": lambda text: (True, "", 1)} for paste in "ABC"]
+    with pytest.raises(KeyboardInterrupt):
+        api_run.send_all(jobs, tmp_path, 5.0, post=post, key="sk-test", now=lambda: OFF_PEAK, sleep=sleep, workers=2)
+    # The interrupt set stop before the pool waited for A: A started no second attempt, and C, waiting for a
+    # worker, never started. So nothing is sent after the caller lets go of the line.
+    assert stopped.is_set() and sorted(calls) == ["A", "B"]
+
+
+def test_an_interrupt_in_the_main_thread_stops_every_worker_too(tmp_path, monkeypatch):
+    stopped = threading.Event()
+
+    class Watched(threading.Event):
+        def set(self):
+            super().set()
+            stopped.set()
+
+    a_sent, calls = threading.Event(), []
+
+    def ctrl_c(futures, return_when):
+        a_sent.wait(5)
+        raise KeyboardInterrupt                                        # Ctrl-C lands in the main thread, while A is out
+
+    def post(payload, key, timeout=600):
+        calls.append(payload["messages"][0]["content"])
+        a_sent.set()
+        raise api_run.ApiError(None, "timed out", fatal=False)
+
+    monkeypatch.setattr(api_run, "Event", Watched)
+    monkeypatch.setattr(api_run, "wait", ctrl_c)
+    jobs = [{"id": paste, "kind": "label", "paste": paste, "check": lambda text: (True, "", 1)} for paste in "AB"]
+    with pytest.raises(KeyboardInterrupt):
+        api_run.send_all(jobs, tmp_path, 5.0, post=post, key="sk-test", now=lambda: OFF_PEAK,
+                         sleep=lambda seconds: stopped.wait(5), workers=1)
+    assert stopped.is_set() and calls == ["A"]                         # no second attempt for A, and B never started
 
 
 def test_the_key_comes_from_the_environment_or_the_keychain(monkeypatch):

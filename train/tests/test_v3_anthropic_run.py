@@ -4,7 +4,7 @@
 import hashlib
 import json
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import anthropic
@@ -48,13 +48,16 @@ def _no_keychain_or_network(monkeypatch):
     monkeypatch.setattr(anthropic_run, "make_client", refuse)
 
 
-def batch(batch_id, status):
+def batch(batch_id, status, created_at, count):
+    """A batch of `count` requests as the API describes it: the counts add up to its requests."""
     ended = status == "ended"
     return MessageBatch.model_validate({
         "id": batch_id, "type": "message_batch", "processing_status": status,
-        "created_at": "2026-12-01T07:30:00Z", "expires_at": "2026-12-02T07:30:00Z",
-        "ended_at": "2026-12-01T07:40:00Z" if ended else None, "results_url": f"{URL}/{batch_id}/results" if ended else None,
-        "request_counts": {"processing": 0 if ended else 1, "succeeded": 0, "errored": 0, "canceled": 0, "expired": 0}})
+        "created_at": created_at.isoformat(), "expires_at": (created_at + timedelta(days=1)).isoformat(),
+        "ended_at": (created_at + timedelta(minutes=5)).isoformat() if ended else None,
+        "results_url": f"{URL}/{batch_id}/results" if ended else None,
+        "request_counts": {"processing": 0 if ended else count, "succeeded": count if ended else 0, "errored": 0,
+                           "canceled": 0, "expired": 0}})
 
 
 def result(custom_id, answer, model, usage):
@@ -80,17 +83,23 @@ def result(custom_id, answer, model, usage):
 class FakeClient:
     """Anthropic's client, faked. A request is answered when its batch is created, with the next of replies[paste id],
     else 'ok <paste id>'. Results come back in reverse order, without those whose custom_id is in `missing`. A batch
-    has ended at its `polls`-th retrieve. The next creates raise create_errors, in turn."""
+    has ended at its `polls`-th retrieve, and was made at clock(), Anthropic's time. The next creates raise
+    create_errors, in turn (no batch is made); a create with an exception in lose_answers makes its batch, then raises
+    it, as when the answer is lost on the way back. list() gives every batch in the account, newest first, those that
+    add_batch put there for another job or another user of the account included."""
 
     def __init__(self, replies=None, *, tokens=1000, usage=(1000, 500), polls=1, on_create=None, missing=()):
         self.replies = {paste_id: list(answers) for paste_id, answers in (replies or {}).items()}
         self.tokens, self.usage, self.polls, self.on_create, self.missing = tokens, usage, polls, on_create, set(missing)
-        self.creates, self.counted, self.retrieved, self.create_errors, self.batches = [], [], [], [], {}
+        self.creates, self.counted, self.retrieved, self.listed, self.batches = [], [], [], [], {}
+        self.create_errors, self.lose_answers, self.attempts = [], [], 0
+        self.clock = lambda: PEAK + timedelta(seconds=2)
         self.messages = self._messages({})
 
     def _messages(self, options):
         return SimpleNamespace(count_tokens=self.count_tokens, batches=SimpleNamespace(
-            create=lambda **kwargs: self.create(options, **kwargs), retrieve=self.retrieve, results=self.results))
+            create=lambda **kwargs: self.create(options, **kwargs), retrieve=self.retrieve, results=self.results,
+            list=self.list))
 
     def with_options(self, **options):
         return SimpleNamespace(messages=self._messages(options))
@@ -102,21 +111,41 @@ class FakeClient:
     def create(self, options, *, requests):
         # No test needs more than a few batches: more means the runner is sending the same pastes again and again.
         assert len(self.creates) < 10, "the runner keeps creating batches"
+        self.attempts += 1
         if self.on_create:
             self.on_create(requests)
         if self.create_errors:
             raise self.create_errors.pop(0)
-        batch_id = f"msgbatch_{len(self.batches) + 1:04d}"
-        self.creates.append({"id": batch_id, "options": options, "requests": requests})
         answers = [self._answer(request) for request in requests if request["custom_id"] not in self.missing]
-        self.batches[batch_id] = {"polls": 0, "results": answers[::-1]}
-        return batch(batch_id, "in_progress")
+        batch_id = self._add(answers, len(requests), self.clock())
+        self.creates.append({"id": batch_id, "options": options, "requests": requests})
+        if self.lose_answers:
+            raise self.lose_answers.pop(0)
+        return self._batch(batch_id)
+
+    def add_batch(self, custom_ids, created_at):
+        """A batch someone else made in the account: its requests answered 'ok <paste id>'."""
+        answers = [result(custom_id, f"ok {custom_id.rsplit('-t', 1)[0]}", OPUS, self.usage) for custom_id in custom_ids]
+        return self._add(answers, len(custom_ids), created_at)
+
+    def _add(self, answers, count, created_at):
+        batch_id = f"msgbatch_{len(self.batches) + 1:04d}"
+        self.batches[batch_id] = {"polls": 0, "results": answers[::-1], "count": count, "created_at": created_at}
+        return batch_id
+
+    def _batch(self, batch_id):
+        state = self.batches[batch_id]
+        return batch(batch_id, "ended" if state["polls"] >= self.polls else "in_progress", state["created_at"], state["count"])
 
     def retrieve(self, batch_id):
         self.retrieved.append(batch_id)
-        state = self.batches[batch_id]
-        state["polls"] += 1
-        return batch(batch_id, "ended" if state["polls"] >= self.polls else "in_progress")
+        self.batches[batch_id]["polls"] += 1
+        return self._batch(batch_id)
+
+    def list(self, **params):
+        self.listed.append(params)
+        ids = sorted(self.batches, key=lambda batch_id: self.batches[batch_id]["created_at"], reverse=True)
+        return iter([self._batch(batch_id) for batch_id in ids])
 
     def results(self, batch_id):
         state = self.batches[batch_id]
@@ -167,9 +196,14 @@ def make_job(name="vote-haiku", line=5, model=HAIKU, n=3):
                            pastes=paste_records(n))
 
 
-def run(name, client, **kwargs):
-    return jobs.run_job(name, kwargs.pop("budget", 5.0), check, client=client, now=lambda: PEAK,
+def run(name, client, at=PEAK, **kwargs):
+    return jobs.run_job(name, kwargs.pop("budget", 5.0), check, client=client, now=lambda: at,
                         sleep=kwargs.pop("sleep", lambda s: None), **kwargs)
+
+
+def lost(kind=anthropic.APIConnectionError):
+    """A create's answer lost on the way: a dropped connection, or a timeout."""
+    return kind(request=httpx2.Request("POST", URL))
 
 
 def spent_on(usage, model=HAIKU):
@@ -347,42 +381,141 @@ def test_a_batch_whose_results_are_not_all_logged_stays_unsettled(tmp_path):
     assert sorted(api_run.read_log(folder / "log.jsonl")) == ["P0001", "P0002", "P0003"] and len(fake.creates) == 1
     assert api_run.read_intents(folder / "intents.jsonl")[intent["request"]]["settled"] == "results"
     assert jobs.job_spent("vote-haiku") == pytest.approx(3 * spent_on((1000, 500)))
-    # A batch whose result for a paste never comes stays unsettled too, and this run keeps its whole reserve: what the
-    # budget then has left does not fit that paste again.
+
+
+def test_a_batch_that_ends_without_every_result_stops_the_run(tmp_path):
     fake = FakeClient(missing={"P0002-t1"})
-    out = send(label_jobs(3), tmp_path / "missing", 3.5 * anthropic_run.worst_case(HAIKU, "label", 1000), fake)
-    (intent,) = api_run.read_intents(tmp_path / "missing" / "intents.jsonl").values()
-    assert "settled" not in intent and len(fake.creates) == 1
-    assert out["unfinished"] == ["P0002"] and sorted(out["tries"]) == ["P0001", "P0003"]
+    for _ in range(2):                      # the run that made it, then a run that collects it again
+        with pytest.raises(anthropic_run.IncompleteBatch) as raised:
+            send(label_jobs(3), tmp_path, 1.0, fake)
+        message = str(raised.value)
+        assert fake.creates[0]["id"] in message and "P0002-t1" in message and "P0001" not in message
+        # P0002 is not sent again: its batch stays open, counted at its whole reserve, until a person looks.
+        assert len(fake.creates) == 1
+        (intent,) = api_run.read_intents(tmp_path / "intents.jsonl").values()
+        assert "settled" not in intent
+        assert json.dumps({"request": intent["request"], "settled": "by hand"}) in message
+        assert sorted(api_run.read_log(tmp_path / "log.jsonl")) == ["P0001", "P0003"]
 
 
-def test_an_orphaned_intent_keeps_its_reserve_and_its_pastes_take_a_failed_try():
+@pytest.mark.parametrize("failure", [
+    *(status_error(anthropic.InternalServerError, status, "api_error", "Internal server error") for status in (500, 502, 503, 504)),
+    lost(), lost(anthropic.APITimeoutError)], ids=["500", "502", "503", "504", "connection", "timeout"])
+def test_a_create_answered_by_a_server_error_or_not_at_all_stays_open_and_stops_the_run(tmp_path, failure):
+    # A server or a gateway can fail after the batch was made, and a lost answer says nothing: either way the batch
+    # may exist and be billed. So the intent stays open at its reserve, and the run stops rather than make another.
+    fake = FakeClient()
+    fake.create_errors.append(failure)
+    with pytest.raises(anthropic_run.ApiError, match="may have been created") as raised:
+        send(label_jobs(2), tmp_path, 1.0, fake)
+    assert raised.value.status == getattr(failure, "status_code", None) and not raised.value.fatal
+    assert fake.attempts == 1 and fake.creates == []
+    (intent,) = api_run.read_intents(tmp_path / "intents.jsonl").values()
+    assert "batch_id" not in intent and "settled" not in intent
+    assert intent["reserve"] == pytest.approx(2 * anthropic_run.worst_case(HAIKU, "label", 1000))
+    assert not (tmp_path / "log.jsonl").exists()
+
+
+def test_an_open_create_is_attached_to_the_one_batch_it_made_and_collected():
+    folder = make_job(n=3)
+    fake = FakeClient()
+    fake.lose_answers.append(lost())                         # the batch is made, and its answer lost
+    fake.clock = lambda: PEAK - timedelta(seconds=30)        # Anthropic's clock is 30 seconds behind this machine's
+    with pytest.raises(anthropic_run.ApiError, match="may have been created"):
+        run("vote-haiku", fake)
+    (intent,) = api_run.read_intents(folder / "intents.jsonl").values()
+    assert "batch_id" not in intent and jobs.job_spent("vote-haiku") == pytest.approx(intent["reserve"])
+    other_size = fake.add_batch([f"Z{k:04d}-t1" for k in range(1, 6)], PEAK + timedelta(minutes=1))
+    # The next run finds that batch among the account's (made within 10 minutes of the intent, with 3 requests; the
+    # 5-request batch is not a candidate), attaches it, and collects it, making none.
+    out = run("vote-haiku", fake, at=PEAK + timedelta(minutes=3))
+    made = fake.creates[0]
+    assert len(fake.creates) == 1 and made["id"] != other_size
+    assert fake.listed and fake.attempts == 1
+    intent = api_run.read_intents(folder / "intents.jsonl")[intent["request"]]
+    assert intent["batch_id"] == made["id"] and intent["settled"] == "results"
+    log = api_run.read_log(folder / "log.jsonl")
+    assert {paste_id: [(e["try"], e["ok"], e["batch_id"]) for e in entries] for paste_id, entries in log.items()} == \
+        {paste_id: [(1, True, made["id"])] for paste_id in ("P0001", "P0002", "P0003")}
+    assert out["unfinished"] == [] and jobs.job_spent("vote-haiku") == pytest.approx(3 * spent_on((1000, 500)))
+
+
+def test_an_open_create_whose_batch_never_shows_up_is_settled_after_10_minutes():
     folder = make_job(n=2)
     fake = FakeClient()
-    fake.create_errors.append(anthropic.APIConnectionError(request=httpx2.Request("POST", URL)))
-    with pytest.raises(anthropic_run.ApiError, match="may have been created") as raised:
+    fake.create_errors.append(lost(anthropic.APITimeoutError))     # no batch was made
+    with pytest.raises(anthropic_run.ApiError):
         run("vote-haiku", fake)
-    assert raised.value.status is None and not raised.value.fatal and fake.creates == []
-    (orphan,) = api_run.read_intents(folder / "intents.jsonl").values()
-    assert "batch_id" not in orphan and "settled" not in orphan
-    assert orphan["reserve"] == pytest.approx(2 * anthropic_run.worst_case(HAIKU, "label", 1000))
-    assert jobs.job_spent("vote-haiku") == pytest.approx(orphan["reserve"])
-    # The next run gives each of its pastes a failed try, then sends them again as their second.
-    out = run("vote-haiku", fake)
-    (created,) = fake.creates
-    assert [r["custom_id"] for r in created["requests"]] == ["P0001-t2", "P0002-t2"]
-    log = api_run.read_log(folder / "log.jsonl")
-    for paste_id in ("P0001", "P0002"):
-        orphaned, answered = log[paste_id]
-        assert (orphaned["try"], orphaned["ok"], orphaned["why"], orphaned["cost"], orphaned["request"]) == \
-            (1, False, "orphaned", 0, orphan["request"])
-        assert (answered["try"], answered["ok"], answered["batch_id"]) == (2, True, created["id"])
-    assert out["unfinished"] == [] and out["failed"] == []
-    # Its batch may exist and be billed, so its reserve stays on the ledger.
-    assert jobs.job_spent("vote-haiku") == pytest.approx(orphan["reserve"] + 2 * spent_on((1000, 500)))
-    before = (folder / "log.jsonl").read_bytes()
-    run("vote-haiku", fake)
-    assert (folder / "log.jsonl").read_bytes() == before and len(fake.creates) == 1
+    (intent,) = api_run.read_intents(folder / "intents.jsonl").values()
+    # Five minutes on, its batch could still show up: the run stops and says when to run again.
+    with pytest.raises(anthropic_run.OpenCreate, match="Run again after 2026-12-01T07:40"):
+        run("vote-haiku", fake, at=PEAK + timedelta(minutes=5))
+    assert fake.attempts == 1 and "settled" not in api_run.read_intents(folder / "intents.jsonl")[intent["request"]]
+    # Eleven minutes on, none has: the intent is settled as not created, which frees its reserve, and its pastes go out
+    # as their first try.
+    out = run("vote-haiku", fake, at=PEAK + timedelta(minutes=11))
+    assert api_run.read_intents(folder / "intents.jsonl")[intent["request"]]["settled"] == "not created"
+    (made,) = fake.creates
+    assert [r["custom_id"] for r in made["requests"]] == ["P0001-t1", "P0002-t1"] and out["unfinished"] == []
+    assert jobs.job_spent("vote-haiku") == pytest.approx(2 * spent_on((1000, 500)))
+
+
+def test_an_open_create_that_two_batches_could_match_stops_for_a_person():
+    folder = make_job(n=2)
+    fake = FakeClient()
+    fake.lose_answers.append(lost())
+    with pytest.raises(anthropic_run.ApiError):
+        run("vote-haiku", fake)
+    (intent,) = api_run.read_intents(folder / "intents.jsonl").values()
+    # Someone else in the account made a batch of the same size within the same 10 minutes.
+    other = fake.add_batch(["X0001-t1", "X0002-t1"], PEAK + timedelta(minutes=4))
+    with pytest.raises(anthropic_run.OpenCreate) as raised:
+        run("vote-haiku", fake, at=PEAK + timedelta(minutes=20))
+    message = str(raised.value)
+    assert intent["request"] in message and fake.creates[0]["id"] in message and other in message
+    assert json.dumps({"request": intent["request"], "settled": "not created"}) in message
+    assert "batch_id" not in api_run.read_intents(folder / "intents.jsonl")[intent["request"]]
+    assert not (folder / "log.jsonl").exists() and fake.attempts == 1
+
+
+def test_a_batch_of_the_right_size_made_after_the_window_stops_for_a_person():
+    folder = make_job(n=2)
+    fake = FakeClient()
+    fake.create_errors.append(lost(anthropic.APITimeoutError))
+    with pytest.raises(anthropic_run.ApiError):
+        run("vote-haiku", fake)
+    (intent,) = api_run.read_intents(folder / "intents.jsonl").values()
+    # A batch of its size, made 12 minutes after the intent: what a slow upload's batch looks like. Settling the
+    # intent as not created could leave a billed batch on no intent, so a person decides.
+    late = fake.add_batch(["P0001-t1", "P0002-t1"], PEAK + timedelta(minutes=12))
+    with pytest.raises(anthropic_run.OpenCreate) as raised:
+        run("vote-haiku", fake, at=PEAK + timedelta(minutes=30))
+    assert late in str(raised.value) and "settled" not in api_run.read_intents(folder / "intents.jsonl")[intent["request"]]
+
+
+def test_a_batch_another_intent_names_or_that_holds_other_requests_is_never_attached():
+    # check1-opus made a batch of two requests, P0001-t1 and P0002-t1, within the window, and its intent names it.
+    make_job("check1-opus", line=7, model=OPUS, n=2)
+    fake = FakeClient()
+    run("check1-opus", fake)
+    folder = make_job(n=2)
+    fake.create_errors.append(lost(anthropic.APITimeoutError))     # vote-haiku's create made nothing
+    with pytest.raises(anthropic_run.ApiError):
+        run("vote-haiku", fake)
+    (intent,) = api_run.read_intents(folder / "intents.jsonl").values()
+    # Its custom ids are the same as vote-haiku's would be, but its batch belongs to check1-opus: never a candidate.
+    out = run("vote-haiku", fake, at=PEAK + timedelta(minutes=11))
+    assert api_run.read_intents(folder / "intents.jsonl")[intent["request"]]["settled"] == "not created"
+    assert out["unfinished"] == [] and all(e["model"] == HAIKU for es in api_run.read_log(folder / "log.jsonl").values() for e in es)
+    # A batch nobody names, of the right size and in the window, whose requests are other pastes': not attached either.
+    make_job("vote-sonnet", line=6, model=SONNET, n=2)
+    fake.create_errors.append(lost(anthropic.APITimeoutError))
+    with pytest.raises(anthropic_run.ApiError):
+        run("vote-sonnet", fake, at=PEAK + timedelta(hours=1))
+    stranger = fake.add_batch(["P0101-t1", "P0102-t1"], PEAK + timedelta(hours=1, minutes=1))
+    with pytest.raises(anthropic_run.OpenCreate, match=stranger):
+        run("vote-sonnet", fake, at=PEAK + timedelta(hours=2))
+    assert not (jobs.jobs_root() / "vote-sonnet" / "log.jsonl").exists()
 
 
 def test_custom_ids_fit_the_batch_pattern(tmp_path):
@@ -437,22 +570,33 @@ def test_the_key_comes_from_the_environment_or_the_keychain_and_never_reaches_a_
     assert given == [secret] and out["unfinished"] == [] and len(fake.creates) == 2
     files = [path for path in store.data_dir().rglob("*") if path.is_file()]
     assert len(files) > 5 and [path for path in files if secret.encode("utf-8") in path.read_bytes()] == []
+    # Before it sends, the run says where the key came from, and never the key.
     captured = capsys.readouterr()
-    assert secret not in captured.out + captured.err
+    assert "Anthropic key: from the Keychain" in captured.out and secret not in captured.out + captured.err
+    from_env = "sk-ant-api03-from-the-env-9876543210"
+    monkeypatch.setenv("ANTHROPIC_API_KEY", from_env)
+    make_job("vote-sonnet", line=6, model=SONNET, n=1)
+    jobs.run_job("vote-sonnet", 5.0, check, now=lambda: PEAK, sleep=lambda s: None)
+    captured = capsys.readouterr()
+    assert "Anthropic key: from $ANTHROPIC_API_KEY" in captured.out and from_env not in captured.out + captured.err
+    assert given == [secret, from_env]
 
 
 def test_batches_are_created_without_the_sdks_retries_and_a_refused_create_is_settled(tmp_path):
     slept = []
     fake = FakeClient()
-    fake.create_errors.append(status_error(anthropic.OverloadedError, 529, "overloaded_error", "Overloaded"))
+    fake.create_errors += [status_error(anthropic.OverloadedError, 529, "overloaded_error", "Overloaded"),
+                           status_error(anthropic.RateLimitError, 429, "rate_limit_error", "Too many requests")]
     out = send(label_jobs(2), tmp_path, 1.0, fake, sleep=slept.append)
     # The SDK sends a create again after a timeout, which could make a second batch that no intent names. So creates
-    # go out with max_retries=0, and after a status the runner tries again itself, under a new intent.
-    assert [c["options"] for c in fake.creates] == [{"max_retries": 0}]
-    refused, sent = api_run.read_intents(tmp_path / "intents.jsonl").values()
-    assert refused["settled"] == "http 529" and "batch_id" not in refused
+    # go out with max_retries=0. A 4xx or a 529 is a refusal, so no batch was made: its intent is settled at once, and
+    # the runner tries again itself, under a new intent.
+    assert [c["options"] for c in fake.creates] == [{"max_retries": 0}] and fake.attempts == 3
+    overloaded, limited, sent = api_run.read_intents(tmp_path / "intents.jsonl").values()
+    assert (overloaded["settled"], limited["settled"]) == ("http 529", "http 429")
+    assert "batch_id" not in overloaded and "batch_id" not in limited
     assert sent["batch_id"] == fake.creates[0]["id"] and sent["settled"] == "results"
-    assert slept == [2, 60] and out["unfinished"] == []
+    assert slept == [2, 4, 60] and out["unfinished"] == []
     # A status that trying again cannot help stops the run, settled; the message has the status and the API's
     # message, never the request's headers.
     key = "sk-ant-api03-in-a-header-0123456789"
@@ -508,6 +652,24 @@ def test_a_line_with_nothing_left_still_collects_its_batches():
         run("check2-opus", fake)
     # The job with a batch out can still collect it. It sends nothing new, and collecting frees what the reserve held.
     out = run("check1-opus", fake)
+    assert len(fake.creates) == 1 and out["unfinished"] == [] and out["cost"] == pytest.approx(2 * spent_on((1000, 100), OPUS))
+    assert out["line_left"] == pytest.approx(5 - rest - 2 * spent_on((1000, 100), OPUS))
+
+
+def test_a_line_with_nothing_left_still_resolves_its_open_creates():
+    make_job("check1-opus", line=7, model=OPUS, n=2)
+    fake = FakeClient(tokens=1_000_000, usage=(1000, 100))
+    fake.lose_answers.append(lost())                         # the batch is made, and its answer lost
+    with pytest.raises(anthropic_run.ApiError):
+        run("check1-opus", fake)
+    other = make_job("check2-opus", line=7, model=OPUS, n=1)
+    rest = budget.remaining(7) - 0.0005
+    (other / "log.jsonl").write_text(json.dumps({"id": "P0001", "try": 1, "ok": True, "why": "", "cost": rest, "usage": None,
+                                                 "model": OPUS, "request": "r1", "at": "2026-12-01T07:30:00+00:00"}) + "\n")
+    with pytest.raises(budget.OverBudget, match="check1-opus"):
+        run("check2-opus", fake)
+    # The job whose create is open can still find its batch and collect it, sending nothing new.
+    out = run("check1-opus", fake, at=PEAK + timedelta(minutes=2))
     assert len(fake.creates) == 1 and out["unfinished"] == [] and out["cost"] == pytest.approx(2 * spent_on((1000, 100), OPUS))
     assert out["line_left"] == pytest.approx(5 - rest - 2 * spent_on((1000, 100), OPUS))
 

@@ -29,7 +29,7 @@ import urllib.error
 import urllib.request
 import uuid
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
 from datetime import datetime, timezone
 from pathlib import Path
 from threading import Event, Lock
@@ -75,6 +75,11 @@ def api_key() -> str:
         return found.stdout.strip()
     raise ValueError("no DeepSeek API key: set DEEPSEEK_API_KEY, or store it with "
                      f"security add-generic-password -a chat-classifier -s {KEYCHAIN_SERVICE} -w KEY")
+
+
+def key_source() -> str:
+    """Where api_key() takes the key from, for a run to say before it sends: never the key itself."""
+    return "from $DEEPSEEK_API_KEY" if os.environ.get("DEEPSEEK_API_KEY", "").strip() else "from the Keychain"
 
 
 def payload(paste: str, kind: str, model: str = MODEL, thinking: bool = False) -> dict:
@@ -205,12 +210,12 @@ def send_all(jobs: list[dict], out_dir: Path, budget: float, model: str = MODEL,
         # tokenizer, and a WildChat paste can hold CJK text or emoji. 64 more for what wraps the message.
         tokens_in = len(job["paste"].encode("utf-8")) + 64
         while not finished(tries.get(job_id, [])):
-            if stop.is_set():
-                unfinished.append(job_id)
-                return
             n = len(tries.get(job_id, [])) + 1
             response = None
             for attempt in range(ATTEMPTS):
+                if stop.is_set():          # a fatal error or an interrupt elsewhere: no new attempt
+                    unfinished.append(job_id)
+                    return
                 when = now()
                 reserve = cost({"prompt_cache_miss_tokens": tokens_in, "completion_tokens": body["max_tokens"]}, when, model)
                 request = uuid.uuid4().hex
@@ -256,8 +261,28 @@ def send_all(jobs: list[dict], out_dir: Path, budget: float, model: str = MODEL,
                 with log_path.open("a", encoding="utf-8") as log:
                     log.write(json.dumps(entry) + "\n")
 
+    def guarded(job: dict) -> None:
+        # An exception in a worker (an interrupt raised during its send included) sets stop in that worker, before it
+        # can take the next job, so no worker starts a request after the run has failed.
+        try:
+            one(job)
+        except BaseException:
+            stop.set()
+            raise
+
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        list(pool.map(one, [job for job in jobs if not finished(tries.get(job["id"], []))]))
+        futures = [pool.submit(guarded, job) for job in jobs if not finished(tries.get(job["id"], []))]
+        try:
+            done, _ = wait(futures, return_when=FIRST_EXCEPTION)
+            for future in done:
+                if future.exception() is not None:
+                    raise future.exception()
+        except BaseException:
+            # The same for an interrupt here (Ctrl-C lands in this thread), before the pool waits for the workers in
+            # flight: they finish the request they are on and start no other. So nothing goes out after the caller
+            # lets go of the line's lock.
+            stop.set()
+            raise
     if fatal:
         raise fatal[0]
     order = {job["id"]: k for k, job in enumerate(jobs)}

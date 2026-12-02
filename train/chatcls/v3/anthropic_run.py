@@ -8,8 +8,11 @@ check does not pass goes once more (api_run.TRIES). Money works the same way too
 case: its input tokens as count_tokens counts them (kept in tokens.json), padded by 5% and 16, and max_tokens out. A
 run never lets what it has spent plus what it has reserved pass its budget. One batch is out at a time. Its intent,
 with its reserve, goes to intents.jsonl before the batch is created, its batch id right after, and "settled" once
-every result is logged. A batch whose results were not all logged, or whose create got no answer, stays counted at
-its reserve, and the next run first collects what earlier runs left out (v3/jobs.py reads the ledger).
+every result is logged. A create refused with a 4xx or a 529 made no batch, so its intent is settled at once. Any
+other status, or no answer, may have made one: the intent stays open at its reserve, the run stops, and the next run
+looks for that batch among the account's (fix round 1 ruling, 2026-12-02). A batch whose results were not all logged
+stays counted at its reserve too, and the next run first collects what earlier runs left (v3/jobs.py reads the
+ledger).
 
 Only WildChat chats, public search queries and synthetic chats go in a paste. The key comes from $ANTHROPIC_API_KEY or
 the Keychain and goes to the client alone: never to a file, a log or an error message.
@@ -23,8 +26,9 @@ import os
 import re
 import subprocess
 import uuid
+from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterable
 
 from chatcls import api_run, store
 
@@ -56,6 +60,11 @@ _PASTE_ID = re.compile("[A-Za-z0-9_-]+")
 _CUSTOM_ID_PARTS = re.compile("(?P<id>.+)-t(?P<try>[0-9]+)")
 _USAGE = ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
 _RETRYABLE = (408, 409, 429)               # 4xx statuses that can pass; any other 4xx is fatal
+# An open create (no batch id, not settled) is looked for among the account's batches: one made within WINDOW after
+# its intent, with as many requests (fix round 1 ruling). The window starts CLOCK_SKEW before the intent, in case this
+# machine's clock runs ahead of Anthropic's: a batch the window missed would be settled as not created, though billed.
+WINDOW = timedelta(minutes=10)
+CLOCK_SKEW = timedelta(seconds=60)
 
 
 class ApiError(Exception):
@@ -65,6 +74,15 @@ class ApiError(Exception):
     def __init__(self, status: int | None, message: str, fatal: bool):
         super().__init__(f"Anthropic API error {status if status is not None else '(no response)'}: {message}")
         self.status, self.fatal = status, fatal
+
+
+class IncompleteBatch(Exception):
+    """A batch ended without a result for every paste: it stays open at its whole reserve until a person looks."""
+
+
+class OpenCreate(Exception):
+    """A create that may have made a batch cannot be matched to one yet, or not to one alone: run again later, or a
+    person settles it by hand."""
 
 
 def api_key() -> str:
@@ -82,6 +100,11 @@ def api_key() -> str:
     raise ValueError("no Anthropic API key: set ANTHROPIC_API_KEY, or store it in the Keychain with "
                      f"security add-generic-password -a {KEYCHAIN_ACCOUNT} -s {KEYCHAIN_SERVICE} -w "
                      "(with -w last, it asks for the key, which then stays out of the shell's history)")
+
+
+def key_source() -> str:
+    """Where api_key() takes the key from, for a run to say before it sends: never the key itself."""
+    return "from $ANTHROPIC_API_KEY" if os.environ.get("ANTHROPIC_API_KEY", "").strip() else "from the Keychain"
 
 
 def make_client(key: str):
@@ -146,17 +169,21 @@ def check_paste_id(paste_id: str) -> None:
 
 
 def send_batches(jobs: list[dict], out_dir: Path, budget: float, model: str, *, client, now: Callable, sleep: Callable,
-                 poll_seconds: int = 60) -> dict:
-    """Send each job {"id", "paste", "kind", "check"} that is not finished, in batches, within `budget` dollars:
-    first collect every batch an earlier run left out, then, one batch at a time, take in job order the pastes still
-    to send whose worst cases fit what the budget has left, at most MAX_REQUESTS, and wait for the batch to end
-    (retrieve every poll_seconds). Results are matched to pastes by custom_id, never by position, and each result
-    uses a try.
+                 poll_seconds: int = 60, claimed: Iterable[str] = ()) -> dict:
+    """Send each job {"id", "paste", "kind", "check"} that is not finished, in batches, within `budget` dollars.
+
+    First, what earlier runs left: each batch out is collected (retrieve until it ends, log the results not logged
+    yet, settle), and each open create is looked for among the account's batches (resolve). Then, one batch at a time,
+    the pastes still to send whose worst cases fit what the budget has left, in job order, at most MAX_REQUESTS, go in
+    one batch, and the run waits for it to end (retrieve every poll_seconds). Results are matched to pastes by
+    custom_id, never by position, and each result uses a try. `claimed`: the batch ids other jobs' intents name, which
+    are never taken for this job's.
 
     Returns {"cost", "unfinished", "tries"}, as send_all does; cost counts the results this run logged, those of
-    collected batches included. Raises ApiError when a create fails with a status retrying cannot help, when it
-    gets no answer (its batch may exist, so its reserve stays counted), and, fatal, when a result is an
-    invalid_request error, after its batch's results are logged.
+    batches it collected included. Raises ApiError when a create may have made a batch (a status other than a 4xx or
+    529, or no answer) or was refused in a way retrying cannot help, and, fatal, when a result is an invalid_request
+    error, after its batch's results are logged; IncompleteBatch when a batch ends without a result for every paste;
+    OpenCreate when an open create cannot be matched to one batch yet.
     """
     import anthropic
 
@@ -174,8 +201,9 @@ def send_batches(jobs: list[dict], out_dir: Path, budget: float, model: str, *, 
     log_path, intents_path, tokens_path = out_dir / "log.jsonl", out_dir / "intents.jsonl", out_dir / "tokens.json"
     tries = api_run.read_log(log_path)
     counts, recounted = _read_tokens(tokens_path), []
-    # spent: the results this run logged; held: the reserves of this run's batches that did not settle.
-    money = {"spent": 0.0, "held": 0.0}
+    intents = api_run.read_intents(intents_path)
+    claimed = set(claimed) | {intent["batch_id"] for intent in intents.values() if "batch_id" in intent}
+    money = {"spent": 0.0}                 # the results this run logged
 
     def stamp() -> str:
         return now().isoformat(timespec="seconds")
@@ -186,13 +214,14 @@ def send_batches(jobs: list[dict], out_dir: Path, budget: float, model: str, *, 
         except (anthropic.APIStatusError, anthropic.APIConnectionError) as error:
             raise _api_error(error) from None
 
-    def results(batch_id: str):
+    def iterate(method, *args, **kwargs):
+        # A results file or a list of batches arrives as it is read, so its errors come during the loop.
         try:
-            yield from client.messages.batches.results(batch_id)
+            yield from method(*args, **kwargs)
         except (anthropic.APIStatusError, anthropic.APIConnectionError) as error:
             raise _api_error(error) from None
 
-    def log(paste_id: str, n: int, request: str, batch_id: str | None, outcome: dict, ok: bool, why: str, spent: float) -> None:
+    def log(paste_id: str, n: int, request: str, batch_id: str, outcome: dict, ok: bool, why: str, spent: float) -> None:
         (out_dir / f"{paste_id}.{n}.txt").write_text(outcome["text"], encoding="utf-8")
         entry = {"id": paste_id, "try": n, "ok": ok, "why": why, "cost": spent, "usage": outcome["usage"],
                  "model": outcome["model"], "request": request, "at": stamp(), "stop_reason": outcome["stop_reason"],
@@ -204,23 +233,30 @@ def send_batches(jobs: list[dict], out_dir: Path, budget: float, model: str, *, 
     def logged(request: str) -> set[str]:
         return {entry["id"] for entries in tries.values() for entry in entries if entry.get("request") == request}
 
+    def next_custom_id(paste_id: str) -> str:
+        # A paste in a batch that is out has no try logged since the batch was made, so this is the custom_id it holds.
+        return custom_id(paste_id, len(tries.get(paste_id, [])) + 1)
+
     def wait(batch):
         while batch.processing_status != "ended":
             sleep(poll_seconds)
             batch = call(client.messages.batches.retrieve, batch.id)
         return batch
 
-    def collect(request: str, ids: list[str], batch_id: str) -> tuple[bool, list[str]]:
-        """Log the batch's results not logged yet; settle the intent once every paste of it has its result logged.
-        Returns whether it settled, and the invalid_request errors."""
+    def collect(request: str, ids: list[str], batch_id: str, lines=None) -> None:
+        """Log the batch's results not logged yet, and settle its intent once every paste of it has its result logged.
+        Then raise ApiError (fatal) for an invalid_request result, and IncompleteBatch for a paste this run can check
+        whose result never came."""
         done, invalid = logged(request), []
-        for line in results(batch_id):
+        for line in iterate(client.messages.batches.results, batch_id) if lines is None else lines:
             match = _CUSTOM_ID_PARTS.fullmatch(line.custom_id or "")
             if match is None or match["id"] not in ids or match["id"] in done or match["id"] not in by_id:
                 continue                   # a paste this run cannot check stays for a run that has it
             paste_id, n = match["id"], int(match["try"])
             outcome = _outcome(line.result)
             if outcome["usage"] is None:
+                # Errored, canceled and expired requests cost nothing: Anthropic's batch docs say of them "You aren't
+                # billed for these requests" (checked 2026-12-02).
                 ok, why, spent = False, outcome["why"], 0.0
             else:
                 ok, why, _ = by_id[paste_id]["check"](outcome["text"])
@@ -229,15 +265,58 @@ def send_batches(jobs: list[dict], out_dir: Path, budget: float, model: str, *, 
                 invalid.append(f"{paste_id}: {outcome['message']}")
             log(paste_id, n, request, batch_id, outcome, ok, why, spent)
             done.add(paste_id)
-        settled = set(ids) <= done
-        if settled:
+        if set(ids) <= done:
             api_run.append_jsonl(intents_path, {"request": request, "settled": "results"})
-        return settled, invalid
-
-    def refuse_invalid(invalid: list[str]) -> None:
         if invalid:
             raise ApiError(400, f"the API refused {len(invalid)} of the batch's requests as invalid, which retrying "
                                 f"cannot help; the first: {invalid[0]}", fatal=True)
+        missing = [next_custom_id(paste_id) for paste_id in ids if paste_id not in done and paste_id in by_id]
+        if missing:
+            raise IncompleteBatch(
+                f"batch {batch_id} ended without a result for {_some(missing)}. Its intent {request} stays open, so its "
+                "whole reserve stays counted, and those pastes are not sent again. Check the batch in the Console; if "
+                "those results will not come, and once you know what they cost, append "
+                f"{json.dumps({'request': request, 'settled': 'by hand'})} to {intents_path}.")
+
+    def resolve(request: str, intent: dict) -> None:
+        """An open create: find the batch it made among the account's (newest first) and collect it, or settle the
+        intent as not created, or stop when neither can be told yet, or not by the rule alone."""
+        at, size = datetime.fromisoformat(intent["at"]), len(intent["ids"])
+        found, late = [], []
+        for listed in iterate(client.messages.batches.list, limit=100):
+            if listed.created_at < at - CLOCK_SKEW:
+                break
+            if listed.id in claimed or _requests(listed) != size:
+                continue
+            (found if listed.created_at <= at + WINDOW else late).append(listed)
+        what = f"the create of intent {request} ({size} requests, at {intent['at']}) got no answer"
+        attach, settle = {"request": request, "batch_id": "<its id>"}, {"request": request, "settled": "not created"}
+        lines_to_add = (f"Look at the account's batches in the Console. If one holds this intent's requests (custom ids "
+                        f"like {next_custom_id(intent['ids'][0])}), append {json.dumps(attach)} to {intents_path}; if "
+                        f"none does, append {json.dumps(settle)}. Then run again.")
+        if not found and not late:
+            if now() - at > WINDOW:
+                api_run.append_jsonl(intents_path, {"request": request, "settled": "not created"})
+                return
+            raise OpenCreate(f"{what}, and no batch of its size has shown up among the account's batches yet. Run again "
+                             f"after {(at + WINDOW).isoformat(timespec='seconds')}: a batch that has shown up by then is "
+                             "collected, and if none has, the intent is settled as not created.")
+        if len(found) == 1 and not late:
+            batch = wait(found[0])
+            lines = list(iterate(client.messages.batches.results, batch.id))
+            if lines and {line.custom_id for line in lines} <= {next_custom_id(paste_id) for paste_id in intent["ids"]}:
+                api_run.append_jsonl(intents_path, {"request": request, "batch_id": batch.id})
+                claimed.add(batch.id)
+                collect(request, intent["ids"], batch.id, lines)
+                return
+            other = lines[0].custom_id if lines else "none"
+            raise OpenCreate(f"{what}. Batch {batch.id} was made within {_minutes(WINDOW)} of it with as many requests, "
+                             f"but holds other requests (custom ids like {other}), so it was not taken for this "
+                             f"intent's. {lines_to_add}")
+        candidates = ", ".join(f"{listed.id} (made {listed.created_at.isoformat(timespec='seconds')})"
+                               for listed in found + late)
+        raise OpenCreate(f"{what}, and the batch it made cannot be told by the rule alone (one made within "
+                         f"{_minutes(WINDOW)} of it with as many requests, and no other): {candidates}. {lines_to_add}")
 
     def count(job: dict) -> int:
         sha256 = hashlib.sha256(job["paste"].encode("utf-8")).hexdigest()
@@ -260,10 +339,13 @@ def send_batches(jobs: list[dict], out_dir: Path, budget: float, model: str, *, 
             recounted.clear()
 
     def create(requests: list[dict], ids: list[str], reserve: float):
-        # The SDK would send a create again after a timeout, which could make a second batch that no intent names
-        # and no reserve covers. So no SDK retries here: after a status the batch was not made, and this loop tries
-        # again under a new intent; after no answer, it may exist, and the run stops.
+        # The SDK would send a create again after a timeout, which could make a second batch that no intent names and
+        # no reserve covers. So no SDK retries here. A 4xx or a 529 is a refusal: no batch was made, so the intent is
+        # settled and this loop tries again under a new one. A server or a gateway can fail after the batch was made,
+        # and no answer says nothing, so after any other status, or none, the intent stays open and the run stops.
         creator = client.with_options(max_retries=0)
+        may_exist = (f"The batch may have been created, so its intent stays open with its reserve of ${reserve:.4f} "
+                     "on the line, and the next run looks for it among the account's batches.")
         for attempt in range(api_run.ATTEMPTS):
             request = uuid.uuid4().hex
             api_run.append_jsonl(intents_path, {"request": request, "kind": "batch", "ids": ids, "reserve": reserve,
@@ -271,6 +353,8 @@ def send_batches(jobs: list[dict], out_dir: Path, budget: float, model: str, *, 
             try:
                 created = creator.messages.batches.create(requests=requests)
             except anthropic.APIStatusError as error:
+                if not (400 <= error.status_code < 500 or error.status_code == 529):
+                    raise ApiError(error.status_code, f"{_api_message(error)}. {may_exist}", fatal=False) from None
                 api_run.append_jsonl(intents_path, {"request": request, "settled": f"http {error.status_code}"})
                 failure = _api_error(error)
                 if failure.fatal or attempt == api_run.ATTEMPTS - 1:
@@ -278,28 +362,19 @@ def send_batches(jobs: list[dict], out_dir: Path, budget: float, model: str, *, 
                 sleep(min(60, 2 ** attempt * 2))
                 continue
             except anthropic.APIConnectionError as error:
-                raise ApiError(None, f"{error.message} The batch may have been created, so its reserve of "
-                                     f"${reserve:.4f} stays counted on its line, and the next run gives each of its "
-                                     f"{len(ids)} pastes a failed try.", fatal=False) from None
+                raise ApiError(None, f"{error.message} {may_exist}", fatal=False) from None
             api_run.append_jsonl(intents_path, {"request": request, "batch_id": created.id})
+            claimed.add(created.id)
             return request, created
 
-    # First, what earlier runs left out.
-    invalid: list[str] = []
-    for request, intent in api_run.read_intents(intents_path).items():
+    # First, what earlier runs left.
+    for request, intent in intents.items():
         if intent["kind"] != "batch" or "settled" in intent:
             continue
         if "batch_id" in intent:
-            batch = wait(call(client.messages.batches.retrieve, intent["batch_id"]))
-            invalid += collect(request, intent["ids"], batch.id)[1]
-            continue
-        # Its create got no answer: the batch may exist and be billed, so its reserve stays counted, and each of its
-        # pastes takes a failed try, once.
-        done = logged(request)
-        for paste_id in intent["ids"]:
-            if paste_id not in done:
-                log(paste_id, len(tries.get(paste_id, [])) + 1, request, None, _NO_RESULT, False, "orphaned", 0.0)
-    refuse_invalid(invalid)
+            collect(request, intent["ids"], wait(call(client.messages.batches.retrieve, intent["batch_id"])).id)
+        else:
+            resolve(request, intent)
 
     while True:
         chosen, reserve = [], 0.0
@@ -308,7 +383,7 @@ def send_batches(jobs: list[dict], out_dir: Path, budget: float, model: str, *, 
                 break
             if api_run.finished(tries.get(job["id"], [])):
                 continue
-            used = money["spent"] + money["held"] + reserve
+            used = money["spent"] + reserve
             if used + worst_case(model, job["kind"], 0) > budget:
                 continue                   # not even an empty paste fits: no need to count this one
             worst = worst_case(model, job["kind"], count(job))
@@ -322,12 +397,19 @@ def send_batches(jobs: list[dict], out_dir: Path, budget: float, model: str, *, 
         requests = [{"custom_id": custom_id(job["id"], n), "params": request_params(model, job["kind"], job["paste"])}
                     for job, n in chosen]
         request, batch = create(requests, ids, reserve)
-        settled, invalid = collect(request, ids, wait(batch).id)
-        if not settled:
-            money["held"] += reserve       # results missing: the ledger keeps the reserve, and so does this run
-        refuse_invalid(invalid)
+        collect(request, ids, wait(batch).id)
     unfinished = [job["id"] for job in jobs if not api_run.finished(tries.get(job["id"], []))]
     return {"cost": money["spent"], "unfinished": unfinished, "tries": tries}
+
+
+def _requests(batch) -> int:
+    """How many requests a batch holds: its counts add up to that at every stage."""
+    counts = batch.request_counts
+    return counts.processing + counts.succeeded + counts.errored + counts.canceled + counts.expired
+
+
+def _some(ids: list[str], k: int = 5) -> str:
+    return ", ".join(ids[:k]) + (f" and {len(ids) - k} more" if len(ids) > k else "")
 
 
 _NO_RESULT = {"text": "", "usage": None, "model": None, "stop_reason": None}
@@ -361,9 +443,17 @@ def _api_error(error) -> ApiError:
 
     if isinstance(error, anthropic.APIStatusError):
         status = error.status_code
-        return ApiError(status, error.api_message or error.type or "the response gave no message",
-                        fatal=400 <= status < 500 and status not in _RETRYABLE)
+        return ApiError(status, _api_message(error), fatal=400 <= status < 500 and status not in _RETRYABLE)
     return ApiError(None, error.message, fatal=False)
+
+
+def _api_message(error) -> str:
+    """The API's own message in an SDK status error (from the response body), never the request or its headers."""
+    return error.api_message or error.type or "the response gave no message"
+
+
+def _minutes(span: timedelta) -> str:
+    return f"{span.total_seconds() / 60:g} minutes"
 
 
 def _read_tokens(path: Path) -> dict:

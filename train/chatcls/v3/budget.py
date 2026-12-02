@@ -88,7 +88,8 @@ def _over_budget(line: int, left: float) -> str:
 @contextmanager
 def line_lock(line: int) -> Iterator[Path]:
     """Hold the line: create data/v3/locks/line-<n>.lock, which no other run can create while it exists, and remove
-    it when the block ends, however it ends. Raises LineBusy if the file is there already."""
+    it when the block ends, however it ends, if it is still the file this run created: should a person delete it
+    mid-run and another run take the line, that run's lock stays. Raises LineBusy if the file is there already."""
     _check(line)
     path = store.data_dir() / "v3" / "locks" / f"line-{line}.lock"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -101,9 +102,15 @@ def line_lock(line: int) -> Iterator[Path]:
             holder = ""
         raise LineBusy(f"line {line} is busy: {path} exists{f' ({holder})' if holder else ''}, so another run is "
                        f"spending from it. If no run is going (one crashed), delete {path} and run again.") from None
+    own = os.fstat(fd)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(f"process {os.getpid()}, since {datetime.now(timezone.utc).isoformat(timespec='seconds')}\n")
         yield path
     finally:
-        path.unlink(missing_ok=True)
+        try:
+            there = os.stat(path)
+        except FileNotFoundError:
+            there = None
+        if there is not None and (there.st_dev, there.st_ino) == (own.st_dev, own.st_ino):
+            path.unlink(missing_ok=True)
