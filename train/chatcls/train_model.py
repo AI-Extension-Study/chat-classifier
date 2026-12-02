@@ -1,5 +1,5 @@
-"""Training v1: the split of the training pools, one logistic regression head per classifier, the learning curve, the
-choice of base, and the model file.
+"""Training v2: the split of the training pools, one logistic regression head per classifier with its scaling and C, the
+learning curve, the choice of base, one rebalancing shift per head with its dev check, and the model file.
 
 The items are the training pools' items with a first label (the reference labels, not is_repeat), less the ids that
 workflow.set_aside() lists for their pool and the items of the cells it lists for cells-train. The test pools are
@@ -13,6 +13,15 @@ standardized only the two scalars, so the L2 penalty treated the small embedding
 from them; "all" standardizes every column. A head is fitted on its scaled rows and its scaling is folded into W and b
 (Scaling.fold), so the model file and its reader stay as they are. Every candidate base is scored that way, the choice
 follows choose_base's rule, and build refits the chosen base's heads on train plus dev and writes the model file.
+
+Taking each message's most likely label over-uses the common labels (v1: 42.3% writing on real-test's WildChat
+messages, against 33.9% in the reference labels). So each head gets a shift d added to its intercepts, the same for
+every chat, that brings the shares of its most likely labels on WildChat items to their reference shares
+(rebalance.py). d is fitted on out-of-fold logits, so that no logit comes from a head that saw its item's user or cell,
+and on WildChat rows alone, since real chats are what the model will label; the platform never enters the model. The
+dev check (rebalance_check) fits d within the training split and reports what it does on dev. run stops before writing
+when d lowers dev mean kappa by more than KAPPA_DROP, or when a shift leaves a share more than SHIFT_MAX_RESIDUAL from
+its target. The file's intercepts are the folded b plus d fitted over train plus dev, so its format does not change.
 """
 
 import hashlib
@@ -24,13 +33,14 @@ from typing import Sequence
 
 import numpy as np
 
-from chatcls import embed, features, model_file, store, wildchat, workflow
+from chatcls import embed, features, model_file, rebalance, store, wildchat, workflow
 from chatcls.embed import Base
 from chatcls.features import SCALARS
 from chatcls.gen_replies import cell_id_of
 from chatcls.items import Item
 from chatcls.stats import cohen_kappa
 from chatcls.store import LabelRecord
+from chatcls.taxonomy import PLATFORMS
 
 TRAIN_POOLS = ("real-train", "synthetic-train")
 SEED = 20261201
@@ -48,6 +58,12 @@ STOP_GAIN = 0.01
 BASE_MARGIN = 0.01
 MAX_BYTES = 10_000_000       # the spec's budget for the model file
 MIN_STD = 1e-9               # a column whose training std is below this is only centred
+FOLDS = 5                    # the out-of-fold split behind each shift
+# The dev check's stop rule: the shift may lower dev mean kappa (the mean over the two heads) by at most this much.
+KAPPA_DROP = 0.02
+# The most a shift may leave any WildChat share from its target. The bar's share rule is +-3 points, and a shift that
+# stops short of its target does not do its job.
+SHIFT_MAX_RESIDUAL = 0.01
 HEADS = model_file.CLASSIFIERS
 
 
@@ -338,6 +354,114 @@ def choose_base(train: list[Item], dev: list[Item], first: dict[str, LabelRecord
     return {"candidates": scored, "dropped": dropped, "best": best.name, "pick": min(close, key=lambda c: c.bytes).name}
 
 
+# The shift
+
+def out_of_fold_logits(raw: np.ndarray, y: Sequence[str], units: Sequence, labels: Sequence[str], kind: str, C: float,
+                       folds: int = FOLDS, seed: int = SEED) -> np.ndarray:
+    """Each row's logits [n, k] from a head that did not see the row's unit (_unit: a WildChat item's user, a synthetic
+    item's cell). A head is more confident on the rows it was fitted on than on a new chat, so a shift fitted on those
+    logits would correct too little.
+
+    The distinct units are sorted, shuffled with one seeded draw, and dealt to the folds in turn. Each fold's rows get
+    the logits of a head fitted at C on the other folds' rows, scaled with scaling_of(those rows, kind), as
+    _best_config scales a head's training rows.
+    """
+    dealt = sorted(set(units))
+    random.Random(f"{seed}:folds").shuffle(dealt)
+    fold_of = {unit: i % folds for i, unit in enumerate(dealt)}
+    fold = np.array([fold_of[unit] for unit in units])
+    Z = np.full((len(raw), len(labels)), np.nan)
+    for f in range(folds):
+        held, rest = fold == f, fold != f
+        scaling = scaling_of(raw[rest], kind)
+        W, b = fit_head(scaling.apply(raw[rest]), [y[i] for i in np.flatnonzero(rest)], labels, C)
+        Z[held] = scaling.apply(raw[held]) @ W.T + b
+    return Z
+
+
+def wildchat_shift(raw: np.ndarray, y: Sequence[str], items: Sequence[Item], labels: Sequence[str], kind: str,
+                   C: float, fitting_set: str = "the items given") -> tuple[np.ndarray, float]:
+    """One head's shift d [k] and its residual (rebalance.fit_shift): the search runs on the out-of-fold logits of the
+    WildChat items among items, aimed at those items' reference shares.
+
+    The heads behind the logits are fitted on all the items, synthetic ones included, as the model is; the search sees
+    WildChat's rows and shares alone, since real chats are what the model will label. Raises ValueError when no
+    WildChat item among items has a label, naming the label and fitting_set (the items' name, such as "the training
+    split"): the search cannot aim at a share of 0, since it takes the target's log.
+    """
+    labels = list(labels)
+    real = [i for i, item in enumerate(items) if item.source == "wildchat"]
+    found = {y[i] for i in real}
+    missing = [label for label in labels if label not in found]
+    if missing:
+        raise ValueError(f"no WildChat item in {fitting_set} is labelled {', '.join(missing)}, and the shift cannot "
+                         "aim at a share of 0")
+    Z = out_of_fold_logits(raw, y, [_unit(item) for item in items], labels, kind, C)
+    target = rebalance.label_shares(np.array([labels.index(y[i]) for i in real]), len(labels))
+    return rebalance.fit_shift(Z[real], target)
+
+
+def _checked_shift(head: str, raw: np.ndarray, y: Sequence[str], items: Sequence[Item], kind: str, C: float,
+                   fitting_set: str) -> tuple[np.ndarray, float]:
+    """wildchat_shift for head, raising ValueError when its residual is above SHIFT_MAX_RESIDUAL, so that the run
+    stops before anything is written."""
+    d, residual = wildchat_shift(raw, y, items, HEADS[head], kind, C, fitting_set=fitting_set)
+    # 1e-9 so that a residual of exactly SHIFT_MAX_RESIDUAL counts as within it, whatever its float rounding.
+    if residual > SHIFT_MAX_RESIDUAL + 1e-9:
+        raise ValueError(f"the {head.replace('_', ' ')} shift fitted on {fitting_set} leaves a WildChat share "
+                         f"{residual * 100:.2f} points from its target, more than the {SHIFT_MAX_RESIDUAL * 100:g} "
+                         "allowed, so nothing is written")
+    return d, residual
+
+
+def rebalance_check(candidate: Candidate) -> dict:
+    """What the shift does on dev, before anything is written.
+
+    For each head: its chosen scaling and C fitted on the training split, and its shift fitted on the training split
+    alone (out-of-fold, through _checked_shift), so that dev items only take the report. On dev, without the shift and
+    with it: kappa, and each label's share error (its share among the model's labels less its share among the
+    reference labels) on the WildChat items and on each platform's synthetic items.
+
+    Returns {"heads": {head: {"d", "residual", "kappa": (without, with), "share_errors": {group: (without, with)}}},
+    "mean_kappa": (without, with), "kappa_drop", "stop"}, where a group is "wildchat" or a platform and each side of
+    its share errors maps each label to its error. kappa_drop is dev mean kappa without the shift less dev mean kappa
+    with it, and stop says it is above KAPPA_DROP. Raises ValueError for a dev split with no item in a group.
+    """
+    p = candidate.prepared
+    real = np.array([item.source == "wildchat" for item in p.dev_items], dtype=bool)
+    groups = {"wildchat": real, **{platform: np.array([item.source == "synthetic" and item.platform == platform
+                                                       for item in p.dev_items], dtype=bool) for platform in PLATFORMS}}
+    empty = ["WildChat" if group == "wildchat" else f"synthetic {group}" for group, mask in groups.items()
+             if not mask.any()]
+    if empty:
+        raise ValueError(f"the dev split has no {' or '.join(empty)} items, so the dev check has no shares to report "
+                         "there")
+    heads = {}
+    for head, labels in HEADS.items():
+        kind, C = candidate.scaling[head], candidate.C[head]
+        scaling = scaling_of(p.raw_train, kind)
+        W, b = fit_head(scaling.apply(p.raw_train), p.ytr[head], labels, C)
+        d, residual = _checked_shift(head, p.raw_train, p.ytr[head], p.train_items, kind, C, "the training split")
+        Z = scaling.apply(p.raw_dev) @ W.T + b
+        reference = np.array([labels.index(label) for label in p.ydev[head]])
+        sides = (rebalance.top_labels(Z), rebalance.top_labels(Z + d))
+        errors = {group: tuple(_share_errors(side[mask], reference[mask], labels) for side in sides)
+                  for group, mask in groups.items()}
+        heads[head] = {"d": d, "residual": residual,
+                       "kappa": tuple(cohen_kappa(p.ydev[head], [labels[k] for k in side]) for side in sides),
+                       "share_errors": errors}
+    mean = tuple(sum(found["kappa"][side] for found in heads.values()) / len(heads) for side in (0, 1))
+    drop = mean[0] - mean[1]
+    # 1e-9 so that a drop of exactly KAPPA_DROP does not stop the run: 0.665 - 0.645 is 0.020000000000000018 in floats.
+    return {"heads": heads, "mean_kappa": mean, "kappa_drop": drop, "stop": drop > KAPPA_DROP + 1e-9}
+
+
+def _share_errors(predicted: np.ndarray, reference: np.ndarray, labels: Sequence[str]) -> dict[str, float]:
+    """Each label's share among predicted less its share among reference, both label indexes into labels."""
+    errors = rebalance.label_shares(predicted, len(labels)) - rebalance.label_shares(reference, len(labels))
+    return {label: float(error) for label, error in zip(labels, errors)}
+
+
 # The model file
 
 def write_version(version: int, base_name: str, **model) -> Path:
@@ -372,39 +496,58 @@ def write_version(version: int, base_name: str, **model) -> Path:
     return path
 
 
-def _refit_and_write(version: int, candidate: Candidate) -> Path:
+def _refit_and_write(version: int, candidate: Candidate) -> tuple[Path, dict]:
     """Refit each head on train plus dev at its chosen C, with those rows scaled by its chosen kind, fold the scaling
-    into W and b, and write the file through write_version. The header holds those rows' scalar stats, which every
-    kind shares."""
+    into W and b, add the head's shift to b, and write the file through write_version. The shift is fitted on train
+    plus dev's out-of-fold logits (_checked_shift), and every head's is fitted before the file is written, so a shift
+    that misses its target writes nothing. The header holds those rows' scalar stats, which every kind shares. Returns
+    the path, and {head: {"d", "residual"}}."""
     p = candidate.prepared
-    raw = np.vstack([p.raw_train, p.raw_dev])
-    heads = {}
+    raw, items = np.vstack([p.raw_train, p.raw_dev]), p.train_items + p.dev_items
+    heads, shift = {}, {}
     for head, labels in HEADS.items():
-        scaling = scaling_of(raw, candidate.scaling[head])
-        W, b = fit_head(scaling.apply(raw), p.ytr[head] + p.ydev[head], labels, candidate.C[head])
-        heads[head] = (list(labels), *scaling.fold(W, b))
+        kind, C, y = candidate.scaling[head], candidate.C[head], p.ytr[head] + p.ydev[head]
+        scaling = scaling_of(raw, kind)
+        W, b = scaling.fold(*fit_head(scaling.apply(raw), y, labels, C))
+        d, residual = _checked_shift(head, raw, y, items, kind, C, "train plus dev")
+        # d adds the same to every chat's logits, so it goes into the folded b as it is.
+        heads[head] = (list(labels), W, b + d)
+        shift[head] = {"d": d, "residual": residual}
     mean, std = scaling_of(raw, "scalars").header()
-    return write_version(version, p.base.name, tokenizer_json=p.base.tokenizer_json, q=p.q, scale=p.scale,
+    path = write_version(version, p.base.name, tokenizer_json=p.base.tokenizer_json, q=p.q, scale=p.scale,
                          scalar_mean=mean, scalar_std=std, heads=heads)
+    return path, shift
 
 
 def build(version: int, base_name: str | None = None) -> Path:
     """Split, choose the base among embed.CANDIDATES (or take base_name), refit each head on train plus dev at its
-    chosen scaling and C, and write data/models/v<version>-<base short name>.bin through write_version."""
+    chosen scaling and C with its shift, and write data/models/v<version>-<base short name>.bin through write_version.
+    Only run does the dev check."""
     train, dev, first = split()
     choice = choose_base(train, dev, first, None if base_name is None else [base_name])
-    return _refit_and_write(version, choice["candidates"][choice["pick"]])
+    return _refit_and_write(version, choice["candidates"][choice["pick"]])[0]
 
 
 def run(version: int, base_name: str | None = None) -> dict:
-    """build, and the chosen base's learning curve: what model-train prints. Returns {"train", "dev", "choice", "curve",
-    "doubling", "path", "bytes"}: the item counts, choose_base's result, the curve and last_doubling's gain, and the
-    file written with its size."""
+    """build, with the chosen base's learning curve and the dev check after it: what model-train prints. When the dev
+    check says stop, raises ValueError naming dev mean kappa without the shift and with it, and writes nothing.
+
+    Returns {"train", "dev", "choice", "curve", "doubling", "check", "shift", "path", "bytes"}: the item counts,
+    choose_base's result, the curve and last_doubling's gain, rebalance_check's result, each head's shift over train
+    plus dev with its residual, and the file written with its size.
+    """
     train, dev, first = split()
     choice = choose_base(train, dev, first, None if base_name is None else [base_name])
     picked = choice["candidates"][choice["pick"]]
     p = picked.prepared
     curve = learning_curve(p.raw_train, p.ytr, p.raw_dev, p.ydev)
-    path = _refit_and_write(version, picked)
+    check = rebalance_check(picked)
+    if check["stop"]:
+        (without, with_), heads = check["mean_kappa"], check["heads"]
+        raise ValueError(f"the shift lowers dev mean kappa from {without:.4f} to {with_:.4f}, by "
+                         f"{check['kappa_drop']:.4f}, more than the {KAPPA_DROP} it may cost, so v{version} is not "
+                         "written (" + "; ".join(f"{head.replace('_', ' ')} {found['kappa'][0]:.4f} to "
+                                                 f"{found['kappa'][1]:.4f}" for head, found in heads.items()) + ")")
+    path, shift = _refit_and_write(version, picked)
     return {"train": len(train), "dev": len(dev), "choice": choice, "curve": curve, "doubling": last_doubling(curve),
-            "path": path, "bytes": path.stat().st_size}
+            "check": check, "shift": shift, "path": path, "bytes": path.stat().st_size}

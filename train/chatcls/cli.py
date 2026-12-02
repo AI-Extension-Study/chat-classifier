@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Iterable, Iterator
 
 from chatcls import api_run, cells, evaluate, gold, relabel, rounds, store, train_model, wildchat, workflow
-from chatcls.taxonomy import REPO_ROOT, PromptChanged
+from chatcls.taxonomy import PLATFORMS, REPO_ROOT, PromptChanged
 
 # The real pools (plan, Global Constraints). One seed serves the sampling and the split.
 WILDCHAT_SEED = 20261130
@@ -316,9 +316,34 @@ def _model_train(args: argparse.Namespace) -> None:
         print(f"Last doubling, {gain['from']:,} to {gain['to']:,} items: intent {gain['gain_intent']:+.3f}, topic group "
               f"{gain['gain_topic_group']:+.3f}. By the stopping rule (more labels while a doubling gains "
               f"{train_model.STOP_GAIN} or more), {verdict}.")
+    check = out["check"]
+    for head in train_model.HEADS:
+        found = check["heads"][head]
+        errors = found["share_errors"]
+        wildchat = f"{_largest(errors['wildchat'][0], ' points')} without, {_largest(errors['wildchat'][1])} with"
+        platforms = "; ".join(f"{platform} {_largest(errors[platform][0])}, {_largest(errors[platform][1])}"
+                              for platform in PLATFORMS)
+        print(f"Dev check, {head.replace('_', ' ')}: kappa {found['kappa'][0]:.3f} without the shift, "
+              f"{found['kappa'][1]:.3f} with it; largest WildChat share error {wildchat}; synthetic, by platform, "
+              f"without and with: {platforms}.")
+    without, with_ = check["mean_kappa"]
+    print(f"Dev mean kappa {without:.3f} without the shift, {with_:.3f} with it ({with_ - without:+.4f}); the run "
+          f"stops when the shift lowers it by more than {train_model.KAPPA_DROP}.")
+    for head, labels in train_model.HEADS.items():
+        shift = out["shift"][head]
+        print(f"Shift (train plus dev), {head.replace('_', ' ')}: "
+              + ", ".join(f"{label} {d:+.2f}" for label, d in zip(labels, shift["d"]))
+              + f"; residual {shift['residual'] * 100:.2f} points.")
     # From the repo root, so that the printout goes into reports/v<N>/train.txt with no machine path in it.
     path = out["path"]
     print(f"Wrote {path.relative_to(REPO_ROOT) if path.is_relative_to(REPO_ROOT) else path}, {out['bytes']:,} bytes.")
+
+
+def _largest(errors: dict[str, float], unit: str = "") -> str:
+    """The share error of the largest size in errors (label -> error), in points, with its label: +8.4 (writing). The
+    first label in errors' order on a tie."""
+    label = max(errors, key=lambda label: abs(errors[label]))
+    return f"{errors[label] * 100:+.1f}{unit} ({label})"
 
 
 def _model_eval(args: argparse.Namespace) -> None:
