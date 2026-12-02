@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Iterable, Iterator
 
 from chatcls import api_run, cells, evaluate, gold, relabel, rounds, store, train_model, wildchat, workflow
-from chatcls.taxonomy import REPO_ROOT, PromptChanged
+from chatcls.taxonomy import PLATFORMS, REPO_ROOT, PromptChanged
 
 # The real pools (plan, Global Constraints). One seed serves the sampling and the split.
 WILDCHAT_SEED = 20261130
@@ -279,15 +279,28 @@ def _gold_compare(args: argparse.Namespace) -> None:
 
 
 def _model_train(args: argparse.Namespace) -> None:
-    out = train_model.run(args.version, args.base)
+    try:
+        out = train_model.run(args.version, args.base)
+    except train_model.Stopped as stopped:
+        # What the run computed before it stopped, the dev check included, so that train.txt keeps it; main then
+        # prints the stop as one line on stderr.
+        _print_training(stopped.partial)
+        raise
+    _print_training(out)
+
+
+def _print_training(out: dict) -> None:
+    """model-train's printout of run's result, or of a stop's partial one: the split, the bases, the pick and the curve,
+    then the dev check, the shift and the file as far as out has them."""
     choice = out["choice"]
     print(f"Split: {out['train']:,} training and {out['dev']:,} dev items (dev: {train_model.DEV_SHARE:.0%} of "
           "real-train's users and of synthetic-train's cells).")
-    print("Each base's dev kappa at its heads' C, and its model file:")
+    print("Each base's dev kappa at its heads' C and scaling (scalars: only the two scalars standardized; all: every "
+          "column), and its model file:")
     for name, c in choice["candidates"].items():
-        line = (f"  {name} at revision {c.prepared.base.revision}: intent {c.kappa['intent']:.3f} (C {c.C['intent']:g}), "
-                f"topic group {c.kappa['topic_group']:.3f} (C {c.C['topic_group']:g}), mean {c.mean_kappa:.3f}; "
-                f"{c.bytes:,} bytes")
+        line = (f"  {name} at revision {c.prepared.base.revision}: intent {c.kappa['intent']:.3f} "
+                f"(C {c.C['intent']:g}, {c.scaling['intent']}), topic group {c.kappa['topic_group']:.3f} "
+                f"(C {c.C['topic_group']:g}, {c.scaling['topic_group']}), mean {c.mean_kappa:.3f}; {c.bytes:,} bytes")
         print(line + (f"; dropped: {choice['dropped'][name]}" if name in choice["dropped"] else ""))
     pick, best = choice["pick"], choice["best"]
     if len(choice["candidates"]) == 1:
@@ -298,8 +311,10 @@ def _model_train(args: argparse.Namespace) -> None:
         why = f"a smaller file within {train_model.BASE_MARGIN} of the best mean kappa, {best}'s."
     print(f"Picked {pick}: {why}")
     picked = choice["candidates"][pick]
-    print(f"C: intent {picked.C['intent']:g}, topic group {picked.C['topic_group']:g}.")
-    print(f"Learning curve of {pick} (dev kappa, trained on a seeded random subset, each head at its best C there):")
+    print(f"C and scaling: intent {picked.C['intent']:g} {picked.scaling['intent']}, "
+          f"topic group {picked.C['topic_group']:g} {picked.scaling['topic_group']}.")
+    print(f"Learning curve of {pick} (dev kappa, trained on a seeded random subset, each head at its best C and "
+          "scaling there):")
     for point in out["curve"]:
         size = f"{point['n']:,}" + (" (all)" if point is out["curve"][-1] else "")
         print(f"  {size}: intent {point['kappa_intent']:.3f}, topic group {point['kappa_topic_group']:.3f}")
@@ -313,9 +328,45 @@ def _model_train(args: argparse.Namespace) -> None:
         print(f"Last doubling, {gain['from']:,} to {gain['to']:,} items: intent {gain['gain_intent']:+.3f}, topic group "
               f"{gain['gain_topic_group']:+.3f}. By the stopping rule (more labels while a doubling gains "
               f"{train_model.STOP_GAIN} or more), {verdict}.")
-    # From the repo root, so that the printout goes into reports/v<N>/train.txt with no machine path in it.
-    path = out["path"]
-    print(f"Wrote {path.relative_to(REPO_ROOT) if path.is_relative_to(REPO_ROOT) else path}, {out['bytes']:,} bytes.")
+    if "check" in out:
+        check = out["check"]
+        for head in train_model.HEADS:
+            found = check["heads"][head]
+            errors = found["share_errors"]
+            on_wildchat = (f"{_largest(errors['wildchat'][0], ' points')} without, "
+                           f"{_largest(errors['wildchat'][1])} with")
+            platforms = "; ".join(f"{platform} {_largest(errors[platform][0])}, {_largest(errors[platform][1])}"
+                                  for platform in PLATFORMS)
+            print(f"Dev check, {head.replace('_', ' ')}: kappa {found['kappa'][0]:.3f} without the shift, "
+                  f"{found['kappa'][1]:.3f} with it; largest WildChat share error {on_wildchat}; synthetic, by "
+                  f"platform, without and with: {platforms}.")
+        without, with_ = check["mean_kappa"]
+        print(f"Dev mean kappa {without:.3f} without the shift, {with_:.3f} with it ({_signed(with_ - without, 4)}); "
+              f"the run stops when the shift lowers it by more than {train_model.KAPPA_DROP}.")
+    if "shift" in out:
+        for head, labels in train_model.HEADS.items():
+            shift = out["shift"][head]
+            print(f"Shift (train plus dev), {head.replace('_', ' ')}: "
+                  + ", ".join(f"{label} {_signed(d, 2)}" for label, d in zip(labels, shift["d"]))
+                  + f"; residual {shift['residual'] * 100:.2f} points.")
+    if "path" in out:
+        # From the repo root, so that the printout goes into reports/v<N>/train.txt with no machine path in it.
+        path = out["path"]
+        print(f"Wrote {path.relative_to(REPO_ROOT) if path.is_relative_to(REPO_ROOT) else path}, {out['bytes']:,} "
+              "bytes.")
+
+
+def _largest(errors: dict[str, float], unit: str = "") -> str:
+    """The share error of the largest size in errors (label -> error), in points, with its label: +8.4 (writing). The
+    first label in errors' order on a tie."""
+    label = max(errors, key=lambda label: abs(errors[label]))
+    return f"{_signed(errors[label] * 100, 1)}{unit} ({label})"
+
+
+def _signed(x: float, places: int) -> str:
+    """x at places decimals with its sign, rounded first, so that a value that rounds to 0 prints as +0.00, not -0.00,
+    which would read as a move down in train.txt."""
+    return f"{round(x, places) + 0.0:+.{places}f}"
 
 
 def _model_eval(args: argparse.Namespace) -> None:

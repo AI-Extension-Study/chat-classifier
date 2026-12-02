@@ -1,16 +1,17 @@
-"""Training v1: the split, the heads, C, the learning curve, the choice of base and the model file. The pools, labels
-and set-asides are faked as in test_relabel.py, and the phases as in test_evaluate.py; the bases are toy ones over
-helpers.py's tokenizer, and nothing downloads."""
+"""Training v2: the split, the heads, the scaling and C, the learning curve, the choice of base, the shift with its dev
+check, and the model file. The pools, labels and set-asides are faked as in test_relabel.py, and the phases as in
+test_evaluate.py; the bases are toy ones over helpers.py's tokenizer, and nothing downloads."""
 
 import dataclasses
 import hashlib
 import json
+import random
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
-from chatcls import cli, embed, features, model_file, store, train_model
+from chatcls import cli, embed, features, model_file, rebalance, store, train_model
 from chatcls.gen_replies import cell_id_of
 from chatcls.items import Item, Turn
 from chatcls.stats import cohen_kappa
@@ -76,7 +77,7 @@ def toy_pools(n_real=40, n_cells=15, words=None):
 PHASES = [
     {"name": "gen-train", "kind": "gen", "cells": "cells-train", "pool": "synthetic-train",
      "template": "generate-batch-prompt.txt"},
-    {"name": "label-train", "kind": "label", "pools": {"real-train": 1500, "synthetic-train": "all"}},
+    {"name": "label-train", "kind": "label", "pools": {"real-train": 3000, "synthetic-train": "all"}},
     {"name": "gen-test", "kind": "gen", "cells": "cells-test", "pool": "synthetic-test",
      "template": "generate-batch-prompt.test.txt"},
     {"name": "label-test", "kind": "label", "pools": {"real-test": 2500, "synthetic-test": "all"}}]
@@ -105,12 +106,25 @@ def toy_bases(monkeypatch):
     monkeypatch.setattr(train_model.embed, "CANDIDATES", tuple(BASES))
 
 
+@pytest.fixture
+def any_residual(monkeypatch):
+    """SHIFT_MAX_RESIDUAL lifted to 1, for a test about something else. Most of toy_pools' 40 WildChat items come in
+    pairs with the same words, so the same features, and a pair's labels move together. So a toy shift can miss its
+    target by a row, 2.5 points, where a row of the real 3,000 is 0.03."""
+    monkeypatch.setattr(train_model, "SHIFT_MAX_RESIDUAL", 1.0)
+
+
 def ids(items):
     return [item.item_id for item in items]
 
 
 def predict(W, b, X, labels):
     return [labels[k] for k in np.argmax(X @ W.T + b, axis=1)]
+
+
+def softmax(z):
+    p = np.exp(z - z.max())
+    return p / p.sum()
 
 
 # The split
@@ -212,7 +226,7 @@ def test_a_wildchat_item_without_a_hashed_ip_is_refused(monkeypatch, meta):
         train_model.split()
 
 
-# The heads and C
+# The heads, the scaling and C
 
 def test_heads_separate_a_separable_toy_set_and_keep_the_label_order():
     groups = list(TOPIC_GROUPS)
@@ -234,30 +248,108 @@ def test_heads_separate_a_separable_toy_set_and_keep_the_label_order():
         train_model.fit_head(X, y, [group for group in groups if group != "multimedia"], C=1.0)
 
 
-def test_C_is_chosen_by_dev_kappa_and_a_tie_takes_the_smaller(monkeypatch):
-    assert train_model.C_GRID == (0.1, 0.3, 1.0, 3.0, 10.0, 30.0)
+def raw_rows(seed, n=50):
+    """n seeded feature rows shaped like the real ones: 8 embedding columns with mean about 0.05 and sd about 0.06,
+    then the two scalars as log1p of counts."""
+    rng = np.random.default_rng(seed)
+    raw = rng.normal(0.05, 0.06, (n, 10))
+    raw[:, -2:] = np.log1p(rng.integers(1, 40, (n, 2)))
+    return raw
+
+
+def a_head(seed):
+    """Seeded W [7, 10] and b [7]."""
+    rng = np.random.default_rng(seed)
+    return rng.standard_normal((7, 10)), rng.standard_normal(7)
+
+
+def test_the_scalars_kind_folds_to_the_same_W_and_b():
+    raw = raw_rows(1)
+    scaling = train_model.scaling_of(raw, "scalars")
+    # v1's scaling: the scalars standardized with _scalar_stats, the embedding columns as they are.
+    mean, std = train_model._scalar_stats(raw)
+    X = scaling.apply(raw)
+    assert np.array_equal(X[:, :-2], raw[:, :-2]) and np.array_equal(X[:, -2:], (raw[:, -2:] - mean) / std)
+    W, b = a_head(2)
+    folded_W, folded_b = scaling.fold(W, b)
+    # Equal, not close, so that a v1 file trained again through the fold would keep its bytes.
+    assert np.array_equal(folded_W, W) and np.array_equal(folded_b, b)
+
+
+def test_the_all_kind_folds_so_the_reader_gets_the_same_logits():
+    raw = raw_rows(3)
+    raw[:, 2] = 0.1
+    assert 0 < raw.std(axis=0)[2] < train_model.MIN_STD            # about 4e-17 for a constant column, not 0
+    scaling = train_model.scaling_of(raw, "all")
+    X = scaling.apply(raw)
+    # Every column standardized over raw's rows; the constant one only centred, since dividing it by 4e-17 would blow
+    # it up.
+    assert scaling.kind == "all" and scaling.divisor[2] == 1.0
+    np.testing.assert_allclose(X.mean(axis=0), 0, rtol=0, atol=1e-12)
+    np.testing.assert_allclose(np.delete(X.std(axis=0), 2), 1, rtol=1e-12)
+    W, b = a_head(4)
+    folded_W, folded_b = scaling.fold(W, b)
+    # The reader standardizes only the scalars, with the header's mean and std (model_file.ModelFile.features).
+    mean, std = scaling.header()
+    reader = raw.copy()
+    reader[:, -2:] = (raw[:, -2:] - mean) / std
+    np.testing.assert_allclose(reader @ folded_W.T + folded_b, X @ W.T + b, rtol=0, atol=1e-9, equal_nan=False)
+
+
+def test_both_kinds_write_the_same_header():
+    raw = raw_rows(5)
+    scalars, every = (train_model.scaling_of(raw, kind).header() for kind in ("scalars", "all"))
+    assert np.array_equal(scalars[0], every[0]) and np.array_equal(scalars[1], every[1])
+    # _scalar_stats' to the last bit, as v1 wrote it, so the file's scalar_mean and scalar_std fit every head.
+    mean, std = train_model._scalar_stats(raw)
+    assert np.array_equal(scalars[0], mean) and np.array_equal(scalars[1], std)
+    with pytest.raises(ValueError, match="'none'"):
+        train_model.scaling_of(raw, "none")
+
+
+def test_a_head_takes_the_kind_and_C_with_the_best_dev_kappa(monkeypatch):
+    assert train_model.C_GRID == (0.01, 0.03, 0.1, 0.3, 1.0, 3.0, 10.0, 30.0)
+    assert train_model.SCALINGS == ("scalars", "all")
     labels = list(INTENTS)
-    Xdev, ydev = np.eye(3), labels                       # one dev row per label
-    # Heads whose dev predictions have kappa 0 (all asking), 0.5 (asking, doing, asking) and 1.
-    kappa_0 = (np.zeros((3, 3)), np.array([1.0, 0.0, 0.0]))
-    kappa_half = (np.array([[1.0, 0.0, 1.0], [0.0, 1.0, 0.0], [0.0, 0.0, 0.0]]), np.zeros(3))
-    kappa_1 = (np.eye(3), np.zeros(3))
-    assert [cohen_kappa(ydev, predict(W, b, Xdev, labels)) for W, b in (kappa_0, kappa_half, kappa_1)] == [0, 0.5, 1]
+    # Three embedding columns, then the two scalars. The training rows' embedding columns have mean 0 and std 2, so
+    # "all" halves them and "scalars" leaves them: a fit's first value, 2 or 1, gives its kind.
+    raw_tr = np.array([[2.0, 2.0, 2.0, 0.0, 1.0], [-2.0, -2.0, -2.0, 1.0, 0.0]] * 2)
+    # One dev row per label, high on a column of its own under either kind.
+    raw_dev, ydev = np.hstack([10 * np.eye(3), np.zeros((3, 2))]), labels
+    # Heads whose dev predictions have kappa 0 (all asking), 0.5 (asking, doing, asking) and 1, under either kind.
+    pad = np.zeros((3, 2))
+    kappa_0 = (np.zeros((3, 5)), np.array([1.0, 0.0, 0.0]))
+    kappa_half = (np.hstack([[[1.0, 0.0, 1.0], [0.0, 1.0, 0.0], [0.0, 0.0, 0.0]], pad]), np.zeros(3))
+    kappa_1 = (np.hstack([np.eye(3), pad]), np.zeros(3))
+    for kind in train_model.SCALINGS:
+        Xdev = train_model.scaling_of(raw_tr, kind).apply(raw_dev)
+        heads = (kappa_0, kappa_half, kappa_1)
+        assert [cohen_kappa(ydev, predict(W, b, Xdev, labels)) for W, b in heads] == [0, 0.5, 1]
     tried = []
 
-    def fit(by_C):
+    def choose(by_kind_and_C):
+        """_best_config with each (kind, C)'s head from by_kind_and_C, kappa_half where it has none."""
         def fake(X, y, labels, C):
-            tried.append(C)
-            return by_C[C]
-        return fake
+            tried.append(({2.0: "scalars", 1.0: "all"}[float(X[0, 0])], C))
+            return by_kind_and_C.get(tried[-1], kappa_half)
 
-    # 3 and 30 both reach kappa 1: 3 wins.
-    monkeypatch.setattr(train_model, "fit_head", fit(dict(zip(train_model.C_GRID, (kappa_0, kappa_half, kappa_half,
-                                                                                    kappa_1, kappa_half, kappa_1)))))
-    assert train_model.choose_C(np.zeros((3, 3)), labels, Xdev, ydev, labels) == 3.0
-    assert sorted(tried) == list(train_model.C_GRID)
-    monkeypatch.setattr(train_model, "fit_head", fit({C: kappa_half for C in train_model.C_GRID}))
-    assert train_model.choose_C(np.zeros((3, 3)), labels, Xdev, ydev, labels) == 0.1
+        tried.clear()
+        monkeypatch.setattr(train_model, "fit_head", fake)
+        config = train_model._best_config(raw_tr, ["asking", "doing", "expressing", "asking"], raw_dev, ydev, labels)
+        assert tried == [(kind, C) for kind in train_model.SCALINGS for C in train_model.C_GRID]
+        return config
+
+    # All tie: "scalars" at the smallest C.
+    config = choose({})
+    assert (config.kind, config.C, config.kappa) == ("scalars", 0.01, 0.5)
+    # "all" strictly better at C 0.1. It ties at 10 after that, which does not move to the larger C.
+    config = choose({("all", 0.1): kappa_1, ("all", 10.0): kappa_1, ("scalars", 0.3): kappa_0})
+    assert (config.kind, config.C, config.kappa) == ("all", 0.1, 1.0)
+    assert config.W is kappa_1[0] and config.b is kappa_1[1] and config.scaling.kind == "all"
+    np.testing.assert_array_equal(config.scaling.apply(raw_tr)[:, :3], raw_tr[:, :3] / 2)   # the training rows' scaling
+    # A tie between the kinds keeps "scalars", even where "all" reaches it at a smaller C.
+    config = choose({("scalars", 3.0): kappa_1, ("all", 0.01): kappa_1})
+    assert (config.kind, config.C) == ("scalars", 3.0)
 
 
 # The learning curve
@@ -278,11 +370,13 @@ def blobs(n, seed, rare_from=None):
 
 
 def curve_and_fits(monkeypatch, Xtr, ytr, Xdev, ydev):
-    """learning_curve's points, and each fit_head call it made as (rows of X, rows of y, labels, C), in order."""
+    """learning_curve's points, and each fit_head call it made as (rows of X, rows of y, labels, C, kind), in order.
+    The kind is "all" when every column of the fit's rows has mean 0; under "scalars" only the two scalars do."""
     fits, fit_head = [], train_model.fit_head
 
     def recording(X, y, labels, C):
-        fits.append((len(X), len(y), list(labels), C))
+        kind = "all" if np.allclose(X.mean(axis=0), 0, atol=1e-9) else "scalars"
+        fits.append((len(X), len(y), list(labels), C, kind))
         return fit_head(X, y, labels, C)
 
     monkeypatch.setattr(train_model, "fit_head", recording)
@@ -292,8 +386,9 @@ def curve_and_fits(monkeypatch, Xtr, ytr, Xdev, ydev):
 
 
 def on_its_rows(curve):
-    """The fits a curve takes: at each point, both heads at every C, each on exactly the point's n rows."""
-    return [(point["n"], point["n"], labels, C) for point in curve for labels in HEADS.values() for C in train_model.C_GRID]
+    """The fits a curve takes: at each point, both heads at every kind and C, each on exactly the point's n rows."""
+    return [(point["n"], point["n"], labels, C, kind) for point in curve for labels in HEADS.values()
+            for kind in train_model.SCALINGS for C in train_model.C_GRID]
 
 
 def test_the_learning_curve_reports_each_size_and_the_last_doubling_gain(monkeypatch):
@@ -308,10 +403,12 @@ def test_the_learning_curve_reports_each_size_and_the_last_doubling_gain(monkeyp
     assert all(set(point) == {"n", "kappa_intent", "kappa_topic_group"} for point in curve)
     # Each point is fitted on its n rows alone; a curve fitted on all the rows at every point would gain nothing.
     assert fits == on_its_rows(curve)
-    # The last point is all the training rows, each head at its chosen C.
+    # The last point is all the training rows, each head at its chosen kind and C.
     for head, labels in HEADS.items():
-        W, b = train_model.fit_head(Xtr, ytr[head], labels, train_model.choose_C(Xtr, ytr[head], Xdev, ydev[head], labels))
-        assert curve[-1][f"kappa_{head}"] == cohen_kappa(ydev[head], predict(W, b, Xdev, labels))
+        config = train_model._best_config(Xtr, ytr[head], Xdev, ydev[head], labels)
+        scaling = train_model.scaling_of(Xtr, config.kind)
+        W, b = train_model.fit_head(scaling.apply(Xtr), ytr[head], labels, config.C)
+        assert curve[-1][f"kappa_{head}"] == cohen_kappa(ydev[head], predict(W, b, scaling.apply(Xdev), labels))
     # The last doubling ends at all the training rows: 1,000 to 2,000, not 800 to 1,600.
     assert train_model.last_doubling(curve) == {
         "from": 1000, "to": 2000, "gain_intent": curve[4]["kappa_intent"] - curve[2]["kappa_intent"],
@@ -347,6 +444,7 @@ def test_a_smaller_base_within_a_hundredth_wins(monkeypatch):
         def score(name, train, dev, first):
             (intent, topic_group), size = table[name]
             return train_model.Candidate(name, {"intent": 1.0, "topic_group": 3.0},
+                                         {"intent": "scalars", "topic_group": "all"},
                                          {"intent": intent, "topic_group": topic_group}, size)
         monkeypatch.setattr(train_model, "score_base", score)
         return train_model.choose_base([], [], {}, list(table))
@@ -378,16 +476,21 @@ def test_each_candidate_is_scored_on_the_dev_items_at_its_chosen_C(monkeypatch, 
     assert list(out["candidates"]) == list(BASES) and out["dropped"] == {}
     for name, candidate in out["candidates"].items():
         p = candidate.prepared
-        assert p.base is BASES[name] and p.Xtr.shape == (len(train), 2 * BASES[name].vectors.shape[1] + 2)
+        assert p.base is BASES[name] and p.raw_train.shape == (len(train), 2 * BASES[name].vectors.shape[1] + 2)
+        assert (ids(p.train_items), ids(p.dev_items), len(p.raw_dev)) == (ids(train), ids(dev), len(dev))
         assert p.ytr == train_model.targets(train, first) and p.ydev == train_model.targets(dev, first)
-        # The dev rows' scalars are standardized with the training rows' mean and std.
+        # "scalars" standardizes the dev rows' scalars with the training rows' mean and std, and leaves the rest raw.
         mean, std = p.raw_train[:, -2:].mean(axis=0), p.raw_train[:, -2:].std(axis=0)
-        np.testing.assert_allclose(p.Xdev[:, -2:], (p.raw_dev[:, -2:] - mean) / std, rtol=0, atol=1e-12)
-        np.testing.assert_array_equal(p.Xdev[:, :-2], p.raw_dev[:, :-2])
+        Xdev = train_model.scaling_of(p.raw_train, "scalars").apply(p.raw_dev)
+        np.testing.assert_allclose(Xdev[:, -2:], (p.raw_dev[:, -2:] - mean) / std, rtol=0, atol=1e-12)
+        np.testing.assert_array_equal(Xdev[:, :-2], p.raw_dev[:, :-2])
         for head, labels in HEADS.items():
-            assert candidate.C[head] == train_model.choose_C(p.Xtr, p.ytr[head], p.Xdev, p.ydev[head], labels)
-            W, b = train_model.fit_head(p.Xtr, p.ytr[head], labels, candidate.C[head])
-            assert candidate.kappa[head] == cohen_kappa(p.ydev[head], predict(W, b, p.Xdev, labels))
+            config = train_model._best_config(p.raw_train, p.ytr[head], p.raw_dev, p.ydev[head], labels)
+            assert (candidate.C[head], candidate.scaling[head]) == (config.C, config.kind)
+            # Fitted on the training rows and scored on the dev rows, both scaled with the training rows' scaling.
+            scaling = train_model.scaling_of(p.raw_train, config.kind)
+            W, b = train_model.fit_head(scaling.apply(p.raw_train), p.ytr[head], labels, config.C)
+            assert candidate.kappa[head] == cohen_kappa(p.ydev[head], predict(W, b, scaling.apply(p.raw_dev), labels))
     sizes = [candidate.bytes for candidate in out["candidates"].values()]
     assert sizes == sorted(sizes) and len(set(sizes)) == 3
     # A limit between the two largest files drops the largest.
@@ -397,6 +500,294 @@ def test_each_candidate_is_scored_on_the_dev_items_at_its_chosen_C(monkeypatch, 
     assert out["pick"] in ("org/toy-2", "org/toy-4")
 
 
+# The shift and the dev check
+
+# WildChat's label mix in the skewed toy: each head leans on its first label.
+WILDCHAT_MIX = {"intent": (0.7, 0.2, 0.1), "topic_group": (0.4, 0.2, 0.1, 0.1, 0.1, 0.05, 0.05)}
+
+
+def skewed(n_users, n_cells, seed, side="tr", even=True):
+    """One side of a toy split, with raw rows in place of chats: n_users WildChat users with two items each and n_cells
+    cells on the four platforms, their raw feature rows [n, 10], and each head's labels. WildChat's labels follow
+    WILDCHAT_MIX. The synthetic chats' are even, so the pooled shares are not WildChat's, or with even False follow
+    WILDCHAT_MIX too, so that a head's prior is WildChat's. Each label adds 0.5 to a feature of its own (intent:
+    columns 0 to 2; topic group: 3 to 9) over unit noise, a weak signal, so the most likely label leans on the prior's
+    common one."""
+    rng = np.random.default_rng(seed)
+    items = [Item(f"wc-{side}{k:04d}-0", "wildchat", "chatgpt", (Turn("user", "a cat"),),
+                  meta={"hashed_ip": f"ip-{side}{k // 2:04d}"}) for k in range(2 * n_users)]
+    items += [Item(f"syn-{side}{cell:05d}-{platform}", "synthetic", platform, (Turn("user", "a cat"),))
+              for cell in range(n_cells) for platform in PLATFORMS]
+    real = np.array([item.source == "wildchat" for item in items])
+    raw, y = rng.normal(0, 1, (len(items), 10)), {}
+    for (head, labels), first in zip(HEADS.items(), (0, 3)):
+        mixed = rng.choice(len(labels), len(items), p=WILDCHAT_MIX[head])
+        codes = np.where(real | (not even), mixed, rng.integers(0, len(labels), len(items)))
+        raw[np.arange(len(items)), first + codes] += 0.5
+        y[head] = [labels[k] for k in codes]
+    return items, raw, y
+
+
+def no_model_file():
+    models = store.data_dir() / "models"
+    return not models.exists() or not list(models.iterdir())
+
+
+def test_no_item_gets_logits_from_a_head_that_saw_its_unit(monkeypatch):
+    assert train_model.FOLDS == 5
+    items, raw, y = skewed(30, 20, 3)                       # 50 units: 30 users and 20 cells, 140 rows
+    units = [train_model._unit(item) for item in items]
+    marked = raw.copy()
+    marked[:, 0] = np.arange(len(raw))                      # "scalars" leaves an embedding column as it is
+    fits, fit_head = [], train_model.fit_head
+
+    def numbered(X, y, labels, C):
+        """A head whose logits name its fit: W is 0, and b is the fit's number for the first label."""
+        fits.append(X[:, 0].astype(int))
+        return np.zeros((len(labels), X.shape[1])), np.eye(len(labels))[0] * (len(fits) - 1)
+
+    def folds(seed=train_model.SEED):
+        """Each row's fold, read from its logits."""
+        fits.clear()
+        Z = train_model.out_of_fold_logits(marked, y["intent"], units, INTENTS, "scalars", 1.0, seed=seed)
+        return Z[:, 0].astype(int)
+
+    monkeypatch.setattr(train_model, "fit_head", numbered)
+    fold = folds()
+    assert len(fits) == 5 and sorted(set(fold)) == [0, 1, 2, 3, 4]
+    for f, rows in enumerate(fits):
+        held = np.flatnonzero(fold == f)
+        # A fold's rows and its head's rows are all the rows, each once: every row gets logits once, from the one
+        # head that left its fold out ...
+        assert sorted([*held, *rows]) == list(range(len(raw)))
+        # ... and no unit has rows on both sides.
+        assert not {units[i] for i in held} & {units[i] for i in rows}
+    # The distinct units, sorted, shuffled with the seed and dealt to the folds in turn.
+    dealt = sorted(set(units))
+    random.Random(f"{train_model.SEED}:folds").shuffle(dealt)
+    assert fold.tolist() == [dealt.index(unit) % 5 for unit in units]
+    assert np.array_equal(folds(), fold) and not np.array_equal(folds(seed=7), fold)
+    # With real heads: a fold's logits are those of a head fitted at C on the other folds' rows, scaled over those rows.
+    monkeypatch.setattr(train_model, "fit_head", fit_head)
+    Z = train_model.out_of_fold_logits(raw, y["topic_group"], units, TOPIC_GROUPS, "all", 0.3)
+    for f in range(5):
+        held, rest = fold == f, fold != f
+        scaling = train_model.scaling_of(raw[rest], "all")
+        W, b = fit_head(scaling.apply(raw[rest]), [label for label, r in zip(y["topic_group"], rest) if r],
+                        TOPIC_GROUPS, 0.3)
+        np.testing.assert_allclose(Z[held], scaling.apply(raw[held]) @ W.T + b, rtol=0, atol=1e-9)
+
+
+def test_the_shift_is_fitted_on_wildchat_rows_to_wildchat_shares(monkeypatch):
+    items, raw, y = skewed(100, 50, 4)                      # 200 WildChat items and 200 synthetic ones
+    real = np.array([item.source == "wildchat" for item in items])
+    units = [train_model._unit(item) for item in items]
+    sizes, searches = [], []
+    fit_head, fit_shift = train_model.fit_head, rebalance.fit_shift
+    monkeypatch.setattr(train_model, "fit_head",
+                        lambda X, y, labels, C: sizes.append(len(X)) or fit_head(X, y, labels, C))
+    monkeypatch.setattr(rebalance, "fit_shift", lambda Z, target: searches.append((Z, target)) or fit_shift(Z, target))
+    for head, labels in HEADS.items():
+        sizes.clear()
+        searches.clear()
+        d, residual = train_model.wildchat_shift(raw, y[head], items, labels, "all", 0.3)
+        (Z, target), = searches
+        # The heads behind the logits are fitted on every item, synthetic ones included: each row is in four of the
+        # five fits.
+        assert sum(sizes) == 4 * len(items)
+        # The search gets the out-of-fold logits of the WildChat rows alone, aimed at WildChat's reference shares.
+        assert len(Z) == real.sum() == 200
+        np.testing.assert_array_equal(Z, train_model.out_of_fold_logits(raw, y[head], units, labels, "all", 0.3)[real])
+        codes = np.array([labels.index(label) for label in y[head]])
+        np.testing.assert_array_equal(target, rebalance.label_shares(codes[real], len(labels)))
+        found = fit_shift(Z, target)
+        assert np.array_equal(d, found[0]) and residual == found[1]
+        # Logits from a head fitted on every row, or the shares pooled with the synthetic chats, would not pass.
+        scaling = train_model.scaling_of(raw, "all")
+        W, b = fit_head(scaling.apply(raw), y[head], labels, 0.3)
+        assert np.abs(scaling.apply(raw[real]) @ W.T + b - Z).max() > 0.05
+        assert np.abs(rebalance.label_shares(codes, len(labels)) - target).max() > 0.05
+
+
+def test_a_label_with_no_wildchat_item_stops_the_run(monkeypatch, toy_bases, capsys):
+    # fit_shift cannot aim at a share of 0, so the run stops, naming the label and the items the shift is fitted on.
+    pools, labels = toy_pools()
+    labels = [dataclasses.replace(record, intent="asking")
+              if record.item_id.startswith("wc-") and record.intent == "expressing" else record for record in labels]
+    Faked(monkeypatch, pools, labels)
+    monkeypatch.setattr(train_model, "CURVE_SIZES", (20, 40))
+    train, dev, first = train_model.split()
+    assert "expressing" in train_model.targets(train, first)["intent"]           # synthetic chats still have it
+    # model-train prints what it had computed, up to the curve, then the stop as one line on stderr.
+    assert cli.main(["model-train", "--version", "2", "--base", "org/toy-4"]) == 1
+    printed = capsys.readouterr()
+    assert printed.out.startswith("Split: ") and printed.out.splitlines()[-1].startswith("Last doubling, ")
+    assert printed.err.count("\n") == 1
+    assert "no WildChat item in the training split is labelled expressing" in printed.err
+    # build has no dev check, so it meets the label missing from the final fit's items.
+    with pytest.raises(train_model.Stopped, match="no WildChat item in train plus dev is labelled expressing"):
+        train_model.build(2, "org/toy-4")
+    assert no_model_file()
+
+
+def test_a_dev_split_with_no_item_on_a_platform_stops_the_run(monkeypatch, toy_bases, capsys):
+    # The dev check reports each platform's shares, and with no claude chat it has none to report there.
+    pools, labels = toy_pools()
+    pools["synthetic-train"] = [item for item in pools["synthetic-train"] if item.platform != "claude"]
+    Faked(monkeypatch, pools, labels)
+    monkeypatch.setattr(train_model, "CURVE_SIZES", (20, 40))
+    assert cli.main(["model-train", "--version", "2", "--base", "org/toy-4"]) == 1
+    printed = capsys.readouterr()
+    assert printed.out.startswith("Split: ") and printed.out.splitlines()[-1].startswith("Last doubling, ")
+    assert printed.err.count("\n") == 1 and "the dev split has no synthetic claude items" in printed.err
+    assert no_model_file()
+
+
+def test_the_dev_check_reports_kappa_and_share_errors_with_and_without_the_shift(monkeypatch):
+    # Every chat follows WildChat's mix, so the heads' most likely label leans on the common one there.
+    train_items, raw_train, ytr = skewed(200, 100, 1, even=False)
+    dev_items, raw_dev, ydev = skewed(50, 25, 2, side="dv", even=False)
+    p = train_model.Prepared(None, None, None, train_items, dev_items, ytr, ydev, raw_train, raw_dev)
+    candidate = train_model.Candidate("org/toy", {"intent": 1.0, "topic_group": 0.3},
+                                      {"intent": "scalars", "topic_group": "all"}, {"intent": 0.0, "topic_group": 0.0},
+                                      0, p)
+    searched, fit_shift = [], rebalance.fit_shift
+    monkeypatch.setattr(rebalance, "fit_shift", lambda Z, target: searched.append(len(Z)) or fit_shift(Z, target))
+    check = train_model.rebalance_check(candidate)
+    # Each head's shift is fitted on the training split's 400 WildChat rows; dev items only take the report.
+    assert searched == [400, 400]
+    real = np.array([item.source == "wildchat" for item in dev_items])
+    groups = {"wildchat": real, **{platform: np.array([item.platform == platform for item in dev_items]) & ~real
+                                   for platform in PLATFORMS}}
+    for head, labels in HEADS.items():
+        found = check["heads"][head]
+        kind, C = candidate.scaling[head], candidate.C[head]
+        d, residual = train_model.wildchat_shift(raw_train, ytr[head], train_items, labels, kind, C)
+        assert np.array_equal(found["d"], d) and found["residual"] == residual <= train_model.SHIFT_MAX_RESIDUAL
+        # The head at its chosen scaling and C, fitted on the training split, on dev without the shift and with it.
+        scaling = train_model.scaling_of(raw_train, kind)
+        W, b = train_model.fit_head(scaling.apply(raw_train), ytr[head], labels, C)
+        Z = scaling.apply(raw_dev) @ W.T + b
+        sides = [[labels[k] for k in np.argmax(logits, axis=1)] for logits in (Z, Z + d)]
+        assert found["kappa"] == tuple(cohen_kappa(ydev[head], side) for side in sides)
+        assert set(found["share_errors"]) == {"wildchat", *PLATFORMS}
+        for group, mask in groups.items():
+            reference = [label for label, m in zip(ydev[head], mask) if m]
+            for side, errors in zip(sides, found["share_errors"][group]):
+                model = [label for label, m in zip(side, mask) if m]
+                assert errors == pytest.approx({label: (model.count(label) - reference.count(label)) / len(reference)
+                                                for label in labels}, rel=0, abs=1e-12)
+        # The head over-predicts its common label on WildChat; the shift brings the largest error there down.
+        without, with_ = found["share_errors"]["wildchat"]
+        assert without[labels[0]] > 0.05
+        assert max(map(abs, with_.values())) < max(map(abs, without.values()))
+    means = tuple(sum(check["heads"][head]["kappa"][side] for head in HEADS) / 2 for side in (0, 1))
+    assert check["mean_kappa"] == means and check["kappa_drop"] == means[0] - means[1]
+    assert check["stop"] == (check["kappa_drop"] > train_model.KAPPA_DROP)
+    # A dev split with no item on a platform has no share there to report.
+    keep = [k for k, item in enumerate(dev_items) if item.platform != "claude"]
+    p.dev_items, p.raw_dev = [dev_items[k] for k in keep], raw_dev[keep]
+    p.ydev = {head: [labels[k] for k in keep] for head, labels in ydev.items()}
+    with pytest.raises(train_model.Stopped, match="no synthetic claude items"):
+        train_model.rebalance_check(candidate)
+
+
+def fake_kappas(monkeypatch, *kappas):
+    """rebalance_check as it is, with the dev kappas it computes taken from kappas in the order it scores them: intent
+    without the shift and with it, then topic group."""
+    check = getattr(train_model.rebalance_check, "unfaked", train_model.rebalance_check)
+    kappa = train_model.cohen_kappa
+
+    def faked(candidate):
+        given = iter(kappas)
+        monkeypatch.setattr(train_model, "cohen_kappa", lambda a, b: next(given))
+        try:
+            return check(candidate)
+        finally:
+            monkeypatch.setattr(train_model, "cohen_kappa", kappa)
+
+    faked.unfaked = check
+    monkeypatch.setattr(train_model, "rebalance_check", faked)
+
+
+def test_model_train_stops_before_writing_when_the_shift_costs_dev_kappa(monkeypatch, toy_bases, capsys):
+    assert train_model.KAPPA_DROP == 0.02
+    Faked(monkeypatch, *toy_pools())
+    monkeypatch.setattr(train_model, "CURVE_SIZES", (20, 40))
+    # Dev mean kappa 0.665 without the shift and 0.6449 with it: a drop of 0.0201.
+    fake_kappas(monkeypatch, 0.71, 0.69, 0.62, 0.5998)
+    with pytest.raises(train_model.Stopped, match="from 0.6650 to 0.6449") as stopped:
+        train_model.run(2, "org/toy-4")
+    assert "0.0201" in str(stopped.value) and "v2 is not written" in str(stopped.value)
+    # The stop carries what the run had computed, under run's keys: all but the shift and the file.
+    assert set(stopped.value.partial) == {"train", "dev", "choice", "curve", "doubling", "check"}
+    assert no_model_file()
+    # model-train prints that, the dev check included, so that train.txt keeps it; then the stop as one line on
+    # stderr, with exit code 1.
+    assert cli.main(["model-train", "--version", "2", "--base", "org/toy-4"]) == 1
+    printed = capsys.readouterr()
+    assert printed.out.startswith("Split: ")
+    assert "\nDev check, intent: kappa 0.710 without the shift, 0.690 with it; " in printed.out
+    assert "\nDev check, topic group: kappa 0.620 without the shift, 0.600 with it; " in printed.out
+    assert printed.out.endswith("\nDev mean kappa 0.665 without the shift, 0.645 with it (-0.0201); the run stops "
+                                "when the shift lowers it by more than 0.02.\n")
+    assert printed.err.count("\n") == 1 and "from 0.6650 to 0.6449" in printed.err
+    assert no_model_file()
+    # A drop of exactly 0.02, though 0.665 - 0.645 is 0.020000000000000018 in floats: the file is written.
+    fake_kappas(monkeypatch, 0.71, 0.69, 0.62, 0.60)
+    out = train_model.run(2, "org/toy-4")
+    assert out["check"]["kappa_drop"] > 0.02 and out["check"]["stop"] is False
+    assert sorted(path.name for path in (store.data_dir() / "models").iterdir()) == ["v2-toy-4.bin"]
+
+
+def test_model_train_stops_when_a_shift_misses_its_target(monkeypatch, toy_bases, capsys):
+    # The bar's share rule is +-3 points; a shift that leaves a share more than a point off its target does not do its
+    # job, in the dev check or in the final fit.
+    assert train_model.SHIFT_MAX_RESIDUAL == 0.01
+    Faked(monkeypatch, *toy_pools())
+    monkeypatch.setattr(train_model, "CURVE_SIZES", (20, 40))
+    train, dev, _ = train_model.split()
+    on_train = sum(item.source == "wildchat" for item in train)            # the dev check's WildChat rows
+    on_both = on_train + sum(item.source == "wildchat" for item in dev)    # the final fit's
+    fit_shift = rebalance.fit_shift
+
+    def leaving(rows, residual):
+        """fit_shift as it is, but a search over `rows` WildChat rows reports `residual`."""
+        def search(Z, target):
+            d, found = fit_shift(Z, target)
+            return d, (residual if len(Z) == rows else found)
+        monkeypatch.setattr(rebalance, "fit_shift", search)
+
+    for rows, where in ((on_train, "the training split"), (on_both, "train plus dev")):
+        leaving(rows, 0.0101)
+        assert cli.main(["model-train", "--version", "2", "--base", "org/toy-4"]) == 1
+        printed = capsys.readouterr()
+        assert printed.err.count("\n") == 1
+        assert f"the intent shift fitted on {where} leaves a WildChat share 1.01 points" in printed.err
+        # Both heads' dev check lines either way, and the final fit's shift lines, with the residual that stopped it,
+        # when the stop comes there.
+        assert "\nDev check, intent: " in printed.out and "\nDev check, topic group: " in printed.out
+        shifts = [line for line in printed.out.splitlines() if line.startswith("Shift (train plus dev), ")]
+        assert len(shifts) == (2 if rows == on_both else 0)
+        assert all(line.endswith("; residual 1.01 points.") for line in shifts) and "Wrote" not in printed.out
+        assert no_model_file()
+    # A residual of exactly a point is within.
+    leaving(on_both, 0.01)
+    assert train_model.run(2, "org/toy-4")["shift"]["topic_group"]["residual"] == 0.01
+
+
+def test_the_dev_checks_baseline_is_the_kappa_the_base_was_scored_on(monkeypatch, toy_bases, any_residual):
+    # Nothing faked: without the shift, the dev check's kappa is the dev kappa choose_base scored at the chosen kind
+    # and C, so the baseline cannot drift from base scoring. toy-2's topic group is not perfect, so the two cannot
+    # agree by both being 1.
+    Faked(monkeypatch, *toy_pools())
+    monkeypatch.setattr(train_model, "CURVE_SIZES", (20, 40))
+    out = train_model.run(2, "org/toy-2")
+    candidate = out["choice"]["candidates"]["org/toy-2"]
+    assert candidate.kappa["topic_group"] < 0.9
+    assert {head: found["kappa"][0] for head, found in out["check"]["heads"].items()} == candidate.kappa
+
+
 # The model file
 
 def test_build_refits_each_head_on_train_plus_dev_at_its_C_and_no_test_item_reaches_it(monkeypatch, toy_bases):
@@ -404,37 +795,102 @@ def test_build_refits_each_head_on_train_plus_dev_at_its_C_and_no_test_item_reac
     Faked(monkeypatch, pools, labels)
     train, dev, first = train_model.split()
     chosen = train_model.choose_base(train, dev, first, ["org/toy-4"])["candidates"]["org/toy-4"]
-    fits, featurized = [], []
-    fit_head, featurize = train_model.fit_head, features.featurize
+    # The toy data picks one kind for each head, so the file below holds both.
+    assert set(chosen.scaling.values()) == {"scalars", "all"}
+    fits, featurized, shifts = [], [], []
+    fit_head, featurize, fit_shift = train_model.fit_head, features.featurize, rebalance.fit_shift
 
     def recording_fit(X, y, labels, C):
-        fits.append((len(X), list(y), C, fit_head(X, y, labels, C)))
+        fits.append((X, list(y), C, fit_head(X, y, labels, C)))
         return fits[-1][-1]
 
     monkeypatch.setattr(train_model, "fit_head", recording_fit)
     monkeypatch.setattr(features, "featurize", lambda items, embedder: featurized.extend(ids(items)) or featurize(items, embedder))
+    monkeypatch.setattr(rebalance, "fit_shift", lambda Z, target: shifts.append(fit_shift(Z, target)) or shifts[-1])
     path = train_model.build(1, "org/toy-4")
     assert path == store.data_dir() / "models" / "v1-toy-4.bin"
     assert set(featurized) == set(ids(train + dev))
     assert not set(featurized) & set(ids(pools["real-test"] + pools["synthetic-test"]))
-    # The last two fits are the file's heads: every training and dev item, at the C chosen on dev.
-    targets = train_model.targets(train + dev, first)
-    assert [fit[:3] for fit in fits[-2:]] == [(len(train) + len(dev), targets[head], chosen.C[head]) for head in HEADS]
-    model = model_file.read_model(path)
-    assert (model.header["classifier_version"], model.header["base"]) == (1, "org/toy-4")
+    # The file's heads are the fits on every training and dev item (the out-of-fold fits behind the shift take fewer),
+    # scaled with the head's kind over those rows, at the C chosen on dev.
+    heads = [fit for fit in fits if len(fit[0]) == len(train + dev)]
+    assert len(heads) == 2 and len(shifts) == 2
     embedder = features.Embedder(BASES["org/toy-4"].tokenizer_json, *features.quantize(BASES["org/toy-4"].vectors))
     raw = features.featurize(train + dev, embedder)
+    targets = train_model.targets(train + dev, first)
+    for (X, y, C, _), head in zip(heads, HEADS):
+        assert np.array_equal(X, train_model.scaling_of(raw, chosen.scaling[head]).apply(raw))
+        assert (y, C) == (targets[head], chosen.C[head])
+    model = model_file.read_model(path)
+    assert (model.header["classifier_version"], model.header["base"]) == (1, "org/toy-4")
     assert model.header["scalar_mean"] == raw[:, -2:].mean(axis=0).tolist()
     assert model.header["scalar_std"] == raw[:, -2:].std(axis=0).tolist()
     assert model.header["scalar_mean"] != features.featurize(train, embedder)[:, -2:].mean(axis=0).tolist()
-    for (_, _, _, (W, b)), head in zip(fits[-2:], HEADS):
+    # The file's probabilities are the fitted head's on the rows it was fitted on, whatever the kind, with its shift:
+    # d moves every row's logits alike, so it leaves the fold as it is.
+    for (X, _, _, (W, b)), (d, _), head in zip(heads, shifts, HEADS):
+        for item, x in zip(train + dev, X):
+            np.testing.assert_allclose(model.predict(item)[head][1], softmax(W @ x + b + d), rtol=0, atol=1e-5)
+
+
+def test_a_file_with_the_all_kind_gives_the_scaled_space_probabilities(monkeypatch, toy_bases):
+    # The heads are fitted with every column standardized and folded into W and b, and the reader standardizes only
+    # the scalars: a wrong fold changes the probabilities, with no error.
+    Faked(monkeypatch, *toy_pools())
+    monkeypatch.setattr(train_model, "SCALINGS", ("all",))
+    train, dev, _ = train_model.split()
+    fits, shifts, fit_head, fit_shift = [], [], train_model.fit_head, rebalance.fit_shift
+    monkeypatch.setattr(train_model, "fit_head", lambda X, y, labels, C: fits.append((X, fit_head(X, y, labels, C)))
+                        or fits[-1][1])
+    monkeypatch.setattr(rebalance, "fit_shift", lambda Z, target: shifts.append(fit_shift(Z, target)) or shifts[-1])
+    model = model_file.read_model(train_model.build(1, "org/toy-4"))
+    embedder = features.Embedder(BASES["org/toy-4"].tokenizer_json, *features.quantize(BASES["org/toy-4"].vectors))
+    raw = features.featurize(train + dev, embedder)
+    # The file's heads, fitted on train plus dev; the out-of-fold fits behind the shift take fewer rows.
+    heads = [fit for fit in fits if len(fit[0]) == len(train + dev)]
+    assert len(heads) == 2 and len(shifts) == 2
+    for (X, (W, b)), (d, _), head in zip(heads, shifts, HEADS):
+        # Every column standardized over those rows. The shift is in the expected logits, and it does not touch the
+        # fold.
+        np.testing.assert_array_equal(X, train_model.scaling_of(raw, "all").apply(raw))
+        np.testing.assert_allclose(X.mean(axis=0), 0, rtol=0, atol=1e-12)
+        for item, x in zip(train + dev, X):
+            np.testing.assert_allclose(model.predict(item)[head][1], softmax(W @ x + b + d), rtol=0, atol=1e-5)
+
+
+# A centred shift for each head, by its number of labels, large enough to move labels: what a faked search returns.
+SHIFT = {3: np.array([0.9, -0.3, -0.6]), 7: np.array([-2.0, 1.0, 0.5, 0.5, 0.0, 0.0, 0.0])}
+
+
+def test_the_file_carries_the_shift_in_its_intercepts(monkeypatch, toy_bases):
+    Faked(monkeypatch, *toy_pools())
+    train, dev, first = train_model.split()
+    searched, fits, fit_head = [], [], train_model.fit_head
+    monkeypatch.setattr(rebalance, "fit_shift", lambda Z, target: searched.append(len(Z)) or (SHIFT[Z.shape[1]], 0.0))
+    monkeypatch.setattr(train_model, "fit_head",
+                        lambda X, y, labels, C: fits.append((len(X), fit_head(X, y, labels, C))) or fits[-1][1])
+    model = model_file.read_model(train_model.build(1, "org/toy-4"))
+    # Each head's shift is searched over train plus dev's WildChat rows.
+    assert searched == [sum(item.source == "wildchat" for item in train + dev)] * 2
+    heads = [head for n, head in fits if n == len(train + dev)]
+    chosen = train_model.choose_base(train, dev, first, ["org/toy-4"])["candidates"]["org/toy-4"]
+    embedder = features.Embedder(BASES["org/toy-4"].tokenizer_json, *features.quantize(BASES["org/toy-4"].vectors))
+    raw = features.featurize(train + dev, embedder)
+    moved = 0
+    for (W, b), (head, labels) in zip(heads, HEADS.items()):
+        W, b = train_model.scaling_of(raw, chosen.scaling[head]).fold(W, b)
+        d = SHIFT[len(labels)]
         for item in train + dev:
-            z = W @ model.features(item) + b
-            np.testing.assert_allclose(model.predict(item)[head][1], np.exp(z - z.max()) / np.exp(z - z.max()).sum(),
-                                       rtol=0, atol=1e-5)
+            # The reader's features: the scalars standardized with the header's stats, the rest raw.
+            z = W @ model.features(item) + b + d
+            label, probabilities = model.predict(item)[head]
+            np.testing.assert_allclose(probabilities, softmax(z), rtol=0, atol=1e-5)
+            assert label == labels[int(np.argmax(z))]
+            moved += label != labels[int(np.argmax(z - d))]
+    assert moved > 0                         # the shift moves labels, so a file without it would fail above
 
 
-def test_a_scalar_constant_in_training_is_divided_by_1(monkeypatch, toy_bases):
+def test_a_scalar_constant_in_training_is_divided_by_1(monkeypatch, toy_bases, any_residual):
     # Every target has 2 words, so log_words is log1p(2) on every row, where np.std gives about 1e-16, not 0.
     Faked(monkeypatch, *toy_pools(words=2))
     train, dev, _ = train_model.split()
@@ -446,7 +902,7 @@ def test_a_scalar_constant_in_training_is_divided_by_1(monkeypatch, toy_bases):
     assert header["scalar_std"][1] == raw[:, -2:].std(axis=0)[1] > 0.1      # log_position varies, and is divided by its std
 
 
-def test_a_version_is_written_once_and_again_only_with_the_same_bytes(monkeypatch, toy_bases):
+def test_a_version_is_written_once_and_again_only_with_the_same_bytes(monkeypatch, toy_bases, any_residual):
     faked = Faked(monkeypatch, *toy_pools())
     path = train_model.build(1, "org/toy-4")
     data = path.read_bytes()
@@ -463,7 +919,7 @@ def test_a_version_is_written_once_and_again_only_with_the_same_bytes(monkeypatc
     assert sorted(p.name for p in path.parent.iterdir()) == ["v1-toy-4.bin", "v2-toy-8.bin"]     # no temporary files
 
 
-def test_a_version_recorded_in_its_report_takes_only_the_recorded_bytes(monkeypatch, toy_bases):
+def test_a_version_recorded_in_its_report_takes_only_the_recorded_bytes(monkeypatch, toy_bases, any_residual):
     faked = Faked(monkeypatch, *toy_pools())
     path = train_model.build(1, "org/toy-4")
     digest = hashlib.sha256(path.read_bytes()).hexdigest()
@@ -507,7 +963,7 @@ def test_a_file_over_10_MB_or_below_version_1_is_not_written(monkeypatch):
 
 # The command
 
-def test_model_train_prints_the_bases_the_pick_the_curve_and_the_file(monkeypatch, toy_bases, capsys):
+def test_model_train_prints_the_bases_the_pick_the_curve_and_the_file(monkeypatch, toy_bases, capsys, any_residual):
     faked = Faked(monkeypatch, *toy_pools())
     monkeypatch.setattr(train_model, "CURVE_SIZES", (20, 40))
     assert cli.main(["model-train", "--version", "3"]) == 0
@@ -516,16 +972,19 @@ def test_model_train_prints_the_bases_the_pick_the_curve_and_the_file(monkeypatc
     train, dev, first = train_model.split()
     choice = train_model.choose_base(train, dev, first)
     picked = choice["candidates"][choice["pick"]]
-    curve = train_model.learning_curve(picked.prepared.Xtr, picked.prepared.ytr, picked.prepared.Xdev, picked.prepared.ydev)
+    p = picked.prepared
+    curve = train_model.learning_curve(p.raw_train, p.ytr, p.raw_dev, p.ydev)
     path = store.data_dir() / "models" / f"v3-{choice['pick'].split('/')[1]}.bin"
     assert out.startswith(f"Split: {len(train)} training and {len(dev)} dev items (dev: 20% of real-train's users "
                           "and of synthetic-train's cells).\n")
     for name, candidate in choice["candidates"].items():
         assert (f"  {name} at revision {BASES[name].revision}: intent {candidate.kappa['intent']:.3f} "
-                f"(C {candidate.C['intent']:g}), topic group {candidate.kappa['topic_group']:.3f} "
-                f"(C {candidate.C['topic_group']:g}), mean {candidate.mean_kappa:.3f}; {candidate.bytes:,} bytes\n") in out
+                f"(C {candidate.C['intent']:g}, {candidate.scaling['intent']}), topic group "
+                f"{candidate.kappa['topic_group']:.3f} (C {candidate.C['topic_group']:g}, "
+                f"{candidate.scaling['topic_group']}), mean {candidate.mean_kappa:.3f}; {candidate.bytes:,} bytes\n") in out
     assert f"Picked {choice['pick']}" in out
-    assert f"C: intent {picked.C['intent']:g}, topic group {picked.C['topic_group']:g}.\n" in out
+    assert (f"C and scaling: intent {picked.C['intent']:g} {picked.scaling['intent']}, topic group "
+            f"{picked.C['topic_group']:g} {picked.scaling['topic_group']}.\n") in out
     assert [point["n"] for point in curve] == [20, 40, len(train)]
     for point in curve:
         assert f"{point['n']:,}" in out and f"intent {point['kappa_intent']:.3f}, topic group {point['kappa_topic_group']:.3f}" in out
@@ -540,6 +999,62 @@ def test_model_train_prints_the_bases_the_pick_the_curve_and_the_file(monkeypatc
     assert cli.main(["model-train", "--version", "4", "--base", "org/toy-2"]) == 1
     err = capsys.readouterr().err
     assert err.count("\n") == 1 and "version 4" in err
+
+
+def test_model_train_prints_the_dev_check_and_the_shift(monkeypatch, toy_bases, capsys):
+    faked = Faked(monkeypatch, *toy_pools())
+    monkeypatch.setattr(train_model, "CURVE_SIZES", (20, 40))
+    # A faked search whose shift moves labels, and dev kappas that differ with it, so that every number has a place of
+    # its own. The final fit's search (train plus dev's WildChat rows, more than the training split's) gets another
+    # shift, so the shift lines can only come from it: half the dev check's, with two entries a hair from 0, which
+    # print +0.00.
+    train, dev, first = train_model.split()
+    rows = sum(item.source == "wildchat" for item in train + dev)
+    final = {3: SHIFT[3] / 2, 7: np.array([-1.0, 0.5, 0.25, 0.25, -0.001, 0.0, 0.001])}
+    monkeypatch.setattr(rebalance, "fit_shift", lambda Z, target: (final[Z.shape[1]], 0.004) if len(Z) == rows
+                        else (SHIFT[Z.shape[1]], 0.002))
+    fake_kappas(monkeypatch, 0.71, 0.70, 0.62, 0.61)
+    assert cli.main(["model-train", "--version", "3", "--base", "org/toy-4"]) == 0
+    assert set(faked.read) == {"real-train", "synthetic-train"}
+    out = capsys.readouterr().out
+    picked = train_model.choose_base(train, dev, first, ["org/toy-4"])["candidates"]["org/toy-4"]
+    check = train_model.rebalance_check(picked)
+    assert np.array_equal(check["heads"]["intent"]["d"], SHIFT[3])
+
+    def largest(errors):
+        """The largest share error by size, in points, and its label."""
+        label = max(errors, key=lambda label: abs(errors[label]))
+        return f"{round(errors[label] * 100, 1) + 0.0:+.1f}", label
+
+    for head, kappas in (("intent", (0.71, 0.70)), ("topic_group", (0.62, 0.61))):
+        errors = check["heads"][head]["share_errors"]
+        (without, why), (with_, why_with) = map(largest, errors["wildchat"])
+        platforms = "; ".join("{} {} ({}), {} ({})".format(platform, *largest(errors[platform][0]),
+                                                             *largest(errors[platform][1])) for platform in PLATFORMS)
+        assert (f"\nDev check, {head.replace('_', ' ')}: kappa {kappas[0]:.3f} without the shift, {kappas[1]:.3f} with "
+                f"it; largest WildChat share error {without} points ({why}) without, {with_} ({why_with}) with; "
+                f"synthetic, by platform, without and with: {platforms}.\n") in out
+    # The faked shift moves the intent labels of dev's WildChat items, so its two sides differ.
+    without, with_ = check["heads"]["intent"]["share_errors"]["wildchat"]
+    assert without != with_
+    assert ("\nDev mean kappa 0.665 without the shift, 0.655 with it (-0.0100); the run stops when the shift lowers it "
+            "by more than 0.02.\n") in out
+    assert ("\nShift (train plus dev), intent: asking +0.45, doing -0.15, expressing -0.30; residual 0.40 points.\n"
+            "Shift (train plus dev), topic group: writing -1.00, practical_guidance +0.50, technical_help +0.25, "
+            "multimedia +0.25, seeking_information +0.00, self_expression +0.00, other_unknown +0.00; residual 0.40 "
+            "points.\nWrote ") in out
+    # After the curve, the dev check, then the shift, then the file.
+    order = ["\nLast doubling", "\nDev check, intent:", "\nDev check, topic group:", "\nDev mean kappa",
+             "\nShift (train plus dev), intent:", "\nWrote "]
+    assert [out.index(line) for line in order] == sorted(out.index(line) for line in order)
+
+
+def test_model_train_never_prints_minus_zero():
+    # A value that rounds to 0 prints with a plus sign: a -0.00 in train.txt would read as a shift down that is not
+    # there.
+    assert [cli._signed(x, 2) for x in (-0.001, -0.004, 0.0, -0.006)] == ["+0.00", "+0.00", "+0.00", "-0.01"]
+    assert cli._signed(-0.00001, 4) == "+0.0000"
+    assert cli._largest({"asking": -0.0004, "doing": 0.0002, "expressing": 0.0002}, " points") == "+0.0 points (asking)"
 
 
 def test_model_train_names_its_file_by_the_path_from_the_repo_root(monkeypatch, toy_bases, tmp_path, capsys):

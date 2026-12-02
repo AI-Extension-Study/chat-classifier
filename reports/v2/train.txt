@@ -1,0 +1,20 @@
+Split: 3,681 training and 919 dev items (dev: 20% of real-train's users and of synthetic-train's cells).
+Each base's dev kappa at its heads' C and scaling (scalars: only the two scalars standardized; all: every column), and its model file:
+  minishlab/potion-base-2M at revision 389b9f64be5aa4ae7a6bc6fe95ef20ce485ae5da: intent 0.502 (C 0.3, scalars), topic group 0.461 (C 3, scalars), mean 0.482; 2,786,432 bytes
+  minishlab/potion-base-4M at revision 9b3cff412d30be9ae8603fe10224c224f3401869: intent 0.570 (C 0.3, scalars), topic group 0.492 (C 1, scalars), mean 0.531; 4,681,344 bytes
+  minishlab/potion-base-8M at revision bf8b056651a2c21b8d2565580b8569da283cab23: intent 0.601 (C 0.1, scalars), topic group 0.517 (C 3, scalars), mean 0.559; 8,471,168 bytes
+Picked minishlab/potion-base-8M: the best mean kappa.
+C and scaling: intent 0.1 scalars, topic group 3 scalars.
+Learning curve of minishlab/potion-base-8M (dev kappa, trained on a seeded random subset, each head at its best C and scaling there):
+  400: intent 0.511, topic group 0.420
+  800: intent 0.553, topic group 0.467
+  1,600: intent 0.578, topic group 0.496
+  1,840: intent 0.587, topic group 0.512
+  3,681 (all): intent 0.601, topic group 0.517
+Last doubling, 1,840 to 3,681 items: intent +0.014, topic group +0.005. By the stopping rule (more labels while a doubling gains 0.01 or more), more labels would help intent.
+Dev check, intent: kappa 0.601 without the shift, 0.587 with it; largest WildChat share error +2.7 points (asking) without, -3.0 (doing) with; synthetic, by platform, without and with: chatgpt +5.0 (doing), -6.2 (asking); gemini +6.2 (doing), +5.0 (doing); claude +5.0 (doing), +7.5 (expressing); ai_mode +5.0 (asking), -5.0 (doing).
+Dev check, topic group: kappa 0.517 without the shift, 0.517 with it; largest WildChat share error -2.7 points (practical_guidance) without, -2.3 (writing) with; synthetic, by platform, without and with: chatgpt +10.0 (writing), +5.0 (practical_guidance); gemini -6.3 (multimedia), -6.3 (multimedia); claude -7.5 (practical_guidance), -7.5 (practical_guidance); ai_mode +5.0 (writing), -2.5 (technical_help).
+Dev mean kappa 0.559 without the shift, 0.552 with it (-0.0071); the run stops when the shift lowers it by more than 0.02.
+Shift (train plus dev), intent: asking -0.44, doing -0.45, expressing +0.89; residual 0.17 points.
+Shift (train plus dev), topic group: writing -0.37, practical_guidance -0.07, technical_help -0.22, multimedia +0.21, seeking_information -0.14, self_expression +0.29, other_unknown +0.30; residual 0.10 points.
+Wrote data/models/v2-potion-base-8M.bin, 8,471,168 bytes.
