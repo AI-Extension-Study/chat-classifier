@@ -251,6 +251,12 @@ def _pick(args: argparse.Namespace) -> None:
         print(f"Best dev kappa among the rest: {best['dev_kappa']:.3f} ({best['candidate']}).")
         print(f"Pick: {chosen}, the smallest file within {pick.MARGIN:g} of the best (dev kappa "
               f"{result['table'][chosen]['dev_kappa']:.3f}).")
+        # The controller's ruling on speed: a dropped candidate this much better stops Run 3 for the user. Five
+        # decimals, so a difference near the margin reads as it is.
+        for found in result["dropped_better"]:
+            print(f"{found['candidate']} beats the pick, {chosen}, by {found['by']:.5f} on dev "
+                  f"({found['dev_kappa_main']:.5f} against {result['table'][chosen]['dev_kappa']:.5f}) but was dropped: "
+                  f"{'; '.join(found['reasons'])}. Stop before v3-eval and ask the user.")
     print(f"Wrote {_shown(pick.write(result))}.")
 
 

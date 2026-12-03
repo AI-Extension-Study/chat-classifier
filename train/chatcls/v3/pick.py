@@ -170,21 +170,34 @@ def _failures(measured: dict) -> list[str]:
 def pick(candidates: dict[str, dict], dev_labels_sha256: str) -> dict:
     """The pick among candidates (as load builds them), whose records must all name dev_labels_sha256, the dev labels
     as they are now (votes.dev_labels_sha256): pick, the letter or None; best, the candidate and dev kappa of the best
-    among those not dropped, or None; dropped, letter to reason; dev_labels_sha256; table, per letter, its numbers and
-    where it stands."""
+    among those not dropped, or None; dropped, letter to reason; dropped_better; dev_labels_sha256; table, per letter,
+    its numbers and where it stands.
+
+    dropped_better lists each dropped candidate whose dev kappa is more than MARGIN above the pick's, as
+    {"candidate", "dev_kappa_main", "by", "reasons"}, and is empty when there is none or no pick. The controller's ruling
+    on speed stops Run 3 before v3-eval for the user then: the budgets would decide the bake-off, and changing them after
+    the test pools are scored would let the test pools pick the model."""
     if not candidates:
         raise ValueError("no candidate to pick from")
     letters = sorted(candidates)
     for letter in letters:
         _check(letter, candidates[letter])
     _check_dev_labels(candidates, dev_labels_sha256)
-    dropped = {letter: "; ".join(reasons) for letter in letters if (reasons := _failures(candidates[letter]["bench"]))}
+    reasons = {letter: _failures(candidates[letter]["bench"]) for letter in letters}
+    dropped = {letter: "; ".join(found) for letter, found in reasons.items() if found}
     left = [letter for letter in letters if letter not in dropped]
     best = max(left, key=lambda letter: candidates[letter]["dev_kappa"], default=None)
     within = ([letter for letter in left
                if candidates[best]["dev_kappa"] - candidates[letter]["dev_kappa"] <= MARGIN + _SLACK]
               if best is not None else [])
     chosen = min(within, key=lambda letter: (candidates[letter]["bytes"], letter), default=None)
+    better = []
+    if chosen is not None:
+        for letter in dropped:
+            by = candidates[letter]["dev_kappa"] - candidates[chosen]["dev_kappa"]
+            if by > MARGIN + _SLACK:          # more than the margin, read as decimals as within is
+                better.append({"candidate": letter, "dev_kappa_main": candidates[letter]["dev_kappa"], "by": by,
+                               "reasons": reasons[letter]})
     table = {}
     for letter in letters:
         candidate, measured = candidates[letter], candidates[letter]["bench"]
@@ -194,7 +207,8 @@ def pick(candidates: dict[str, dict], dev_labels_sha256: str) -> dict:
                          "meets": bench.meets(measured), "runtime_agreement": measured["runtime_agreement"],
                          "dropped": letter in dropped, "within_margin": letter in within, "picked": letter == chosen}
     top = None if best is None else {"candidate": best, "dev_kappa": candidates[best]["dev_kappa"]}
-    return {"pick": chosen, "best": top, "dropped": dropped, "dev_labels_sha256": dev_labels_sha256, "table": table}
+    return {"pick": chosen, "best": top, "dropped": dropped, "dropped_better": better,
+            "dev_labels_sha256": dev_labels_sha256, "table": table}
 
 
 def write(result: dict) -> Path:
