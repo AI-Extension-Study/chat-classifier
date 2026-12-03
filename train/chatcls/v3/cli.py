@@ -164,7 +164,8 @@ def _bench(args: argparse.Namespace) -> None:
     paths = {letter: folder / f"v3-candidate-{letter}.bin" for letter in _bench_letters(args.candidates)}
     for path in paths.values():
         if not path.exists():
-            raise ValueError(f"{_shown(path)} does not exist: train it (v3-train) or leave it out with --candidates")
+            raise ValueError(f"{_shown(path)} does not exist: train it (v3-train), since v3-pick needs all three "
+                             "candidates, each with its bench result")
     if args.self_check:
         checked = bench.run_bench(next(iter(paths.values())), self_check=True)
         found = checked["self_check"]

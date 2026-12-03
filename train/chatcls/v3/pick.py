@@ -2,11 +2,12 @@
 file within MARGIN of the best dev kappa.
 
 load reads each candidate's model file (data/models/v3-candidate-<X>.bin), its record beside it (.json, train.run) and
-its result in reports/v3/bench.json (bench.write). pick drops a candidate that fails a budget (bench.meets), or whose
-labels in the browser differ from Python's on any of bench.AGREEMENT dev items, since then the evaluated numbers would
-not describe what the extension runs. The best is the highest dev kappa among the rest, the first letter on a tie; the
-pick is the smallest file within MARGIN of it, the first letter on equal sizes; with no candidate left, there is no
-pick and v3 stays out of the extension.
+its result in reports/v3/bench.json (bench.write), and refuses unless all three candidates have all three: one whose
+training died would drop out of the table, and that can change the pick. pick drops a candidate that fails a budget
+(bench.meets), or whose labels in the browser differ from Python's on any of bench.AGREEMENT dev items, since then the
+evaluated numbers would not describe what the extension runs. The best is the highest dev kappa among the rest, the
+first letter on a tie; the pick is the smallest file within MARGIN of it, the first letter on equal sizes; with no
+candidate left, there is no pick and v3 stays out of the extension.
 
 pick refuses (ValueError) a candidate whose bench result is for other bytes than its file's payload, whose file is not
 the one its record describes (the record holds the dev kappa), whose bench result has no runtime_agreement or was
@@ -35,32 +36,46 @@ _MEASURED = {"throttle": bench.THROTTLE, "threads": bench.THREADS, "tokens": MAX
 def load() -> dict[str, dict]:
     """The candidates as pick takes them, by letter: dev_kappa (the record's dev.kappa_main), bytes, sha256 and
     onnx_sha256 (the file's, as read_model reads and checks it now), sidecar_sha256 (the sha256 its record names) and
-    bench (its result in bench.json, None if it has none). Every candidate with a file or a record in data/models/.
-    Raises ValueError with no bench.json, no candidate, or a file without its record."""
+    bench (its result in bench.json). Every letter of CANDIDATES, the letters train.CANDIDATES trains.
+
+    Raises ValueError with no bench.json, and naming each candidate that lacks its file, its record or its bench
+    result, and what it lacks: the design picks among all three, and a candidate whose training died must not drop
+    out of the table, since that can change the pick."""
     measured_path = store.reports_dir() / "v3" / "bench.json"
     if not measured_path.exists():
         raise ValueError(f"{_shown(measured_path)} does not exist: run v3-bench first")
     measured = json.loads(measured_path.read_text(encoding="utf-8"))["candidates"]
     folder = store.data_dir() / "models"
-    candidates = {}
-    for letter in CANDIDATES:
-        path = folder / f"v3-candidate-{letter}.bin"
+    paths = {letter: folder / f"v3-candidate-{letter}.bin" for letter in CANDIDATES}
+    lacking = {}
+    for letter, path in paths.items():
         record_path = path.with_suffix(".json")
-        if not path.exists() and not record_path.exists():
-            continue
-        if not record_path.exists():
-            raise ValueError(f"{_shown(path)} has no record ({record_path.name}): its training did not finish, so "
-                             "train it again (v3-train)")
-        record = json.loads(record_path.read_text(encoding="utf-8"))
+        missing = [what for what, there in ((f"its file ({path.name})", path.exists()),
+                                            (f"its record ({record_path.name})", record_path.exists()),
+                                            ("its result in bench.json", letter in measured)) if not there]
+        if missing:
+            lacking[letter] = missing
+    if lacking:
+        raise ValueError(f"the pick is made among all of {_listed(CANDIDATES)} (design: Models and the bake-off), and "
+                         + "; ".join(f"{letter} lacks {_listed(missing)}" for letter, missing in lacking.items())
+                         + ". Train a candidate that has no file with v3-train (a file without its record is from a "
+                         "training that did not finish: delete it first), then measure all three with v3-bench")
+    candidates = {}
+    for letter, path in paths.items():
+        record = json.loads(path.with_suffix(".json").read_text(encoding="utf-8"))
         model = read_model(path)
         if model.header["candidate"] != letter:
             raise ValueError(f"{_shown(path)} holds candidate {model.header['candidate']}, not {letter}")
         candidates[letter] = {"dev_kappa": record["dev"]["kappa_main"], "bytes": model.size, "sha256": model.sha256,
                               "onnx_sha256": model.header["onnx"]["sha256"], "sidecar_sha256": record["sha256"],
-                              "bench": measured.get(letter)}
-    if not candidates:
-        raise ValueError(f"no candidate in {_shown(folder)}: train them first (v3-train)")
+                              "bench": measured[letter]}
     return candidates
+
+
+def _listed(names) -> str:
+    """names as a sentence's list: "A", "A and B", "A, B and C"."""
+    names = list(names)
+    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
 
 
 def _check(letter: str, candidate: dict) -> None:

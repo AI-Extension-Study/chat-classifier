@@ -532,6 +532,11 @@ def test_v3_bench_measures_each_candidate_and_writes_bench_json(monkeypatch, cap
                            ("A,A", "--candidates takes"), ("", "--candidates takes")):
         assert cli.main(["v3-bench", "--candidates", value]) == 1
         assert message in capsys.readouterr().err
+    # A missing file is trained, not left out: the pick needs all three.
+    assert cli.main(["v3-bench"]) == 1
+    err = capsys.readouterr().err
+    assert "v3-candidate-B.bin does not exist: train it (v3-train), since v3-pick needs all three candidates" in err
+    assert "leave it out" not in err
 
 
 def test_v3_bench_self_check_prints_the_rise_and_writes_nothing(monkeypatch, capsys, graph_a):
@@ -581,7 +586,7 @@ def test_v3_pick_reads_the_files_their_records_and_bench_json_and_writes_pick_js
 
 
 def test_v3_pick_with_no_candidate_left_says_v3_stays_out(capsys, graph_a):
-    models = write_candidate_files(graph_a, {"A": 0.6, "B": 0.7})
+    models = write_candidate_files(graph_a, {"A": 0.6, "B": 0.7, "C": 0.75})
     bench.write({letter: result(30.0, onnx_sha256=model.header["onnx"]["sha256"]) for letter, model in models.items()})
     assert cli.main(["v3-pick"]) == 0
     out = capsys.readouterr().out.splitlines()
@@ -591,18 +596,33 @@ def test_v3_pick_with_no_candidate_left_says_v3_stays_out(capsys, graph_a):
     assert json.loads((store.reports_dir() / "v3" / "pick.json").read_text(encoding="utf-8"))["pick"] is None
 
 
-def test_v3_pick_needs_a_record_a_bench_result_and_a_file_for_every_candidate(capsys, graph_a):
+def test_v3_pick_needs_all_three_candidates_each_with_its_file_record_and_bench_result(capsys, graph_a):
+    # The pick's letters are the ones v3-train trains.
+    assert model_file.CANDIDATES == tuple(train.CANDIDATES) == ("A", "B", "C")
     assert cli.main(["v3-pick"]) == 1
     assert "bench.json does not exist: run v3-bench first" in capsys.readouterr().err
-    models = write_candidate_files(graph_a, {"A": 0.6, "B": 0.7})
-    bench.write({"A": result(onnx_sha256=models["A"].header["onnx"]["sha256"])})
+    # B's training died before it wrote anything. A and C, each complete, are not picked from: B would drop out of the
+    # table, and that could change the pick.
+    models = write_candidate_files(graph_a, {"A": 0.6, "C": 0.75})
+    bench.write({letter: result(onnx_sha256=model.header["onnx"]["sha256"]) for letter, model in models.items()})
     assert cli.main(["v3-pick"]) == 1
-    assert "candidate B has no result in bench.json" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert ("B lacks its file (v3-candidate-B.bin), its record (v3-candidate-B.json) and its result in bench.json"
+            in err)
+    assert err.count("\n") == 1 and "A lacks" not in err and "C lacks" not in err
+    assert not (store.reports_dir() / "v3" / "pick.json").exists()
+    # Every candidate that lacks something is named, with what it lacks: B's file without its record, and C not benched.
+    models |= write_candidate_files(graph_a, {"B": 0.7})
     (store.data_dir() / "models" / "v3-candidate-B.json").unlink()
+    bench.write({letter: result(onnx_sha256=models[letter].header["onnx"]["sha256"]) for letter in "AB"})
     assert cli.main(["v3-pick"]) == 1
-    assert "v3-candidate-B.bin has no record" in capsys.readouterr().err
-    (store.data_dir() / "models" / "v3-candidate-B.bin").unlink()
+    assert "B lacks its record (v3-candidate-B.json); C lacks its result in bench.json" in capsys.readouterr().err
+    # All three with their files, records and bench results: the pick is made among them.
+    write_candidate_files(graph_a, {"B": 0.7})
+    bench.write({letter: result(onnx_sha256=model.header["onnx"]["sha256"]) for letter, model in models.items()})
     assert cli.main(["v3-pick"]) == 0
+    written = json.loads((store.reports_dir() / "v3" / "pick.json").read_text(encoding="utf-8"))
+    assert list(written["table"]) == ["A", "B", "C"] and written["pick"] == "C"
 
 
 # In Chrome
