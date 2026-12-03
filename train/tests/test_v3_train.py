@@ -203,8 +203,8 @@ def candidate_path(candidate: str, suffix: str = ".bin"):
 
 
 SIDECAR_KEYS = {"candidate", "base", "base_revision", "licence", "sha256", "onnx_sha256", "bytes", "lr", "epoch",
-                "dev_kappa_by_lr", "dev", "dev_labels_sha256", "graph_optimization", "quantization_agreement", "train_n",
-                "left_out"}
+                "dev_kappa_by_lr", "dev", "dev_labels_sha256", "graph_optimization", "quantization_agreement",
+                "train_n", "left_out"}
 
 
 # The targets and the loss

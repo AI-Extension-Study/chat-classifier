@@ -252,8 +252,8 @@ def test_the_pick_drops_slow_candidates_then_takes_the_smallest_within_0_02():
 
 
 def test_pick_records_a_dropped_candidate_better_by_more_than_0_02(capsys, graph_a):
-    # C is the best but slow, so dropped; B, the best of the rest, is the pick, and C beats it on dev by 0.05. The design
-    # picks under the speed budgets, and the controller's ruling stops Run 3 before v3-eval for the user then.
+    # C is the best but slow, so dropped; B, the best of the rest, is the pick, and C beats it on dev by 0.05. The
+    # design picks under the speed budgets, and the controller's ruling stops Run 3 before v3-eval for the user then.
     slow_c = pick.pick(three(C={"bench": measured("C", 25.0)}), DEV_LABELS)
     assert slow_c["pick"] == "B"
     assert slow_c.get("dropped_better") == [{"candidate": "C", "dev_kappa_main": 0.75, "by": pytest.approx(0.05),
@@ -361,7 +361,8 @@ def test_the_picks_refusals_say_to_delete_the_file_and_its_record_then_train_aga
     remedy = (f"delete the never-used file and its record, {folder / 'v3-candidate-B.bin'} and "
               f"{folder / 'v3-candidate-B.json'}, then train B again: v3-train refuses while a candidate's file exists")
     for changes, start in (({"sha256": "ef" * 32}, "candidate B: the file's sha256 efef"),
-                           ({"graph_optimization": None}, "candidate B: its record does not name the graph optimization"),
+                           ({"graph_optimization": None}, "candidate B: its record does not name the graph "
+                                                          "optimization"),
                            ({"graph_optimization": "all"}, "candidate B: its record's dev scores ran at graph "
                                                            "optimization 'all'")):
         with pytest.raises(ValueError) as refused:
@@ -371,8 +372,8 @@ def test_the_picks_refusals_say_to_delete_the_file_and_its_record_then_train_aga
 
 
 def test_pick_refuses_records_whose_dev_labels_differ():
-    # Each record names the dev labels its kappa was scored against. A, B and C must name the same ones, and they must be
-    # the dev labels as they are now, or the pick would rank kappas that describe different labels.
+    # Each record names the dev labels its kappa was scored against. A, B and C must name the same ones, and they must
+    # be the dev labels as they are now, or the pick would rank kappas that describe different labels.
     assert pick.pick(three(), DEV_LABELS)["pick"] == "C"
     other = hashlib.sha256(b"other dev labels").hexdigest()
     folder = store.data_dir() / "models"
@@ -415,8 +416,8 @@ def test_pick_refuses_when_the_dev_labels_changed_since_training(capsys, graph_a
             name = votes.VOTE_JOBS[voter]
             for paste in jobs.read_job(name)["pastes"]:
                 if all(where(by_id[item_id]) for item_id in paste["item_ids"]):
-                    log_try(jobs.jobs_root() / name, paste["id"], 2, reply(paste, dict.fromkeys(paste["item_ids"], label)),
-                            True, votes.MODELS[voter][1])
+                    text = reply(paste, dict.fromkeys(paste["item_ids"], label))
+                    log_try(jobs.jobs_root() / name, paste["id"], 2, text, True, votes.MODELS[voter][1])
 
     def in_dev(item):
         return item.meta["pool"] in pools.TRAIN_POOLS and pools.is_dev(item)
@@ -828,8 +829,8 @@ def test_bench_and_pick_refuse_once_v3_is_recorded(monkeypatch, capsys, graph_a)
     for command in (["v3-bench"], ["v3-bench", "--self-check"], ["v3-pick"]):
         assert cli.main(command) == 1
         assert capsys.readouterr().err == (
-            f"{command[0]}: version 3 is recorded in {metrics} with model sha256 {models['A'].sha256}, so its bench and "
-            "pick records are fixed; a new candidate is version 4's\n")
+            f"{command[0]}: version 3 is recorded in {metrics} with model sha256 {models['A'].sha256}, so its bench "
+            "and pick records are fixed; a new candidate is version 4's\n")
     assert (measured.read_bytes(), picked.read_bytes()) == written
 
 
@@ -849,9 +850,9 @@ def test_v3_bench_and_v3_pick_refuse_while_a_dev_paste_is_unfinished(monkeypatch
     for command in ("v3-bench", "v3-pick"):
         assert cli.main([command]) == 1
         err = capsys.readouterr().err
-        assert err.startswith(f"{command} needs finished labels: job vote-haiku has 1 paste not finished that holds test "
-                              f"or dev messages ({dev['id']}): finish it with ./bin/paste v3-vote --voter haiku --budget "
-                              "USD; ")
+        assert err.startswith(f"{command} needs finished labels: job vote-haiku has 1 paste not finished that holds "
+                              f"test or dev messages ({dev['id']}): finish it with ./bin/paste v3-vote --voter haiku "
+                              "--budget USD; ")
         # Its messages lack a vote, so they need the decider too, whose job is not made.
         assert "job vote-sonnet is not made, and " in err
     assert cli.main(["v3-bench", "--self-check"]) == 1

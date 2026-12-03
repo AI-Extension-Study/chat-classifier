@@ -254,8 +254,9 @@ def _pick(args: argparse.Namespace) -> None:
         # The controller's ruling on speed: a dropped candidate this much better stops Run 3 for the user. Five
         # decimals, so a difference near the margin reads as it is.
         for found in result["dropped_better"]:
+            picked = result["table"][chosen]["dev_kappa"]
             print(f"{found['candidate']} beats the pick, {chosen}, by {found['by']:.5f} on dev "
-                  f"({found['dev_kappa_main']:.5f} against {result['table'][chosen]['dev_kappa']:.5f}) but was dropped: "
+                  f"({found['dev_kappa_main']:.5f} against {picked:.5f}) but was dropped: "
                   f"{'; '.join(found['reasons'])}. Stop before v3-eval and ask the user.")
     print(f"Wrote {_shown(pick.write(result))}.")
 
@@ -313,20 +314,25 @@ def _eval(args: argparse.Namespace) -> None:
 
 
 def spend_record() -> dict:
-    """Per line its account, job, cap, spent and left; per job its line, provider, model, spent, and the reserve it
-    holds for its unsettled requests (part of spent); and the totals. Spent counts every reserve not settled yet."""
-    lines = {}
-    for n, line in budget.LINES.items():
-        spent = budget.line_spent(n)
-        lines[str(n)] = {**line, "spent": round(spent, 6), "left": round(line["cap"] - spent, 6)}
-    per_job = {}
+    """Per line its account, job, cap, spent, held and left; per job its line, provider, model, spent, and the reserve
+    it holds for its unsettled requests (held, part of spent); and the totals. Spent counts every reserve not settled
+    yet; a line's held is the sum of its jobs' held, so the report can say how much of spent is reserve."""
+    per_job, held = {}, {}
     for name in jobs.job_names():
         job, ledger = jobs.read_job(name, pastes=False), jobs.ledger(name)
         per_job[name] = {"line": job["line"], "provider": job["provider"], "model": job["model"],
                          "spent": round(ledger["spent"], 6), "held": round(ledger["held"], 6), "unsettled": ledger["unsettled"]}
+        held[job["line"]] = held.get(job["line"], 0.0) + ledger["held"]
+    lines = {}
+    for n, line in budget.LINES.items():
+        spent = budget.line_spent(n)
+        lines[str(n)] = {**line, "spent": round(spent, 6), "held": round(held.get(n, 0.0), 6),
+                         "left": round(line["cap"] - spent, 6)}
     cap = sum(line["cap"] for line in budget.LINES.values())
     spent = sum(line["spent"] for line in lines.values())
-    return {"lines": lines, "jobs": per_job, "total": {"cap": cap, "spent": round(spent, 6), "left": round(cap - spent, 6)}}
+    held_total = sum(line["held"] for line in lines.values())
+    return {"lines": lines, "jobs": per_job, "total": {"cap": cap, "spent": round(spent, 6),
+                                                       "held": round(held_total, 6), "left": round(cap - spent, 6)}}
 
 
 def _spend(args: argparse.Namespace) -> None:

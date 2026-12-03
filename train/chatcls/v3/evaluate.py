@@ -699,13 +699,20 @@ def _records_section(result: dict) -> list[str]:
         lines += [f"Spend: reports/v{version}/spend.json is not there.", ""]
     else:
         total = spend["total"]
-        lines += [f"Spend (reports/v{version}/spend.json), each line's cap, spent and left:", "",
-                  *_table(["Line", "Account", "Job", "Cap", "Spent", "Left"],
+        lines += [f"Spend (reports/v{version}/spend.json), each line's cap, spent, held and left:", "",
+                  *_table(["Line", "Account", "Job", "Cap", "Spent", "Held", "Left"],
                           [*([n, line["account"], line["job"], f"${line['cap']:.2f}", f"${line['spent']:.4f}",
-                              f"${line['left']:.4f}"] for n, line in spend["lines"].items()),
-                           ["all lines", "", "", f"${total['cap']:.2f}", f"${total['spent']:.4f}",
-                            f"${total['left']:.4f}"]]), ""]
+                              _held(line), f"${line['left']:.4f}"] for n, line in spend["lines"].items()),
+                           ["all lines", "", "", f"${total['cap']:.2f}", f"${total['spent']:.4f}", _held(total),
+                            f"${total['left']:.4f}"]]), "",
+                  "Held is a reserve for requests not settled yet, counted in spent: a run that collects them frees "
+                  "what they did not cost.", ""]
     return lines
+
+
+def _held(row: dict) -> str:
+    """A spend.json row's held; "not recorded" in a spend.json written before its rows named it."""
+    return "not recorded" if row.get("held") is None else f"${row['held']:.4f}"
 
 
 def _others_section(result: dict) -> list[str]:

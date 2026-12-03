@@ -428,8 +428,8 @@ def test_the_labels_are_unfinished_until_both_voters_are_made_and_the_decider_wh
     with pytest.raises(ValueError) as refused:
         votes.check_finished("v3-pick")
     assert str(refused.value) == (
-        "v3-pick needs finished labels: job vote-deepseek is not made: run ./bin/paste v3-vote --voter deepseek --budget "
-        "USD; job vote-haiku is not made: run ./bin/paste v3-vote --voter haiku --budget USD")
+        "v3-pick needs finished labels: job vote-deepseek is not made: run ./bin/paste v3-vote --voter deepseek "
+        "--budget USD; job vote-haiku is not made: run ./bin/paste v3-vote --voter haiku --budget USD")
     # Both voters finished and agreeing: no message needs the decider, so vote-sonnet need not be made.
     finished_votes(items)
     said = []
@@ -443,8 +443,8 @@ def test_the_labels_are_unfinished_until_both_voters_are_made_and_the_decider_wh
     assert [item.item_id for item in votes.decider_items(items)] == [split]
     with pytest.raises(ValueError) as refused:
         votes.check_finished("v3-train")
-    assert str(refused.value) == (f"v3-train needs finished labels: job vote-sonnet is not made, and 1 message needs the "
-                                  f"decider ({split}): run ./bin/paste v3-vote --voter sonnet --budget USD")
+    assert str(refused.value) == (f"v3-train needs finished labels: job vote-sonnet is not made, and 1 message needs "
+                                  f"the decider ({split}): run ./bin/paste v3-vote --voter sonnet --budget USD")
     name = votes.make_job("vote-sonnet", votes.decider_items(items), voter="sonnet", line=6)
     log_whole(name, {split: ("navigational", False)}, SONNET)
     votes.check_finished("v3-train", say=said.append)

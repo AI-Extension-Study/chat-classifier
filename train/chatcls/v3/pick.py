@@ -130,7 +130,8 @@ def _train_again(letters) -> str:
     file and its record, which nothing has used yet, are deleted first."""
     letters = list(letters)
     folder = store.data_dir() / "models"
-    paths = [str(_shown(folder / f"v3-candidate-{letter}{suffix}")) for letter in letters for suffix in (".bin", ".json")]
+    paths = [str(_shown(folder / f"v3-candidate-{letter}{suffix}"))
+             for letter in letters for suffix in (".bin", ".json")]
     files = "file and its record" if len(letters) == 1 else "files and their records"
     return (f"delete the never-used {files}, {_listed(paths)}, then train {_listed(letters)} again: v3-train refuses "
             "while a candidate's file exists")
@@ -175,9 +176,9 @@ def pick(candidates: dict[str, dict], dev_labels_sha256: str) -> dict:
     its numbers and where it stands.
 
     dropped_better lists each dropped candidate whose dev kappa is more than MARGIN above the pick's, as
-    {"candidate", "dev_kappa_main", "by", "reasons"}, and is empty when there is none or no pick. The controller's ruling
-    on speed stops Run 3 before v3-eval for the user then: the budgets would decide the bake-off, and changing them after
-    the test pools are scored would let the test pools pick the model."""
+    {"candidate", "dev_kappa_main", "by", "reasons"}, and is empty when there is none or no pick. The controller's
+    ruling on speed stops Run 3 before v3-eval for the user then: the budgets would decide the bake-off, and changing
+    them after the test pools are scored would let the test pools pick the model."""
     if not candidates:
         raise ValueError("no candidate to pick from")
     letters = sorted(candidates)

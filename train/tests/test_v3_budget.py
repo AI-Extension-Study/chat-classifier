@@ -373,11 +373,11 @@ def test_v3_spend_prints_each_line_then_each_job_and_writes_spend_json(capsys):
     assert cli.main(["v3-spend", "--write"]) == 0
     assert str(path) in capsys.readouterr().out
     record = json.loads(path.read_text(encoding="utf-8"))
-    assert record["lines"]["3"] == {**DESIGN_TABLE["3"], "spent": 0.375, "left": 4.625}
-    assert record["lines"]["8"] == {**DESIGN_TABLE["8"], "spent": 0.0, "left": 5.0}
+    assert record["lines"]["3"] == {**DESIGN_TABLE["3"], "spent": 0.375, "held": 0.125, "left": 4.625}
+    assert record["lines"]["8"] == {**DESIGN_TABLE["8"], "spent": 0.0, "held": 0.0, "left": 5.0}
     assert record["jobs"]["pilot-haiku"] == {"line": 3, "provider": "anthropic", "model": HAIKU, "spent": 0.375,
                                              "held": 0.125, "unsettled": 1}
-    assert record["total"] == {"cap": 50, "spent": 0.375, "left": 49.625}
+    assert record["total"] == {"cap": 50, "spent": 0.375, "held": 0.125, "left": 49.625}
     # v3's errors print as one line, like the paste loop's.
     assert set(v3_cli.ERRORS) <= set(cli.LOOP_ERRORS)
     assert {budget.LineBusy, budget.OverBudget, jobs.PeakHours, anthropic_run.ApiError, anthropic_run.IncompleteBatch,

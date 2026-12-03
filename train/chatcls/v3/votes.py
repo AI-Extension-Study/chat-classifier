@@ -420,8 +420,9 @@ def _unfinished_problems(name: str, parts: Mapping[str, str], counted: list, *, 
             holding = ""
             if training_ok:
                 holding = f" that {'holds' if len(stopping) == 1 else 'hold'} test or dev messages"
-            problems.append(f"job {name} has {_count(len(stopping), 'paste')} not finished{holding} ({_some(stopping)}): "
-                            f"finish {'it' if len(stopping) == 1 else 'them'} with {_finish(name)}")
+            problems.append(f"job {name} has {_count(len(stopping), 'paste')} not finished{holding} "
+                            f"({_some(stopping)}): finish {'it' if len(stopping) == 1 else 'them'} with "
+                            f"{_finish(name)}")
         else:
             counted.append((name, len(left), sum(len(held[paste_id]) for paste_id in left)))
     return problems

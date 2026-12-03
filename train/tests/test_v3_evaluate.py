@@ -18,7 +18,7 @@ import torch
 from chatcls import cli, store
 from chatcls.items import Item, Turn
 from chatcls.taxonomy import PLATFORMS
-from chatcls.v3 import bench, evaluate, export, jobs, model_file, nets, pick, pools, simulate, votes
+from chatcls.v3 import bench, budget, evaluate, export, jobs, model_file, nets, pick, pools, simulate, votes
 from chatcls.v3 import cli as v3_cli
 from chatcls.v3.inputs import Encoder
 from chatcls.v3.labels import MAIN_LABELS
@@ -647,6 +647,33 @@ def test_the_report_records_the_model_sha256_for_version_3(graphs, shared):
     again = evaluate.evaluate(paths["A"], n_boot=100)
     evaluate.write_report(again, folder)
     assert [(folder / name).read_text(encoding="utf-8") for name in names] == texts
+
+
+def test_the_spend_table_shows_what_is_held(graphs, shared):
+    small().run()
+    # check1r2-opus on line 7 has a batch still out, as at babea7b: its worst case is held, and counted in spent.
+    votes.make_job("check1r2-opus", pools.read([pools.WILDCHAT_TEST])[:2], voter="opus", line=7)
+    open_batch("check1r2-opus")
+    record = v3_cli.spend_record()
+    assert (record["lines"]["7"].get("held"), record["total"].get("held")) == (0.25, 0.25)
+    assert record["lines"]["7"]["spent"] == round(budget.line_spent(7), 6) and record["lines"]["2"].get("held") == 0
+    paths = race(graphs)
+    folder = store.reports_dir() / "v3"
+    report = evaluate.write_report(evaluate.evaluate(paths["A"], n_boot=50), folder).read_text(encoding="utf-8")
+    line, total = record["lines"]["7"], record["total"]
+    assert "| Line | Account | Job | Cap | Spent | Held | Left |" in report
+    assert (f"| 7 | anthropic | {line['job']} | $5.00 | ${line['spent']:.4f} | $0.2500 | ${line['left']:.4f} |"
+            in report)
+    assert f"| all lines |  |  | $50.00 | ${total['spent']:.4f} | $0.2500 | ${total['left']:.4f} |" in report
+    assert "Held is a reserve for requests not settled yet, counted in spent" in report
+    # A spend.json written before its lines named what they hold says so in that column, not a number.
+    written = json.loads((folder / "spend.json").read_text(encoding="utf-8"))
+    for row in (*written["lines"].values(), written["total"]):
+        del row["held"]
+    store._write_json(folder / "spend.json", written)
+    report = evaluate.write_report(evaluate.evaluate(paths["A"], n_boot=50), folder).read_text(encoding="utf-8")
+    assert (f"| 7 | anthropic | {line['job']} | $5.00 | ${line['spent']:.4f} | not recorded | ${line['left']:.4f} |"
+            in report)
 
 
 def test_metrics_name_the_test_and_opus_label_digests(graphs, shared):
