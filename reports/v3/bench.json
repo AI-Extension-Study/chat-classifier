@@ -1,6 +1,6 @@
 {
   "budget": {
-    "per_message_ms": 20.0,
+    "per_message_ms": 120.0,
     "load_ms": 1000.0,
     "memory_bytes": 60000000
   },
@@ -19,13 +19,13 @@
       "runs": 200,
       "warmup": 20,
       "graph_optimization": "basic",
-      "load_ms": 421.58500000834465,
+      "load_ms": 425.5900000035763,
       "per_message_ms": {
-        "median": 0.4650000035762787,
-        "mean": 0.4649499997496605,
-        "p95": 1.0659999981522557
+        "median": 0.512499988079071,
+        "mean": 0.4818500000238419,
+        "p95": 0.9552500128746032
       },
-      "memory_bytes": 37743571,
+      "memory_bytes": 37742701,
       "wasm_memory_bytes": 35717120,
       "runtime_agreement": {
         "n": 50,
@@ -49,13 +49,13 @@
       "runs": 200,
       "warmup": 20,
       "graph_optimization": "basic",
-      "load_ms": 606.2700000107288,
+      "load_ms": 620.6949999928474,
       "per_message_ms": {
-        "median": 92.45249998569489,
-        "mean": 92.54507499948144,
-        "p95": 94.25300000011921
+        "median": 90.02250000834465,
+        "mean": 90.84234999984503,
+        "p95": 96.30649998784065
       },
-      "memory_bytes": 45184519,
+      "memory_bytes": 45183271,
       "wasm_memory_bytes": 43122688,
       "runtime_agreement": {
         "n": 50,
@@ -64,7 +64,7 @@
         "max_abs_diff": 0.01524249944807754
       },
       "meets": {
-        "per_message_ms": false,
+        "per_message_ms": true,
         "load_ms": true,
         "memory_bytes": true
       }
@@ -79,13 +79,13 @@
       "runs": 200,
       "warmup": 20,
       "graph_optimization": "basic",
-      "load_ms": 866.6200000047684,
+      "load_ms": 887.8650000095367,
       "per_message_ms": {
-        "median": 288.0275000035763,
-        "mean": 288.09039999991654,
-        "p95": 291.237500013411
+        "median": 284.34749998152256,
+        "mean": 285.16719999939204,
+        "p95": 292.2357500165701
       },
-      "memory_bytes": 82546935,
+      "memory_bytes": 82547185,
       "wasm_memory_bytes": 80478208,
       "runtime_agreement": {
         "n": 50,

@@ -2,7 +2,7 @@
 
 A small classifier that runs in a study participant's browser and labels each user message of a chat with two category sets from Chatterji et al. (2025), "How People Use ChatGPT" (NBER w34255): Asking/Doing/Expressing, and the paper's 7 topic groups. The paper's third, work or not, was dropped on 2026-12-01: the labeller could not label it consistently (design doc, Scope). Only the labels leave the browser. It exists to show which chatbot the AI-Extension study's participants use for which kinds of task.
 
-Status: the labelling pipeline (issue #1) is built, and every pool is labelled to its target through deepseek-flash (2026-12-01). v1 is trained and evaluated and fails the bar (`reports/v1/report.md`). Design: `docs/superpowers/specs/2026-11-30-chat-classifier-design.md`. Plans: `docs/superpowers/plans/2026-11-30-labelling-pipeline.md` and `docs/superpowers/plans/2026-12-01-classifier-v1.md`.
+Status: the labelling pipeline (issue #1) is built, and every pool is labelled to its target through deepseek-flash (2026-12-01). v1 is trained and evaluated and fails the bar (`reports/v1/report.md`). v3 (new labels, model votes, a small transformer) fails its bar on rule 1 and stays out of the extension (2026-12-03, `reports/v3/report.md`; see v3 below). Design: `docs/superpowers/specs/2026-11-30-chat-classifier-design.md`. Plans: `docs/superpowers/plans/2026-11-30-labelling-pipeline.md` and `docs/superpowers/plans/2026-12-01-classifier-v1.md`.
 
 Credits: real chats come from WildChat-1M (Zhao et al. 2024, `allenai/WildChat-1M`, ODC-BY). The labelling prompts are Appendix A of Chatterji et al. (2025), used verbatim. v3 also trains and tests on public search queries: NQ-open from Natural Questions (Kwiatkowski et al. 2019; Lee et al. 2019; `google-research-datasets/nq_open`, CC BY-SA 3.0), MS MARCO v2.1 (Nguyen et al. 2016, `microsoft/ms_marco`) and ORCAS (Craswell et al. 2020). Microsoft's terms allow MS MARCO and ORCAS for non-commercial research only and grant no licence (https://microsoft.github.io/msmarco/, https://microsoft.github.io/msmarco/ORCAS); `train/chatcls/v3/search.py` pins each source and records its terms.
 
@@ -176,3 +176,26 @@ Everything the loop writes stays in `data/`, which git ignores except `data/MANI
 `./bin/paste model-eval data/models/v<N>-<base>.bin [--boot 2000]` scores that file on `real-test` and `synthetic-test` against the design doc's bar, prints the verdict, and writes `reports/v<N>/report.md`, `metrics.json` and `confusion.json`.
 
 v1 (potion-base-8M, 2026-12-01) fails the bar on intent kappa, the real-test share errors and the synthetic-test platform gaps: `reports/v1/report.md`, with model-train's printout in `reports/v1/train.txt`.
+
+## v3
+
+v3 labels each message with five main labels, in decision order (social_other, make_change, navigational, fact_lookup, explanation_advice), and a Commercial flag. DeepSeek flash and Claude Haiku 5.5 vote on every message, Claude Sonnet 5.5 decides where they split, and Claude Opus 5.5 checks samples. Three candidate models train on the votes, and one is picked on dev under speed budgets measured in Chrome. Design: `docs/superpowers/specs/2026-12-02-classifier-v3-design.md`. Plan: `docs/superpowers/plans/2026-12-02-classifier-v3.md`.
+
+Result (2026-12-03): the pick, candidate B (BERT-Mini, 8-bit, 11.7 MB, 90 ms per message at 160 tokens in throttled Chrome), fails the bar on rule 1, with a kappa with Opus of 0.861 where 0.881 is needed, and holds rule 2, with WildChat share errors inside +1.8 points. It stays out of the extension until the team has looked at why: `reports/v3/report.md`, and the design's "Result" section.
+
+The commands, from the repo root, in the order they ran. Each paid one names its budget line, whose cap is in `train/config/v3_budget.json`; `--budget` caps the run within the line.
+
+| Step | Command | Writes |
+|---|---|---|
+| Pools | `./bin/paste v3-pools [--freeze]` | the WildChat and search-query pools and their dev split |
+| Synthetic chats | `./bin/paste v3-cells --split train\|test [--n N]`, then `./bin/paste v3-gen --split train\|test --budget USD`, then `--freeze` | the cells and chats, in `data/` |
+| Pilot | `./bin/paste v3-pilot --voter deepseek\|haiku\|sonnet --budget USD [--round N]`, `./bin/paste v3-check --set 1 --budget USD [--round N]`, `./bin/paste v3-pilot-report [--round N]` | `reports/v3/pilot.md`, `pilot2.md` |
+| Votes | `./bin/paste v3-vote --voter deepseek\|haiku --budget USD`, then `--voter sonnet` | `data/v3/jobs/vote-*` |
+| Opus's test check | `./bin/paste v3-check --set 2 --budget USD` | `data/v3/jobs/check2-opus` |
+| Status and spend | `./bin/paste v3-status`, `./bin/paste v3-spend --write` | `reports/v3/spend.json` |
+| Train | `./bin/paste v3-train --candidate A\|B\|C` | `data/models/v3-candidate-<X>.bin` and `.json`; printout in `reports/v3/train.txt` |
+| Speed | `./bin/paste v3-bench --self-check`, then `./bin/paste v3-bench` | `reports/v3/bench.json` |
+| Pick | `./bin/paste v3-pick` | `reports/v3/pick.json` |
+| Evaluate | `./bin/paste v3-eval data/models/v3-candidate-<X>.bin --others` | `reports/v3/report.md`, `metrics.json`, `confusion.json` |
+
+DeepSeek jobs do not run in DeepSeek's peak hours unless given `--peak-ok`. `v3-train`, `v3-bench`, `v3-pick` and `v3-eval` refuse while a vote job (and, for `v3-eval`, Opus's test check) still has a batch out or a test or dev paste unfinished. Once `metrics.json` records v3, training, the bench and the pick refuse to change it.

@@ -1,0 +1,74 @@
+{
+  "what": "Informational, not v3-bench: the median ms per message of each candidate in Chrome at fixed input lengths, and the dev items' unpadded input lengths, to say what a message of real length costs. v3-bench times every message padded to 160 tokens, the design's budget; the extension runs each message unpadded.",
+  "measured": "2026-12-03, about 10:56 UTC, by the controller's script (not committed): train/bench/bench.mjs on rows cut to each length from the bench's 160-token rows of dev items (the cost depends on the length, not the ids); Chrome 158.0.8127.91, CPU throttled 4 times, one thread, basic graph optimization, 100 timed runs after 10 warm-up runs per length; the fix wave's tests ran on the same machine at the time.",
+  "files": "the dry-run candidates trained 2026-12-03 10:15-10:52 UTC, the same networks and 8-bit export as the final ones (only the weights differ, which does not change the time). At 160 tokens the sweep gave B 93.97 ms, and v3-bench on the final file 92.45 ms.",
+  "per_candidate": "median_ms by input length in tokens; dev_lengths: the 7,964 dev items through each candidate's encoder, unpadded; dev_mean_ms_unpadded and dev_median_ms_unpadded: each dev item's length mapped to a time by linear interpolation between the measured lengths.",
+  "candidates": {
+    "A": {
+      "dev_lengths": {
+        "n": 7964,
+        "mean": 61.926670015067806,
+        "p10": 9.0,
+        "p25": 12.0,
+        "p50": 32.0,
+        "p75": 112.0,
+        "p90": 160.0,
+        "share_at_160": 0.17403314917127072
+      },
+      "median_ms": {
+        "16": 0.050000011920928955,
+        "32": 0.05500000715255737,
+        "64": 0.07500001788139343,
+        "96": 0.10500001907348633,
+        "128": 0.3199999928474426,
+        "160": 0.5025000125169754
+      },
+      "dev_mean_ms_unpadded": 0.15942722873167953,
+      "dev_median_ms_unpadded": 0.05500000715255737
+    },
+    "B": {
+      "dev_lengths": {
+        "n": 7964,
+        "mean": 61.926670015067806,
+        "p10": 9.0,
+        "p25": 12.0,
+        "p50": 32.0,
+        "p75": 112.0,
+        "p90": 160.0,
+        "share_at_160": 0.17403314917127072
+      },
+      "median_ms": {
+        "16": 9.747499987483025,
+        "32": 17.905000001192093,
+        "64": 35.51250000298023,
+        "96": 52.38749998807907,
+        "128": 70.6875,
+        "160": 93.96500000357628
+      },
+      "dev_mean_ms_unpadded": 36.664402520600795,
+      "dev_median_ms_unpadded": 17.905000001192093
+    },
+    "C": {
+      "dev_lengths": {
+        "n": 7964,
+        "mean": 61.926670015067806,
+        "p10": 9.0,
+        "p25": 12.0,
+        "p50": 32.0,
+        "p75": 112.0,
+        "p90": 160.0,
+        "share_at_160": 0.17403314917127072
+      },
+      "median_ms": {
+        "16": 29.980000004172325,
+        "32": 56.49000000953674,
+        "64": 110.6950000077486,
+        "96": 172.2199999988079,
+        "128": 223.20000000298023,
+        "160": 283.61500000953674
+      },
+      "dev_mean_ms_unpadded": 113.52826771804706,
+      "dev_median_ms_unpadded": 56.49000000953674
+    }
+  }
+}
