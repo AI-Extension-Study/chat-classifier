@@ -1,5 +1,5 @@
-"""v3's commands for ./bin/paste, which chatcls/cli.py registers: so far v3-spend, v3-pools, v3-cells, v3-gen, v3-pilot,
-v3-check, v3-vote, v3-pilot-report, v3-status, v3-train, v3-bench and v3-pick; later tasks add the rest."""
+"""v3's commands for ./bin/paste, which chatcls/cli.py registers: v3-spend, v3-pools, v3-cells, v3-gen, v3-pilot,
+v3-check, v3-vote, v3-pilot-report, v3-status, v3-train, v3-bench, v3-pick and v3-eval."""
 
 import argparse
 import importlib.metadata
@@ -100,9 +100,15 @@ def add_commands(commands) -> dict[str, Callable[[argparse.Namespace], None]]:
                                                               "--self-check, the first one's file is the one served")
     commands.add_parser("v3-pick", help="pick the candidate on dev under the speed budgets: the smallest file within "
                                         "0.02 of the best dev kappa; write reports/v3/pick.json")
+    eval_ = commands.add_parser("v3-eval", help="score the picked candidate's model file on the test pools against the "
+                                                "bar, and write reports/v3/report.md, metrics.json and confusion.json")
+    eval_.add_argument("model_file", type=Path, help="the picked candidate's file, data/models/v3-candidate-<X>.bin")
+    eval_.add_argument("--boot", type=int, default=2000, help="bootstrap resamples for the intervals (default 2000)")
+    eval_.add_argument("--others", action="store_true", help="also score the other candidates' files in data/models/, "
+                                                             "after the pick and for information only")
     return {"v3-spend": _spend, "v3-pools": _pools, "v3-cells": _cells, "v3-gen": _gen, "v3-pilot": _pilot,
             "v3-check": _check, "v3-vote": _vote, "v3-pilot-report": _pilot_report, "v3-status": _status,
-            "v3-train": _train, "v3-bench": _bench, "v3-pick": _pick}
+            "v3-train": _train, "v3-bench": _bench, "v3-pick": _pick, "v3-eval": _eval}
 
 
 # The loggers v3-train quiets while it runs: torch's (its exporter logs the opset it converts from and a missing
@@ -221,6 +227,35 @@ def _pick(args: argparse.Namespace) -> None:
         print(f"Pick: {chosen}, the smallest file within {pick.MARGIN:g} of the best (dev kappa "
               f"{result['table'][chosen]['dev_kappa']:.3f}).")
     print(f"Wrote {_shown(pick.write(result))}.")
+
+
+def _eval(args: argparse.Namespace) -> None:
+    """evaluate.evaluate on the picked file and, with --others, evaluate.others on the other candidates' files in
+    data/models/; then the report, and the verdict, each rule with what it needs and what was found, the unbiased model,
+    what was scored, the other candidates and the paths written."""
+    from chatcls.v3 import evaluate     # here: it loads onnxruntime, which the other commands do without
+    from chatcls.v3.model_file import CANDIDATES
+
+    result = evaluate.evaluate(args.model_file, n_boot=args.boot)
+    version, picked = result["model"]["classifier_version"], result["model"]["candidate"]
+    if args.others:
+        folder = store.data_dir() / "models"
+        paths = [folder / f"v{version}-candidate-{letter}.bin" for letter in CANDIDATES if letter != picked]
+        paths = [path for path in paths if path.exists()]
+        if paths:
+            result["others"] = evaluate.others(paths, n_boot=args.boot)
+    path = evaluate.write_report(result, store.reports_dir() / f"v{version}")
+    print(evaluate.verdict(result))
+    for what, needs, found, holds in evaluate.bar_rows(result):
+        print(f"  {what}: {found}; needs {needs}. {'Holds' if holds else 'Fails'}.")
+    print(evaluate.unbiased_line(result))
+    scored = [f"{name} {counts['main']['scored']:,} of {counts['items']:,} messages"
+              for name, counts in result["pools"].items()]
+    print(f"Scored on the main label: {', '.join(scored)}; a message without a voted label is left out.")
+    if args.others:
+        print(evaluate.others_line(result) or "--others: data/models/ holds no other candidate's file, so none was "
+                                              "scored.")
+    print(f"Wrote {_shown(path)}, metrics.json and confusion.json.")
 
 
 def spend_record() -> dict:
