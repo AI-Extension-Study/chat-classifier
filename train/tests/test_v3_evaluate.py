@@ -662,6 +662,10 @@ def test_other_candidates_are_marked_for_information_only(graphs, shared):
         assert set(scored) >= {"rules", "scopes", "gaps", "unbiased", "confusion"}
         assert scope(scored, "overall")["accuracy"] == 0.0 and scope(result, "overall")["accuracy"] > 0.9
         assert scope(scored, "overall", "commercial") == scope(result, "overall", "commercial")
+        # Their scores and intervals, with no verdict: no passes, and no rule says whether it holds.
+        assert "passes" not in scored and [sorted(rule) for rule in scored["rules"]] == [
+            sorted(set(rule) - {"holds"}) for rule in result["rules"]]
+        assert scored["rules"][1]["outside"] and scope(scored, "wildchat")["labels"][FL]["share_error"]["low"] < 0
     # The verdict and the record are the pick's alone.
     before = evaluate.verdict(result)
     result["others"] = found
@@ -671,6 +675,10 @@ def test_other_candidates_are_marked_for_information_only(graphs, shared):
     metrics = json.loads((folder / "metrics.json").read_text(encoding="utf-8"))
     assert metrics["model"]["candidate"] == "A" and store.recorded_sha256(3) == a.sha256
     assert metrics["others"]["information_only"] is True and "confusion" not in metrics["others"]["candidates"]["B"]
+    # In metrics.json, the other candidates' records hold no verdict key anywhere; the pick's record keeps its own.
+    assert all(metrics["others"]["candidates"][letter]["information_only"] is True for letter in "BC")
+    assert '"passes"' not in json.dumps(metrics["others"]) and '"holds"' not in json.dumps(metrics["others"])
+    assert "passes" in metrics and all("holds" in rule for rule in metrics["rules"])
     confusion = json.loads((folder / "confusion.json").read_text(encoding="utf-8"))
     assert confusion["others"]["B"] == found["candidates"]["B"]["confusion"]
     assert "## Other candidates, after the pick, for information only" in report

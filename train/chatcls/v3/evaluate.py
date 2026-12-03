@@ -5,9 +5,9 @@ test messages with its predict, which runs B's and C's 8-bit graphs one message 
 onnxruntime session at basic graph optimization, as the extension will. No other session is made, so every number is
 the file's. Only the picked file is scored against the bar: evaluate refuses a file that reports/v<N>/pick.json does
 not pick, or not with the bytes it compared, and a file anywhere but data/models/v<N>-candidate-<X>.bin, the place
-metrics.json records. others scores the other candidates the same way, after the pick and for information only:
-another candidate is never tried on the test pools in the pick's place, since that would let the test pools pick the
-model.
+metrics.json records. others scores the other candidates the same way, after the pick and for information only, with
+no verdict (no passes, no rule's holds): another candidate is never tried on the test pools in the pick's place, since
+that would let the test pools pick the model.
 
 The reference is each test message's voted label (votes.voted: DeepSeek and Haiku, Sonnet where they split), the main
 label and the Commercial flag each its own. A message without a voted label on a head is left out of that head's
@@ -118,7 +118,8 @@ def others(paths: Sequence[Path], *, n_boot: int = 2000, seed: int = 0) -> dict:
     """The other candidates' files at paths, scored as evaluate scores the pick, on the same messages and resamples,
     after the pick and for information only: {"information_only": True, "after_pick" (the pick's candidate and
     sha256), "note", "n_boot", "seed", "candidates"}, candidates holding each one's model, information_only, rules,
-    passes, scopes, gaps, unbiased and confusion, in the order of paths.
+    scopes, gaps, unbiased and confusion, in the order of paths. They hold no verdict: no passes, and no rule's holds,
+    since the bar is the pick's alone.
 
     Raises ValueError before any pool is read: for no path; for n_boot or seed as evaluate does; for a file read_model
     refuses or not at its place in data/models/; for no pick.json or a pick of no candidate; for the pick's own file
@@ -150,6 +151,8 @@ def others(paths: Sequence[Path], *, n_boot: int = 2000, seed: int = 0) -> dict:
     candidates = {}
     for candidate, model in models.items():
         scored = _score(model, test, n_boot, seed)
+        del scored["passes"]
+        scored["rules"] = [{key: value for key, value in found.items() if key != "holds"} for found in scored["rules"]]
         candidates[candidate] = {"model": _identity(model), "information_only": True, **scored}
     note = (f"Scored after the pick ({picked['candidate']}), on the same messages and resamples, for information "
             "only. The bar is the picked model's alone, and these scores never change the pick: trying another "
