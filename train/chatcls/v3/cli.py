@@ -73,6 +73,10 @@ def add_commands(commands) -> dict[str, Callable[[argparse.Namespace], None]]:
     vote_.add_argument("--voter", choices=VOTERS, required=True)
     vote_.add_argument("--budget", type=float, required=True, help="the most this run may spend, in dollars")
     vote_.add_argument("--peak-ok", action="store_true", help=peak_ok)
+    vote_.add_argument("--partial", action="store_true", help="with --voter sonnet: make the decider's job from the votes "
+                                                              "so far, though a voter's job has pastes not finished (its "
+                                                              "line ran dry); the job is then fixed, and votes that come "
+                                                              "in later are never decided")
     report = commands.add_parser("v3-pilot-report", help="write reports/v3/pilot.md and pilot.json from a round's pilot "
                                                           "and check-1 jobs, with the proposed synthetic test size")
     report.add_argument("--round", type=int, default=1, help="the pilot's round (default 1)")
@@ -325,8 +329,9 @@ def _pilot(args: argparse.Namespace) -> None:
     _budget(args.budget)
     if voter == "sonnet":
         again = f" --round {round_no}" if round_no > 1 else ""
-        _require_done({votes.pilot_job(other, round_no): f"./bin/paste v3-pilot --voter {other}{again} --budget USD"
-                       for other in VOTERS[:2]})
+        needed = {votes.pilot_job(other, round_no): f"./bin/paste v3-pilot --voter {other}{again} --budget USD"
+                  for other in VOTERS[:2]}
+        _refuse_unfinished(_voter_jobs(needed), needed)
     votes.make_job(name, pilot.job_items(voter, round_no), voter=voter, line=votes.pilot_line(voter, round_no))
     _send(name, args.budget, peak_ok=args.peak_ok)
 
@@ -348,12 +353,24 @@ def _check(args: argparse.Namespace) -> None:
 
 def _vote(args: argparse.Namespace) -> None:
     """Make the voter's vote job if it is not there yet, and send it: deepseek and haiku over every message of the six
-    pools, the same pastes; sonnet over decider_items, so only once both of their jobs are done."""
+    pools, the same pastes; sonnet over decider_items, once both of their jobs are done, or with --partial from the
+    votes so far. The decider's job is made once: a later run sends what is left of it, whatever the voters' jobs
+    hold by then."""
     voter = args.voter
     name = votes.VOTE_JOBS[voter]
     _budget(args.budget)
+    if args.partial and voter != "sonnet":
+        raise ValueError("--partial goes with --voter sonnet: it makes the decider's job from the votes so far")
+    if voter == "sonnet" and name in jobs.job_names():
+        print(f"{name} is made already, and fixed: this run sends what is left of it.")
+        _send(name, args.budget, peak_ok=args.peak_ok)
+        return
     if voter == "sonnet":
-        _require_done({votes.VOTE_JOBS[other]: f"./bin/paste v3-vote --voter {other} --budget USD" for other in VOTERS[:2]})
+        needed = {votes.VOTE_JOBS[other]: f"./bin/paste v3-vote --voter {other} --budget USD" for other in VOTERS[:2]}
+        left = _voter_jobs(needed)
+        if not args.partial:
+            _refuse_unfinished(left, needed, ", or, if its line cannot pay for the rest, pass --partial to make the "
+                                             "decider's job from the votes so far")
     items = pools.read([*pools.TEST_POOLS, *pools.TRAIN_POOLS])
     if voter == "sonnet":
         items = votes.decider_items(items)
@@ -361,22 +378,35 @@ def _vote(args: argparse.Namespace) -> None:
             print("No message needs the decider: deepseek and haiku agree on every one, and none lacks a vote.")
             return
     votes.make_job(name, items, voter=voter, line=votes.VOTE_LINES[voter])
+    if args.partial:
+        print("--partial: " + ", ".join(f"{job} {_pastes(len(ids))} not finished" for job, ids in left.items())
+              + f". The decider's job {name} is made from the votes so far and is fixed from now on: votes that come in "
+                "later are never decided.")
     _send(name, args.budget, peak_ok=args.peak_ok)
 
 
-def _require_done(needed: dict[str, str]) -> None:
-    """Refuse, before anything is made, while one of the voters' jobs a decider job is made from is not made or not
-    finished: the decider's job is made once, so one made early would leave out splits still to come. needed maps each
-    job to the command that runs it."""
+def _voter_jobs(needed: dict[str, str]) -> dict[str, list[str]]:
+    """Each voter's job a decider's job is made from (needed maps it to the command that runs it), with its pastes not
+    finished. Raises ValueError, before anything is made, for a job not made yet: the decider needs both voters'."""
     made = set(jobs.job_names())
     for name, command in needed.items():
         if name not in made:
             raise ValueError(f"job {name} is not made yet, and the decider's job is made from its votes: run {command} "
                              "first")
-        left = votes.unfinished(name)
-        if left:
-            raise ValueError(f"job {name} has {len(left):,} pastes not finished ({gen._some(left)}), and the decider's "
-                             f"job is made once, from its votes: finish it with {command}")
+    return {name: votes.unfinished(name) for name in needed}
+
+
+def _refuse_unfinished(left: dict[str, list[str]], needed: dict[str, str], instead: str = "") -> None:
+    """Refuse while a voter's job has pastes not finished: the decider's job is made once, so one made early would leave
+    out splits still to come. instead says what else the command can do."""
+    for name, ids in left.items():
+        if ids:
+            raise ValueError(f"job {name} has {_pastes(len(ids))} not finished ({gen._some(ids)}), and the decider's job "
+                             f"is made once, from its votes: finish it with {needed[name]}{instead}")
+
+
+def _pastes(n: int) -> str:
+    return f"{n:,} paste{'' if n == 1 else 's'}"
 
 
 def _send(name: str, budget_: float, peak_ok: bool = False) -> None:
@@ -402,8 +432,10 @@ def _pilot_report(args: argparse.Namespace) -> None:
     result = pilot.compare(args.round)
     path = pilot.write(result, store.reports_dir() / "v3")
     shown = path.relative_to(REPO_ROOT) if path.is_relative_to(REPO_ROOT) else path
-    print(f"Wrote {shown} and {shown.with_suffix('.json').name}; proposed synthetic test size: "
-          f"{result['sizing']['pick']:,} cells.")
+    pick = result["sizing"]["pick"]
+    proposed = (f"proposed synthetic test size: {pick:,} cells" if pick is not None
+                else "no synthetic test size is affordable, and the report says why")
+    print(f"Wrote {shown} and {shown.with_suffix('.json').name}; {proposed}.")
 
 
 def _status(args: argparse.Namespace) -> None:

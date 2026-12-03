@@ -12,6 +12,7 @@ from chatcls.v3 import anthropic_run, budget, jobs, pilot, pools, samples, simul
 from chatcls.v3.labels import LABEL_TEMPLATE, MAIN_LABELS
 from helpers import v3_query, v3_synthetic, v3_wildchat
 from test_v3_cells import log_try
+from test_v3_samples import trap
 from test_v3_votes import fake_runs, reply
 
 SO, MC, NV, FL, EA = MAIN_LABELS
@@ -50,9 +51,9 @@ TEXTS = {"w1": "draft a polite note to my landlord about the heating", "w2": "re
          "s2": "how many ounces are in a liter", "s3": "thanks, that really helped"}
 
 
-def toy_items():
-    """Freeze the toy set into the training pools, with a few test messages beside them, and return its six items as
-    pools.read gives them (each knows its pool), in TOY's order."""
+def toy_items(test_pools=True):
+    """Freeze the toy set into the training pools, and with test_pools a few test messages beside them, and return its
+    six items as pools.read gives them (each knows its pool), in TOY's order."""
     made = {"w1": v3_wildchat(1, text=TEXTS["w1"]), "w2": v3_wildchat(2, text=TEXTS["w2"]),
             "q1": v3_query("nq", 1, text=TEXTS["q1"]),
             "s1": v3_synthetic("v3tr00001", "chatgpt", NV, True, text=TEXTS["s1"]),
@@ -61,10 +62,28 @@ def toy_items():
     store.freeze_pool(pools.WILDCHAT_TRAIN, [made["w1"], made["w2"]])
     store.freeze_pool(pools.SEARCH_TRAIN, [made["q1"]])
     store.freeze_pool(pools.SYNTHETIC_TRAIN, [made["s1"], made["s2"], made["s3"]])
-    store.freeze_pool(pools.WILDCHAT_TEST, [v3_wildchat(k) for k in (10, 11, 12)])
-    store.freeze_pool(pools.SEARCH_TEST, [v3_query("msmarco", 1), v3_query("orcas", 1)])
+    if test_pools:
+        store.freeze_pool(pools.WILDCHAT_TEST, [v3_wildchat(k) for k in (10, 11, 12)])
+        store.freeze_pool(pools.SEARCH_TEST, [v3_query("msmarco", 1), v3_query("orcas", 1)])
     by_id = {item.item_id: item for item in pools.read(pools.TRAIN_POOLS)}
     return {key: by_id[item.item_id] for key, item in made.items()}
+
+
+def toy_round(monkeypatch, test_pools=True):
+    """The toy set frozen (toy_items), check 1 and the pilot set patched to its six messages and their first four, and
+    round 1's four jobs made and answered. Returns the items by TOY's keys."""
+    items = toy_items(test_pools)
+    six = list(items.values())
+    monkeypatch.setattr(samples, "check1_items", lambda: six)
+    monkeypatch.setattr(samples, "pilot_items", lambda: six[:4])
+    toy_jobs(items)
+    return items
+
+
+def fast_simulations(monkeypatch):
+    """Quick stand-ins for simulate's gap_pass and share_pass, so the real size_synthetic_test runs in no time."""
+    monkeypatch.setattr(simulate, "gap_pass", lambda shares, d, n_cells, **kwargs: {"pass_share": 0.9, "mean_width": 0.03})
+    monkeypatch.setattr(simulate, "share_pass", lambda shares, d, n_items, **kwargs: {"pass_share": 1.0, "mean_width": 0.01})
 
 
 def toy_jobs(items, round_no=1):
@@ -82,29 +101,31 @@ def toy_jobs(items, round_no=1):
             log_try(jobs.jobs_root() / name, paste["id"], 1, reply(paste, labels), True, votes.MODELS[labeller][1])
 
 
-def line_1(accepted=8):
-    """Line 1's training chats as Task 6 leaves them: gen-train's log, 6,000 tokens in and 16,000 out over two tries,
-    and the frozen pool's accepted cells in MANIFEST.json."""
+USAGE = ({"prompt_tokens": 3000, "completion_tokens": 7000}, {"prompt_tokens": 3000, "completion_tokens": 9000})
+
+
+def line_1(accepted=8, usages=USAGE):
+    """Line 1's training chats as Task 6 leaves them: gen-train's log, one try a paste with each of usages (6,000 tokens
+    in and 16,000 out by default), and the frozen pool's accepted cells in MANIFEST.json."""
     jobs.create_job("gen-train", line=1, provider="deepseek", model="deepseek-flash", kind="gen",
                     template="v3-generate-prompt.txt",
                     pastes=[{"id": f"P000{k}", "kind": "gen", "paste": "x", "cells": [{"cell_id": f"v3tr0000{k}"}]}
                             for k in (1, 2)])
     folder = jobs.jobs_root() / "gen-train"
-    for k, out in ((1, 7000), (2, 9000)):
+    for k, usage in enumerate(usages, 1):
         entry = {"id": f"P000{k}", "try": 1, "ok": True, "why": "", "cost": 0.002, "model": "deepseek-flash",
-                 "usage": {"prompt_tokens": 3000, "completion_tokens": out}, "request": f"r{k}", "at": "x"}
+                 "usage": usage, "request": f"r{k}", "at": "x"}
         with (folder / "log.jsonl").open("a", encoding="utf-8") as f:
             f.write(json.dumps(entry) + "\n")
     store.record_manifest("v3_synthetic", {pools.SYNTHETIC_TRAIN: {"accepted_cells": accepted}})
 
 
 def test_the_pilot_report_of_a_toy_set(monkeypatch):
-    items = toy_items()
+    items = toy_round(monkeypatch)
     six = list(items.values())
-    monkeypatch.setattr(samples, "check1_items", lambda: six)
-    monkeypatch.setattr(samples, "pilot_items", lambda: six[:4])
-    toy_jobs(items)
     line_1()
+    # Every read below happens inside test_v3_samples.py's trap: a read of a test pool's items raises.
+    asked = trap(monkeypatch, pools.TEST_POOLS)
     sized, shared = [], []
     canned = {"table": [{"cells": 1260, "pass_share": 0.85, "mean_width": 0.06, "affordable": True, "short": [],
                          "needs": {"2": 1.0, "4": 2.0, "5": 0.5, "6": 0.25}}], "pick": 1260, "why": "the toy's pick"}
@@ -184,7 +205,7 @@ def test_the_pilot_report_of_a_toy_set(monkeypatch):
         "cost_per_message": pytest.approx({2: spent["deepseek"] / 6, 5: spent["haiku"] / 6, 6: spent["sonnet"] / 5}),
         "line_left": pytest.approx({2: 10 - spent["deepseek"], 4: 5.0, 5: 5.0, 6: 10.0}),
         "other_messages": 11, "test_dev_messages": 5 + dev, "split_rate": pytest.approx(2 / 3)}
-    assert result["sizing"] == {**canned, "inputs": {
+    assert result["sizing"] == {**canned, "error": None, "inputs": {
         "d": pytest.approx(0.25), "disagreement": {"deepseek": pytest.approx(1 / 6), "haiku": pytest.approx(1 / 3)},
         "shares": pytest.approx([1 / 3, 0, 1 / 3, 0, 1 / 3]), "tokens_per_cell": {"input": 750.0, "output": 2000.0},
         "accepted_cells": 8, "cost_per_cell": pytest.approx(0.5 * (750 * 0.10 + 2000 * 0.50) / 1e6 * 1.5),
@@ -227,23 +248,90 @@ def test_the_pilot_report_of_a_toy_set(monkeypatch):
     (folder / "pilot.md").unlink()
     assert cli.main(["v3-pilot-report"]) == 0
     assert (folder / "pilot.md").read_text(encoding="utf-8") == md
+    # The report took the training pools' items, for the dev count, and the test pools' sizes from MANIFEST.json only.
+    assert set(asked) == set(pools.TRAIN_POOLS)
 
 
 def test_the_report_reads_each_round_as_it_was_made(monkeypatch):
     # A sharpened prompt changes the pin, but round 1's report still reads round 1's jobs; a round with no jobs stops.
-    items = toy_items()
-    six = list(items.values())
-    monkeypatch.setattr(samples, "check1_items", lambda: six)
-    monkeypatch.setattr(samples, "pilot_items", lambda: six[:4])
-    toy_jobs(items)
+    toy_round(monkeypatch)
     line_1()
-    monkeypatch.setattr(simulate, "size_synthetic_test", lambda **kwargs: {"table": [], "pick": 1000, "why": "x"})
-    monkeypatch.setattr(simulate, "share_pass", lambda *args, **kwargs: {"pass_share": 1.0, "mean_width": 0.01})
+    fast_simulations(monkeypatch)
     before = pilot.compare()
     monkeypatch.setitem(t.PINNED, LABEL_TEMPLATE, "0" * 64)
     assert pilot.compare() == before
     with pytest.raises(ValueError, match="pilot2-deepseek"):
         pilot.compare(2)
+
+
+def test_a_round_whose_jobs_were_made_with_different_prompts_is_refused(monkeypatch):
+    # Sonnet's pilot job made after the prompt was sharpened: the round would compare votes of two prompts.
+    toy_round(monkeypatch)
+    line_1()
+    fast_simulations(monkeypatch)
+    path = jobs.jobs_root() / "pilot-sonnet" / "job.json"
+    path.write_text(json.dumps({**json.loads(path.read_text(encoding="utf-8")), "template_sha256": "1" * 64}),
+                    encoding="utf-8")
+    with pytest.raises(ValueError, match="different label prompts") as refused:
+        pilot.compare()
+    pin = t.PINNED[LABEL_TEMPLATE]
+    for name, sha256 in (("pilot-deepseek", pin), ("pilot-haiku", pin), ("pilot-sonnet", "1" * 64), ("check1-opus", pin)):
+        assert f"{name} {sha256}" in str(refused.value)
+    assert cli.main(["v3-pilot-report"]) == 1 and not (store.reports_dir() / "v3" / "pilot.md").exists()
+
+
+@pytest.mark.parametrize("usages", [
+    (),                                                                           # no try logged
+    (None, None),                                                                 # tries with no usage
+    ({}, {}),
+    ({"prompt_tokens": 3000, "completion_tokens": 7000}, None),                   # one try's tokens not counted
+    ({"prompt_tokens": 3000, "completion_tokens": 7000}, {"prompt_tokens": 3000}),
+    ({"prompt_tokens": 0, "completion_tokens": 0},) * 2,                          # tokens that add up to nothing
+    ({"prompt_tokens": 3000, "completion_tokens": 0},) * 2,
+    ({"prompt_tokens": 0, "completion_tokens": 7000},) * 2,
+])
+def test_a_test_cell_is_never_priced_from_a_log_without_its_tokens(monkeypatch, usages):
+    # A cell priced at $0 would make every test size affordable on line 4.
+    toy_round(monkeypatch)
+    line_1(usages=usages)
+    fast_simulations(monkeypatch)
+    with pytest.raises(ValueError, match="gen-train"):
+        pilot.compare()
+
+
+def test_the_report_is_written_when_no_size_is_affordable(monkeypatch, capsys):
+    # One accepted cell for line 1's 6,000 tokens in and 16,000 out: Haiku would take 0.5 * (6,000 * 0.10 + 16,000 *
+    # 0.50) / 1e6 * 1.5 = $0.00645 a cell, so 1,000 cells need $8.06 of line 4's $5 with the margin.
+    toy_round(monkeypatch)
+    line_1(accepted=1)
+    fast_simulations(monkeypatch)
+    result = pilot.compare()
+    sizing = result["sizing"]
+    assert sizing["pick"] is None and sizing["why"] is None
+    assert sizing["error"].startswith("no synthetic test size is affordable: 1,000 cells, the smallest, needs more than "
+                                      "line 4 has left")
+    assert [row["cells"] for row in sizing["table"]] == list(simulate.SIZES)
+    assert [row["short"] for row in sizing["table"]] == [[4]] * 5
+    assert sizing["inputs"]["cost_per_cell"] == pytest.approx(0.00645)
+    # The costs are projected at the smallest size, which the report says no line can afford.
+    assert result["costs"]["at_full_size"]["cells"] == 1000
+    folder = store.reports_dir() / "v3"
+    md = pilot.write(result, folder).read_text(encoding="utf-8")
+    assert json.loads((folder / "pilot.json").read_text(encoding="utf-8"))["sizing"] == sizing
+    assert f"No synthetic test size is affordable, so none is proposed: {sizing['error']}." in md
+    assert "with the 1,000-cell synthetic test, the smallest, though no size is affordable" in md
+    assert "Proposed:" not in md
+    assert cli.main(["v3-pilot-report"]) == 0
+    assert "no synthetic test size is affordable" in capsys.readouterr().out
+
+
+def test_the_report_needs_the_pools_frozen_for_their_sizes(monkeypatch):
+    # The full vote's size comes from MANIFEST.json, so a pool not frozen yet stops the report, naming it.
+    toy_round(monkeypatch, test_pools=False)
+    line_1()
+    fast_simulations(monkeypatch)
+    with pytest.raises(ValueError, match="v3-wildchat-test, v3-search-test are not frozen"):
+        pilot.compare()
 
 
 def small_pools(test=False):

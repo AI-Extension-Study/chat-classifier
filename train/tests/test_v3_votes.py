@@ -455,6 +455,50 @@ def test_v3_vote_sends_every_message_to_both_voters_and_the_splits_to_sonnet(mon
         f"of which dev: {dev} message{'' if dev == 1 else 's'}; votes deepseek {dev}, haiku {dev}, ")
 
 
+def test_v3_vote_partial_makes_the_decider_from_the_votes_so_far(monkeypatch, capsys):
+    # Line 5 ran dry with haiku's last paste unsent, so vote-haiku can never finish. Without --partial the decider waits
+    # for it, and says so; --partial makes the decider's job from the votes so far. The unsent paste's messages lack
+    # haiku's vote, so they are decider items, after the test and dev splits in ordered's order. The job is fixed from
+    # then on: a later run sends what is left of it and never looks at the voters again.
+    monkeypatch.setattr(votes, "MAX_ITEMS", 5)
+    items = six_pools()
+    calls = fake_runs(monkeypatch, {"sonnet": {item.item_id: ("navigational", True) for item in items}})
+    assert cli.main(["v3-vote", "--voter", "sonnet", "--budget", "1", "--partial"]) == 1     # both voter jobs must exist
+    assert "vote-deepseek is not made yet" in capsys.readouterr().err and jobs.job_names() == []
+    order = votes.ordered(items)
+    test_split = next(item.item_id for item in order if part(item) == "test")
+    dev_split = next(item.item_id for item in order if part(item) == "dev")
+    deepseek = {item.item_id: ("fact_lookup", False) for item in items}
+    haiku = {**deepseek, test_split: ("explanation_advice", False), dev_split: ("fact_lookup", True)}
+    for voter in ("deepseek", "haiku"):
+        votes.make_job(votes.VOTE_JOBS[voter], items, voter=voter, line=votes.VOTE_LINES[voter])
+    pastes = jobs.read_job("vote-haiku")["pastes"]
+    unsent = pastes[-1]
+    assert part(next(item for item in items if item.item_id == unsent["item_ids"][0])) == "train"
+    log_whole("vote-deepseek", deepseek)
+    for paste in pastes[:-1]:
+        log_try(jobs.jobs_root() / "vote-haiku", paste["id"], 1, reply(paste, haiku), True, HAIKU)
+    assert cli.main(["v3-vote", "--voter", "sonnet", "--budget", "1"]) == 1
+    err = capsys.readouterr().err
+    assert f"job vote-haiku has 1 paste not finished ({unsent['id']})" in err and "--partial" in err
+    assert "vote-sonnet" not in jobs.job_names() and calls == []
+    assert cli.main(["v3-vote", "--voter", "haiku", "--budget", "1", "--partial"]) == 1       # the decider's flag only
+    assert "--partial goes with --voter sonnet" in capsys.readouterr().err
+    assert cli.main(["v3-vote", "--voter", "sonnet", "--budget", "1", "--partial"]) == 0
+    out = capsys.readouterr().out
+    assert "--partial: vote-deepseek 0 pastes not finished, vote-haiku 1 paste not finished." in out
+    assert "vote-sonnet is made from the votes so far and is fixed from now on: votes that come in later are never decided" in out
+    decided = [item_id for paste in jobs.read_job("vote-sonnet")["pastes"] for item_id in paste["item_ids"]]
+    assert decided == [item.item_id for item in order if item.item_id in {test_split, dev_split, *unsent["item_ids"]}]
+    assert decided[:2] == [test_split, dev_split] and set(decided[2:]) == set(unsent["item_ids"])
+    assert [call[0] for call in calls] == ["vote-sonnet"] and votes.unfinished("vote-sonnet") == []
+    # Later runs send what is left of the fixed job, --partial or not, though vote-haiku is still not finished.
+    for flags in ([], ["--partial"]):
+        assert cli.main(["v3-vote", "--voter", "sonnet", "--budget", "1", *flags]) == 0
+        assert "vote-sonnet is made already, and fixed: this run sends what is left of it." in capsys.readouterr().out
+    assert [item_id for paste in jobs.read_job("vote-sonnet")["pastes"] for item_id in paste["item_ids"]] == decided
+
+
 def test_v3_status_counts_refusals_and_unsent_pastes(monkeypatch, capsys):
     monkeypatch.setattr(votes, "MAX_ITEMS", 5)
     store.freeze_pool(pools.WILDCHAT_TEST, [v3_wildchat(k) for k in range(10)])

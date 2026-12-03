@@ -100,7 +100,9 @@ def test_sizing_takes_the_smallest_passing_affordable_size_else_the_largest_affo
     # No size passes: the largest affordable one.
     passes.update(dict.fromkeys(passes, 0.79))
     assert size()["pick"] == 2000 and size(line_left=tight)["pick"] == 1260
-    # Refused when 1,000 cells, the smallest size, is not affordable.
+    # Refused when 1,000 cells, the smallest size, is not affordable; the error holds the table, for the report.
     assert size(line_left={**LEFT, 4: 1000 * 0.001 * 1.25})["pick"] == 1000
-    with pytest.raises(ValueError, match="1,000"):
+    with pytest.raises(simulate.NoAffordableSize, match="1,000 cells, the smallest, needs more than line 4 has left") as no:
         size(line_left={**LEFT, 4: 1000 * 0.001 * 1.25 - 1e-9})
+    assert isinstance(no.value, ValueError) and [row["cells"] for row in no.value.table] == list(simulate.SIZES)
+    assert [row["short"] for row in no.value.table] == [[4]] * 5 and not any(row["affordable"] for row in no.value.table)

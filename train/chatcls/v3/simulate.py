@@ -22,6 +22,14 @@ PASS_TARGET = evaluate.PASS_TARGET         # 0.8, as v1 sized its test sets
 MARGIN = 1.25                              # a line must have 25% more left than a size's projected cost
 
 
+class NoAffordableSize(ValueError):
+    """No synthetic test size is affordable. table holds every size's row, so a report can still show it."""
+
+    def __init__(self, message: str, table: list[dict]):
+        super().__init__(message)
+        self.table = table
+
+
 def gap_pass(shares: np.ndarray, d: float, n_cells: int, *, runs: int = 200, boot: int = 500, seed: int = 0,
              margin: float = 0.05) -> dict:
     """The share of runs in which an unbiased model with disagreement d passes the gap rule on n_cells matched cells:
@@ -111,9 +119,9 @@ def size_synthetic_test(*, shares, d: float, cost_per_cell: float, cost_per_mess
 
     The pick is the smallest size whose pass share reaches PASS_TARGET if it is affordable, else the largest affordable
     size. Returns {"table": a row a size, {cells, pass_share, mean_width, needs (dollars per line, margin included),
-    short (the lines that cannot pay), affordable}, "pick", "why"}. Raises ValueError when no size is affordable, which
-    is when the smallest (1,000 cells by default) is not, since every cost grows with n; and for sizes that are not
-    whole numbers from 1, in increasing order."""
+    short (the lines that cannot pay), affordable}, "pick", "why"}. Raises NoAffordableSize, a ValueError that holds
+    the table, when no size is affordable, which is when the smallest (1,000 cells by default) is not, since every cost
+    grows with n; and ValueError for sizes that are not whole numbers from 1, in increasing order."""
     if not sizes or any(isinstance(n, bool) or not isinstance(n, int) or n < 1 for n in sizes) \
             or list(sizes) != sorted(set(sizes)):
         raise ValueError(f"sizes {sizes!r}: give whole numbers of cells from 1, in increasing order")
@@ -129,9 +137,9 @@ def size_synthetic_test(*, shares, d: float, cost_per_cell: float, cost_per_mess
     affordable = [row for row in table if row["affordable"]]
     if not affordable:
         first = table[0]
-        raise ValueError(f"no synthetic test size is affordable: {first['cells']:,} cells, the smallest, needs more than "
-                         f"line{'s' if len(first['short']) > 1 else ''} {_lines(first['short'])} "
-                         f"{'have' if len(first['short']) > 1 else 'has'} left")
+        raise NoAffordableSize(f"no synthetic test size is affordable: {first['cells']:,} cells, the smallest, needs more "
+                               f"than line{'s' if len(first['short']) > 1 else ''} {_lines(first['short'])} "
+                               f"{'have' if len(first['short']) > 1 else 'has'} left", table)
     passing = next((row for row in table if row["pass_share"] >= PASS_TARGET), None)
     target = f"{PASS_TARGET:.0%} of runs"
     if passing is not None and passing["affordable"]:

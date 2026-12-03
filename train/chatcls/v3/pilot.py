@@ -68,11 +68,19 @@ def compare(round_no: int = 1) -> dict:
     - wildchat_rule: simulate.share_pass for WildChat's 5,000 test messages, two a user, at the same d and the WildChat
       check-1 messages' voted shares.
 
+    When no test size is affordable, sizing holds the error in place of the pick, with the table, and the costs are
+    projected at the smallest size, so the report is still written.
+
     Reads the round's jobs, the training pools, line 1's job (gen-train) and the pools' sizes in MANIFEST.json, never a
-    test pool. Raises ValueError for a job, a pool or a record that is not there yet, and for a voter or a share with
-    no messages to measure it on."""
+    test pool. Raises ValueError for a round whose four jobs were made with different label prompts (their votes and
+    Opus's labels would not be comparable), for a job, a pool or a record that is not there yet, and for a voter or a
+    share with no messages to measure it on."""
     names = {voter: votes.pilot_job(voter, round_no) for voter in VOTERS}
     named = {**names, JUDGE: votes.check_job(1, round_no)}
+    prompts = {name: jobs.read_job(name, pastes=False)["template_sha256"] for name in named.values()}
+    if len(set(prompts.values())) > 1:
+        raise ValueError(f"round {round_no}'s jobs were made with different label prompts, so its votes and Opus's labels "
+                         "cannot be compared: " + ", ".join(f"{name} {sha256}" for name, sha256 in prompts.items()))
     check1, chosen = samples.check1_items(), samples.pilot_items()
     by_item = votes.votes_of(list(names.values()), current_prompt_only=False)
     opus = votes.judge(named[JUDGE])
@@ -81,8 +89,7 @@ def compare(round_no: int = 1) -> dict:
     labelled = {voter: {item_id for item_id, found in mine.items() if voter in found} for voter in VOTERS}
     labelled[JUDGE] = set(opus)
     asked = {labeller: _asked(name) for labeller, name in named.items()}
-    result = {"round": round_no, "jobs": named,
-              "prompts": {name: jobs.read_job(name, pastes=False)["template_sha256"] for name in named.values()},
+    result = {"round": round_no, "jobs": named, "prompts": prompts,
               "messages": {"check1": len(check1), "pilot": len(chosen),
                            "by_stratum": dict(Counter(pools.stratum_of(item) for item in check1))},
               "labelled": {labeller: {"asked": len(asked[labeller]), "labelled": len(asked[labeller] & labelled[labeller])}
@@ -125,11 +132,15 @@ def _sizing(check1: Sequence[Item], mine: dict, voted: dict, costs: dict, split_
     test_dev = sizes[pools.WILDCHAT_TEST] + sizes[pools.SEARCH_TEST] + dev
     per_message = {line: _per_message(costs, voter) for line, voter in ((2, "deepseek"), (5, "haiku"), (6, "sonnet"))}
     left = {line: budget.remaining(line) for line in SIZED_LINES}
-    sizing = simulate.size_synthetic_test(
-        shares=np.array(synthetic_shares), d=d, cost_per_cell=line_1["cost_per_cell"], cost_per_message=per_message,
-        line_left=left, other_messages=other, test_dev_messages=test_dev, split_rate=split_rate)
+    try:
+        sizing = {**simulate.size_synthetic_test(
+            shares=np.array(synthetic_shares), d=d, cost_per_cell=line_1["cost_per_cell"], cost_per_message=per_message,
+            line_left=left, other_messages=other, test_dev_messages=test_dev, split_rate=split_rate), "error": None}
+    except simulate.NoAffordableSize as error:
+        # The report is what shows why, so it is still written: the error in place of the pick, with the table.
+        sizing = {"table": error.table, "pick": None, "why": None, "error": str(error)}
     rule = simulate.share_pass(np.array(wildchat_shares), d, v3_wildchat.N_TEST)
-    n = sizing["pick"]
+    n = sizing["pick"] if sizing["pick"] is not None else sizing["table"][0]["cells"]
     every, tested = other + 4 * n, test_dev + 4 * n
     return {
         "sizing": {**sizing, "inputs": {
@@ -244,7 +255,10 @@ def _per_message(costs: dict, voter: str) -> float:
 
 def _line_1() -> dict:
     """Line 1's tokens per accepted training cell, from gen-train's log (every try, the failed ones too) and the
-    accepted cells MANIFEST.json records for v3-synthetic-train, and what a cell would cost Haiku at batch prices."""
+    accepted cells MANIFEST.json records for v3-synthetic-train, and what a cell would cost Haiku at batch prices.
+
+    Raises ValueError for a log with no try, a try without both token counts, or counts that add up to 0 in or out: a
+    cell priced from those would cost too little, at worst $0, and every test size would look affordable."""
     name = gen.RUNS["train"]["job"]
     record = store._read_manifest().get("v3_synthetic", {}).get(gen.RUNS["train"]["pool"], {})
     accepted = record.get("accepted_cells")
@@ -252,8 +266,18 @@ def _line_1() -> dict:
         raise ValueError(f"MANIFEST.json records no accepted cells for {gen.RUNS['train']['pool']}: freeze the training "
                          "chats first (./bin/paste v3-gen --split train --freeze)")
     entries = [entry for tries in api_run.read_log(jobs.jobs_root() / name / "log.jsonl").values() for entry in tries]
-    tokens = {"input": sum((entry.get("usage") or {}).get("prompt_tokens", 0) for entry in entries) / accepted,
-              "output": sum((entry.get("usage") or {}).get("completion_tokens", 0) for entry in entries) / accepted}
+    counts = ("prompt_tokens", "completion_tokens")
+    uncounted = [f"{entry['id']} try {entry['try']}" for entry in entries
+                 if not all(isinstance((entry.get("usage") or {}).get(count), int) for count in counts)]
+    if not entries or uncounted:
+        what = "no try" if not entries else f"tries without both token counts ({gen._some(uncounted)})"
+        raise ValueError(f"{name}'s log holds {what}, so line 1's tokens a cell are not known and a test cell cannot be "
+                         "priced")
+    totals = {count: sum(entry["usage"][count] for entry in entries) for count in counts}
+    if not all(totals.values()):
+        raise ValueError(f"{name}'s log counts {totals['prompt_tokens']:,} tokens in and {totals['completion_tokens']:,} "
+                         "out, so a test cell would be priced at too little and every test size would look affordable")
+    tokens = {"input": totals["prompt_tokens"] / accepted, "output": totals["completion_tokens"] / accepted}
     cost = anthropic_run.cost({"input_tokens": tokens["input"], "output_tokens": tokens["output"]}, HAIKU)
     return {"tokens_per_cell": tokens, "accepted_cells": accepted, "cost_per_cell": cost * CELL_COST_FACTOR}
 
@@ -286,7 +310,7 @@ def write(result: dict, folder: Path) -> Path:
 def _markdown(result: dict) -> str:
     jobs_ = result["jobs"]
     sizing, rule, full = result["sizing"], result["wildchat_rule"], result["costs"]["at_full_size"]
-    inputs = sizing["inputs"]
+    inputs, picked = sizing["inputs"], sizing["pick"] is not None
     lines = [f"# v3 pilot, round {result['round']}", "",
              f"Jobs: {', '.join(jobs_.values())}. Check 1: {_count(result['messages']['check1'], 'message')} from the "
              f"training pools, train and dev alike; the pilot set is {result['messages']['pilot']:,} of them. "
@@ -323,8 +347,9 @@ def _markdown(result: dict) -> str:
              *_table(["Labeller", "Messages sent", "Spent", "Per message"],
                      [[labeller, f"{found['messages']:,}", _dollars(found["spent"]), _dollars(found["per_message"], 6)]
                       for labeller, found in result["costs"]["measured"].items()]),
-             "", f"At full size, with the {full['cells']:,}-cell synthetic test: {full['messages']:,} messages for each "
-                 f"voter, {full['test_and_dev_messages']:,} of them test or dev.", "",
+             "", f"At full size, with the {full['cells']:,}-cell synthetic test"
+                 f"{'' if picked else ', the smallest, though no size is affordable'}: {full['messages']:,} messages for "
+                 f"each voter, {full['test_and_dev_messages']:,} of them test or dev.", "",
              *_table(["Line", "Projected", "Left"],
                      [["2 (deepseek, every message)", _dollars(full["lines"]["2"]["projected"]),
                        _dollars(full["lines"]["2"]["left"])],
@@ -346,7 +371,8 @@ def _markdown(result: dict) -> str:
                      [[f"{row['cells']:,}", _percent(row["pass_share"]), _width(row["mean_width"]),
                        *(_dollars(row["needs"][str(line)]) for line in SIZED_LINES),
                        "yes" if row["affordable"] else "no"] for row in sizing["table"]]),
-             "", f"Proposed: {sizing['pick']:,} cells. Why: {sizing['why']}.", "",
+             "", f"Proposed: {sizing['pick']:,} cells. Why: {sizing['why']}." if picked else
+                 f"No synthetic test size is affordable, so none is proposed: {sizing['error']}.", "",
              "## WildChat test pool, the bar's share-error rule", "",
              f"An unbiased model at d = {rule['d']:.3f}, on {rule['messages']:,} messages of two a user with the WildChat "
              f"check-1 messages' voted shares ({_shares_text(rule['shares'])}), passes in {_percent(rule['pass_share'])} "
