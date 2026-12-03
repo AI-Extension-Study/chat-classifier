@@ -45,7 +45,8 @@ app = FastAPI(lifespan=_lifespan, docs_url=None, redoc_url=None, openapi_url=Non
 
 @app.get("/")
 async def page() -> HTMLResponse:
-    return HTMLResponse(PAGE, headers={"Content-Security-Policy": POLICY})
+    # noindex: the page is public on a guessable onrender.com name, and a search listing would bring strangers to it.
+    return HTMLResponse(PAGE, headers={"Content-Security-Policy": POLICY, "X-Robots-Tag": "noindex"})
 
 
 @app.post("/label")

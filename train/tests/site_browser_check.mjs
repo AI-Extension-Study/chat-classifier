@@ -1,9 +1,11 @@
-// site_browser_check.mjs: drives v3's test page in headless Chromium and prints one PASS or FAIL line per check.
-// node site_browser_check.mjs PAGE.html POLICY.txt ANSWER.json, with CHATCLS_PLAYWRIGHT naming a package.json whose
-// node_modules hold playwright, as for runner/browser_check.mjs. PAGE.html and POLICY.txt are the app's GET / answer
-// and its Content-Security-Policy, ANSWER.json one of its POST /label answers; test_v3_site_app.py writes them and runs
-// this when the variable is set. Playwright's routing serves the page at http://site.test/ and the script answers
-// each POST /label itself, so nothing reaches the network.
+// site_browser_check.mjs: drives v3's test page in the installed Chrome, headless, and prints one PASS or FAIL line per
+// check. node site_browser_check.mjs PAGE.html POLICY.txt ANSWER.json, with CHATCLS_PLAYWRIGHT the absolute path of a
+// package.json whose node_modules hold playwright: this repo's is train/bench/package.json (npm install there). It
+// launches Chrome as bench.mjs does, so it needs no browser build of Playwright's own, and with a fresh profile, not
+// the user's. PAGE.html and POLICY.txt are the app's GET / answer and its Content-Security-Policy, ANSWER.json one of
+// its POST /label answers; test_v3_site_app.py writes them and runs this when the variable is set. Playwright's
+// routing serves the page at http://site.test/ and the script answers each POST /label itself, so nothing reaches the
+// network.
 import { createRequire } from "node:module";
 import { readFileSync } from "node:fs";
 
@@ -19,7 +21,7 @@ const check = (name, ok, extra = "") => results.push(`${ok ? "PASS" : "FAIL"} ${
 const percent = (p) => (100 * p).toFixed(1) + "%";
 const json = (status, body) => ({ status, contentType: "application/json", body: JSON.stringify(body) });
 
-const browser = await chromium.launch({ headless: true });
+const browser = await chromium.launch({ channel: "chrome", headless: true });
 try {
   const context = await browser.newContext();
   // Routes run newest first: anything the page asks for other than itself and POST /label is refused and counted.

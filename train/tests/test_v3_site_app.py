@@ -16,6 +16,8 @@ from importlib import metadata
 import anyio
 import pytest
 from fastapi.testclient import TestClient
+from packaging.requirements import Requirement
+from packaging.utils import canonicalize_name
 
 from chatcls.taxonomy import REPO_ROOT
 from chatcls.v3 import model_file, site, site_app
@@ -121,6 +123,10 @@ def test_the_page_is_served_with_both_notes(served):
     assert page.headers["content-type"] == "text/html; charset=utf-8"
     elements = parse(page.text)
     assert [element.text for element in elements if element.tag in ("title", "h1")] == [TITLE, TITLE]
+    # Kept out of search engines, by header and by meta tag: the page is public, and its only use is typing text in.
+    assert page.headers["x-robots-tag"] == "noindex"
+    robots = [element.attrs for element in elements if element.tag == "meta" and element.attrs.get("name") == "robots"]
+    assert robots == [{"name": "robots", "content": "noindex"}]
     notes = [element.text for element in elements if element.attrs.get("role") == "note"]
     assert len(notes) == 2 and notes[0] == PRIVACY
     # The status note says what v3's record says: rule 1 fails, at the record's numbers, and rule 2 holds.
@@ -184,12 +190,13 @@ NODE = shutil.which("node")
 
 
 @pytest.mark.skipif(NODE is None or not os.environ.get("CHATCLS_PLAYWRIGHT"),
-                    reason="needs node, and CHATCLS_PLAYWRIGHT naming a package.json whose node_modules hold playwright")
+                    reason="needs node, Chrome, and CHATCLS_PLAYWRIGHT set to the absolute path of "
+                           "train/bench/package.json (npm install in train/bench first)")
 def test_the_page_works_in_a_browser(served, tmp_path):
-    """tests/site_browser_check.mjs on the page as GET / serves it, under its Content-Security-Policy, with each POST
-    /label answered by the script: Ctrl+Enter, the answer as one card, only the busy state while a request waits, a
-    network failure told apart from an answer that cannot be shown, the server's refusals, the page's own length limit,
-    and no page error."""
+    """tests/site_browser_check.mjs, in the installed Chrome, on the page as GET / serves it, under its
+    Content-Security-Policy, with each POST /label answered by the script: Ctrl+Enter, the answer as one card, only
+    the busy state while a request waits, a network failure told apart from an answer that cannot be shown, the
+    server's refusals, the page's own length limit, and no page error."""
     client, _ = served
     page = client.get("/")
     (tmp_path / "page.html").write_bytes(page.content)
@@ -316,16 +323,61 @@ def test_a_refused_model_file_stops_the_start(toy, monkeypatch, case):
     assert not missing, f"{refused.value!r} does not name {missing}"
 
 
-def test_render_builds_from_web_requirements_at_the_envs_versions():
+# Packages the conda env has and Render does not install.
+ENV_ONLY = ("torch", "transformers", "pandas", "pyarrow", "sklearn", "safetensors", "anthropic", "onnxscript", "httpx")
+
+
+def test_the_app_imports_no_package_render_does_not_install():
+    # The site's modules (store, items, taxonomy, label_batches through v3.labels, v3.inputs, v3.model_file) are the
+    # labelling pipeline's too. One of the env's other packages imported at the top of any of them would pass every
+    # test here and break Render's next build, so the app is imported in a fresh interpreter, which loads only what
+    # the import pulls in.
+    code = ("import json, sys; import chatcls.v3.site_app; "
+            "print(json.dumps([m for m in sys.argv[1:] if m in sys.modules]))")
+    done = subprocess.run([sys.executable, "-c", code, *ENV_ONLY], cwd=REPO_ROOT / "train", capture_output=True,
+                          text=True, timeout=120)
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout) == []
+
+
+# web/requirements.txt: the site's own packages, then every package they pull in on Render, as a Linux x86_64 Python
+# 3.12 install resolved them on 2026-12-03 (final review).
+SITE_PACKAGES = ("numpy", "tokenizers", "onnx", "onnxruntime", "protobuf", "fastapi", "starlette", "pydantic",
+                 "pydantic-core", "uvicorn")
+PULLED_IN = ("annotated-doc", "annotated-types", "anyio", "click", "filelock", "flatbuffers", "fsspec", "h11", "hf-xet",
+             "httpcore2", "httpx2", "huggingface-hub", "idna", "ml-dtypes", "opentelemetry-api", "packaging", "pyyaml",
+             "tqdm", "truststore", "typing-inspection", "typing-extensions")
+# The four pins that are not the env's version, as (pinned, the env's): ml_dtypes, which onnx imports, gave the same
+# answers at 0.7.0 in the fresh venv; pyyaml, httpx2 and httpcore2 are huggingface_hub's, which the site never imports.
+# The env's version is here too, so that a change to the env shows.
+NOT_THE_ENVS = {"ml-dtypes": ("0.7.0", "0.6.0"), "pyyaml": ("6.0.4", "6.0.3"), "httpx2": ("2.17.1", "2.16.2"),
+                "httpcore2": ("2.17.1", "2.16.2")}
+# Render's platform, for the markers on a package's requirements. No extras are installed.
+RENDER = {"sys_platform": "linux", "platform_system": "Linux", "platform_machine": "x86_64", "os_name": "posix",
+          "implementation_name": "cpython", "platform_python_implementation": "CPython", "python_version": "3.12",
+          "extra": ""}
+
+
+def test_render_builds_from_web_requirements_with_every_package_pinned():
     # Render installs web/requirements.txt alone, under .python-version's Python, then runs render.yaml's start
-    # command. Each pin is the version installed where these tests run. starlette and pydantic are pinned because
-    # FastAPI's requirements on them have no upper bound, and pydantic-core is pydantic's own exact pin. What is not
-    # pinned here (anyio, h11, ml_dtypes and the like) is resolved again at each deploy.
+    # command. The file pins every package that install takes, so a deploy resolves no version of its own.
     lines = (REPO_ROOT / "web" / "requirements.txt").read_text(encoding="utf-8").splitlines()
-    pins = [line.split("==") for line in lines if line and not line.startswith("#")]
-    assert [name for name, _ in pins] == ["numpy", "tokenizers", "onnx", "onnxruntime", "protobuf", "fastapi",
-                                          "starlette", "pydantic", "pydantic-core", "uvicorn"]
-    assert {name: version for name, version in pins} == {name: metadata.version(name) for name, _ in pins}
+    pairs = [line.split("==") for line in lines if line and not line.startswith("#")]
+    assert [name for name, _ in pairs] == [*SITE_PACKAGES, *PULLED_IN]
+    pins = dict(pairs)
+    # Each is the version installed where these tests run, but for the four the Linux resolution put elsewhere.
+    for name, version in pins.items():
+        assert (version, metadata.version(name)) == NOT_THE_ENVS.get(name, (version, version)), name
+    # And nothing else gets installed: on Render's platform, every requirement of a pinned package names a pinned
+    # package. (The requirements are read from the env's copies, so for the four above they are the env's version's.)
+    unpinned = []
+    for name in pins:
+        for line in metadata.requires(name) or []:
+            requirement = Requirement(line)
+            if requirement.marker is None or requirement.marker.evaluate(RENDER):
+                if canonicalize_name(requirement.name) not in pins:
+                    unpinned.append(f"{name} requires {line}")
+    assert unpinned == []
     assert (REPO_ROOT / ".python-version").read_text(encoding="utf-8") == "{}.{}\n".format(*sys.version_info[:2])
     service = (REPO_ROOT / "render.yaml").read_text(encoding="utf-8").split("\n  - ", 1)[1]
     assert [line.strip() for line in service.splitlines() if line.strip()] == [
