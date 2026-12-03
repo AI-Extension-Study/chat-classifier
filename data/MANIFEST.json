@@ -31,6 +31,10 @@
       "n": 3000,
       "sha256": "3cf8ca1214ce1e3917156e14a09743eb1ea1c3ba65fa8d076d22cddc97bcf1e6"
     },
+    "v3-cells-test": {
+      "n": 1000,
+      "sha256": "7a56b0a3d1ccd6d8ce1813b421ce38c5e86777a0b118ad62983778e06bcf2494"
+    },
     "v3-cells-train": {
       "n": 2000,
       "sha256": "90ca3005dac734febfee018b41fff652f2615ce3f61e4454f071d9e7e25ae215"
@@ -57,6 +61,17 @@
     }
   },
   "v3_cells": {
+    "v3-cells-test": {
+      "cell_values_sha256": "c8e7d858d34f2dafe22b7902b85f10b3278a84a7464c188f1f044384ac0bb452",
+      "n": 1000,
+      "platform_lengths_sha256": "cb5205475f0cf6e7bef0630fbecfe4e6d369c8aae91f5a71513d2c5694345d2d",
+      "seed": 302,
+      "split": "test",
+      "strata_sha256": "5f3d25fea4816b281456c7adf797b64db19ca0cb861e359deb687ef22ac310d8",
+      "versions": {
+        "python": "3.12.16"
+      }
+    },
     "v3-cells-train": {
       "cell_values_sha256": "c8e7d858d34f2dafe22b7902b85f10b3278a84a7464c188f1f044384ac0bb452",
       "n": 2000,
