@@ -24,7 +24,8 @@ from chatcls.v3 import bench, export, jobs, model_file, nets, pick, pools, train
 from chatcls.v3.inputs import MAX_TOKENS, Encoder
 from chatcls.v3.model_file import INPUTS, OUTPUTS
 from helpers import TOKENS, VECTORS, toy_bert, toy_tokenizer
-from test_v3_votes import drop_tries, finished_votes, six_pools
+from test_v3_cells import log_try
+from test_v3_votes import drop_tries, finished_votes, reply, six_pools
 
 NODE = shutil.which("node")
 needs_node = pytest.mark.skipif(NODE is None, reason="node is not installed")
@@ -35,6 +36,8 @@ REVERSED_JSON = toy_tokenizer(WordPiece({token: len(TOKENS) - 1 - i for i, token
 SEED = 20261204
 WORDS = ("the", "cat", "sat", "on", "a", "mat", "dog")
 LONG = " ".join(["the cat sat on a mat"] * 30)      # 180 tokens: over the 108 a target keeps
+# The digest of the dev labels the toy candidates were scored against, and that pick is told are the labels now.
+DEV_LABELS = hashlib.sha256(b"the dev labels").hexdigest()
 
 
 def seeded(make, seed: int = SEED):
@@ -128,7 +131,8 @@ def measured(letter: str, *args, **kwargs) -> dict:
 def candidate(letter: str, dev_kappa: float, size: int) -> dict:
     sha = hashlib.sha256(f"file {letter}".encode()).hexdigest()
     return {"dev_kappa": dev_kappa, "bytes": size, "sha256": sha, "onnx_sha256": onnx_sha(letter),
-            "sidecar_sha256": sha, "graph_optimization": "basic", "bench": measured(letter)}
+            "sidecar_sha256": sha, "graph_optimization": "basic", "dev_labels_sha256": DEV_LABELS,
+            "bench": measured(letter)}
 
 
 def three(**changes) -> dict[str, dict]:
@@ -207,7 +211,7 @@ def test_the_pick_drops_slow_candidates_then_takes_the_smallest_within_0_02():
     assert pick.MARGIN == 0.02
     # C has the best dev kappa but is slow: dropped, and B, the best of the rest, is picked (A is 0.10 below it).
     slow_c = three(C={"bench": measured("C", 25.0)})
-    chosen = pick.pick(slow_c)
+    chosen = pick.pick(slow_c, DEV_LABELS)
     assert chosen["pick"] == "B"
     assert chosen["best"] == {"candidate": "B", "dev_kappa": 0.70}
     assert chosen["dropped"] == {"C": "median 25.00 ms per message, over the 20 ms budget"}
@@ -220,26 +224,26 @@ def test_the_pick_drops_slow_candidates_then_takes_the_smallest_within_0_02():
     assert chosen["table"]["C"]["per_message_ms"]["median"] == 25.0
     # A within 0.02 of B: A, the smallest file, is picked; B stays the best.
     slow_c["A"]["dev_kappa"] = 0.685
-    chosen = pick.pick(slow_c)
+    chosen = pick.pick(slow_c, DEV_LABELS)
     assert (chosen["pick"], chosen["best"]["candidate"]) == ("A", "B")
     assert [chosen["table"][letter]["within_margin"] for letter in "ABC"] == [True, True, False]
     # The margin holds its limit: 0.58 is within 0.02 of 0.60, though 0.60 - 0.58 is 0.020000000000000018 in floats.
     near = three(B={"dev_kappa": 0.60}, C={"dev_kappa": 0.55})
     for kappa, picked in ((0.58, "A"), (0.5799, "B")):
         near["A"]["dev_kappa"] = kappa
-        assert pick.pick(near)["pick"] == picked, kappa
+        assert pick.pick(near, DEV_LABELS)["pick"] == picked, kappa
     # With all three within the margin, the smallest file wins whatever its letter.
     shuffled = three(A={"bytes": 30_000_000, "dev_kappa": 0.74}, B={"dev_kappa": 0.75}, C={"bytes": 5_000_000})
-    assert pick.pick(shuffled)["pick"] == "C"
+    assert pick.pick(shuffled, DEV_LABELS)["pick"] == "C"
     # Every budget drops: the load and the memory too.
     each = three(A={"bench": measured("A", load=1200.0)}, B={"bench": measured("B", memory=61_000_000)})
-    chosen = pick.pick(each)
+    chosen = pick.pick(each, DEV_LABELS)
     assert chosen["pick"] == "C"
     assert chosen["dropped"] == {"A": "load 1,200 ms, over the 1,000 ms budget",
                                  "B": "memory 61,000,000 bytes, over the 60,000,000-byte budget"}
     # All slow: no pick and no best, every candidate dropped.
     slow = three(**{letter: {"bench": measured(letter, 21.0, 1001.0)} for letter in "ABC"})
-    chosen = pick.pick(slow)
+    chosen = pick.pick(slow, DEV_LABELS)
     assert (chosen["pick"], chosen["best"]) == (None, None)
     assert chosen["dropped"]["A"] == ("median 21.00 ms per message, over the 20 ms budget; "
                                       "load 1,001 ms, over the 1,000 ms budget")
@@ -250,36 +254,36 @@ def test_the_pick_drops_slow_candidates_then_takes_the_smallest_within_0_02():
 def test_the_pick_drops_a_candidate_whose_browser_labels_differ_from_pythons():
     # C is the best and fast, but one of its 50 browser labels is not Python's: dropped, and B is picked.
     differ = three(C={"bench": measured("C", matching=49)})
-    chosen = pick.pick(differ)
+    chosen = pick.pick(differ, DEV_LABELS)
     assert chosen["dropped"] == {"C": "browser labels differ from the evaluated ones"}
     assert chosen["pick"] == "B"
     assert chosen["table"]["C"]["runtime_agreement"]["matching"] == 49
     # Slow and differing: both reasons.
     both = three(C={"bench": measured("C", 30.0, matching=0)})
-    assert pick.pick(both)["dropped"]["C"] == ("median 30.00 ms per message, over the 20 ms budget; "
+    assert pick.pick(both, DEV_LABELS)["dropped"]["C"] == ("median 30.00 ms per message, over the 20 ms budget; "
                                                "browser labels differ from the evaluated ones")
 
 
 def test_the_pick_refuses_a_bench_result_for_other_bytes():
-    assert pick.pick(three())["pick"] == "C"
+    assert pick.pick(three(), DEV_LABELS)["pick"] == "C"
     # The bench measured other ONNX bytes than the file's payload.
     other_bench = three()
     other_bench["B"]["bench"]["model_sha256"] = "cd" * 32
     with pytest.raises(ValueError, match="candidate B: bench.json measured ONNX bytes with sha256 cdcd"):
-        pick.pick(other_bench)
+        pick.pick(other_bench, DEV_LABELS)
     # The file is not the one its record (the dev kappa's) describes.
     other_file = three()
     other_file["A"]["sha256"] = "ef" * 32
     with pytest.raises(ValueError, match="candidate A: the file's sha256 efef.* is not its record's"):
-        pick.pick(other_file)
+        pick.pick(other_file, DEV_LABELS)
     # No bench result at all, or one without the runtime agreement.
     unmeasured = three(C={"bench": None})
     with pytest.raises(ValueError, match="candidate C has no result in bench.json"):
-        pick.pick(unmeasured)
+        pick.pick(unmeasured, DEV_LABELS)
     no_agreement = three()
     del no_agreement["A"]["bench"]["runtime_agreement"]
     with pytest.raises(ValueError, match="candidate A: its bench result has no runtime_agreement"):
-        pick.pick(no_agreement)
+        pick.pick(no_agreement, DEV_LABELS)
 
 
 @pytest.mark.parametrize("change, named", [
@@ -291,19 +295,19 @@ def test_the_pick_refuses_a_bench_result_measured_otherwise(change, named):
     measured = three()
     measured["B"]["bench"] |= change
     with pytest.raises(ValueError, match=f"candidate B: its bench result was not measured as the design asks: {named}"):
-        pick.pick(measured)
+        pick.pick(measured, DEV_LABELS)
 
 
 def test_the_pick_refuses_a_record_whose_dev_scores_ran_at_another_graph_optimization(capsys, graph_a):
     # The record names the level whose session gave its dev scores; the browser runs onnxruntime-web at basic.
-    assert bench.GRAPH_OPTIMIZATION == "basic" and pick.pick(three())["pick"] == "C"
+    assert bench.GRAPH_OPTIMIZATION == "basic" and pick.pick(three(), DEV_LABELS)["pick"] == "C"
     with pytest.raises(ValueError, match="candidate B: its record does not name the graph optimization its dev scores "
                                          "ran at"):
-        pick.pick(three(B={"graph_optimization": None}))
+        pick.pick(three(B={"graph_optimization": None}), DEV_LABELS)
     for level in ("all", "extended", "disabled"):
         with pytest.raises(ValueError, match=f"candidate B: its record's dev scores ran at graph optimization "
                                              f"'{level}', not 'basic'"):
-            pick.pick(three(B={"graph_optimization": level}))
+            pick.pick(three(B={"graph_optimization": level}), DEV_LABELS)
     # v3-pick on a record written before records named it: refused, nothing picked.
     finished_labels()
     models = write_candidate_files(graph_a, {"A": 0.6, "B": 0.7, "C": 0.75})
@@ -316,13 +320,83 @@ def test_the_pick_refuses_a_record_whose_dev_scores_ran_at_another_graph_optimiz
     assert not (store.reports_dir() / "v3" / "pick.json").exists()
 
 
+def test_pick_refuses_records_whose_dev_labels_differ():
+    # Each record names the dev labels its kappa was scored against. A, B and C must name the same ones, and they must be
+    # the dev labels as they are now, or the pick would rank kappas that describe different labels.
+    assert pick.pick(three(), DEV_LABELS)["pick"] == "C"
+    other = hashlib.sha256(b"other dev labels").hexdigest()
+    folder = store.data_dir() / "models"
+    with pytest.raises(ValueError) as refused:
+        pick.pick(three(B={"dev_labels_sha256": other}), DEV_LABELS)
+    assert str(refused.value) == (
+        f"the dev labels as they are now (sha256 {DEV_LABELS}) are not the ones B was scored against (B's record names "
+        f"{other}), so the dev kappas would describe different labels: delete the never-used file and its record, "
+        f"{folder / 'v3-candidate-B.bin'} and {folder / 'v3-candidate-B.json'}, then train B again: v3-train refuses "
+        "while a candidate's file exists")
+    # A record written before records named their dev labels is refused the same way.
+    with pytest.raises(ValueError, match="are not the ones C was scored against \\(C's record names none\\)"):
+        pick.pick(three(C={"dev_labels_sha256": None}), DEV_LABELS)
+    # The three agree with each other, but the labels changed since: each is named, to be trained again.
+    with pytest.raises(ValueError) as refused:
+        pick.pick(three(), other)
+    message = str(refused.value)
+    assert (f"are not the ones A, B and C were scored against (A's record names {DEV_LABELS}; B's record names "
+            f"{DEV_LABELS}; C's record names {DEV_LABELS})") in message and "then train A, B and C again" in message
+    # The labels now are a sha256: none would match a record that names none.
+    with pytest.raises(ValueError, match="not a sha256"):
+        pick.pick(three(**{letter: {"dev_labels_sha256": None} for letter in "ABC"}), None)
+
+
+def test_pick_refuses_when_the_dev_labels_changed_since_training(capsys, graph_a):
+    items = finished_labels()
+    models = write_candidate_files(graph_a, {"A": 0.6, "B": 0.7, "C": 0.75})
+    bench.write({letter: result(onnx_sha256=model.header["onnx"]["sha256"]) for letter, model in models.items()})
+    trained = votes.dev_labels_sha256()
+    picked = store.reports_dir() / "v3" / "pick.json"
+    assert cli.main(["v3-pick"]) == 0
+    # pick.json names the dev labels the pick was made on.
+    assert json.loads(picked.read_text(encoding="utf-8")).get("dev_labels_sha256") == trained
+    by_id = {item.item_id: item for item in items}
+
+    def answer_again(where, label):
+        """Both voters answer every paste whose messages are where says again, a whole second try with label: they
+        still agree, so no message needs the decider, but those messages' votes change."""
+        for voter in ("deepseek", "haiku"):
+            name = votes.VOTE_JOBS[voter]
+            for paste in jobs.read_job(name)["pastes"]:
+                if all(where(by_id[item_id]) for item_id in paste["item_ids"]):
+                    log_try(jobs.jobs_root() / name, paste["id"], 2, reply(paste, dict.fromkeys(paste["item_ids"], label)),
+                            True, votes.MODELS[voter][1])
+
+    def in_dev(item):
+        return item.meta["pool"] in pools.TRAIN_POOLS and pools.is_dev(item)
+
+    # Test and training messages' votes change: the dev labels stand, and so does the pick.
+    answer_again(lambda item: not in_dev(item), ("navigational", True))
+    assert votes.dev_labels_sha256() == trained
+    picked.unlink()
+    assert cli.main(["v3-pick"]) == 0
+    # A dev message's votes change after A, B and C were trained: refused, naming them and both digests.
+    answer_again(in_dev, ("social_other", False))
+    now = votes.dev_labels_sha256()
+    assert now != trained
+    picked.unlink()
+    capsys.readouterr()
+    assert cli.main(["v3-pick"]) == 1
+    err = capsys.readouterr().err
+    assert err.startswith(f"the dev labels as they are now (sha256 {now}) are not the ones A, B and C were scored "
+                          f"against (A's record names {trained}; B's record names {trained}; C's record names "
+                          f"{trained}), so the dev kappas would describe different labels: delete the never-used ")
+    assert not picked.exists()
+
+
 def test_the_pick_refuses_a_candidate_without_a_dev_kappa():
     for kappa in (None, "0.7", True, float("nan")):
         with pytest.raises(ValueError, match="candidate B: dev kappa"):
-            pick.pick(three(B={"dev_kappa": kappa}))
-    assert pick.pick(three(C={"dev_kappa": np.float64(0.71)}))["pick"] == "B"     # a numpy number is a number
+            pick.pick(three(B={"dev_kappa": kappa}), DEV_LABELS)
+    assert pick.pick(three(C={"dev_kappa": np.float64(0.71)}), DEV_LABELS)["pick"] == "B"     # a numpy number counts
     with pytest.raises(ValueError, match="no candidate"):
-        pick.pick({})
+        pick.pick({}, DEV_LABELS)
 
 
 # run_bench, with bench.mjs answered by a fake
@@ -538,7 +612,8 @@ def test_write_records_each_candidates_result_and_the_budgets_it_meets():
 # The commands
 
 def write_candidate_files(graph: bytes, kappas: dict[str, float]) -> dict[str, model_file.ModelFile]:
-    """Toy candidate files in data/models/ with records as train.run writes them (the keys pick reads)."""
+    """Toy candidate files in data/models/ with records as train.run writes them (the keys pick reads), each scored
+    against the dev labels as they are (votes.dev_labels_sha256), so the pools must be frozen first."""
     models = {}
     for letter, kappa in kappas.items():
         path = store.data_dir() / "models" / f"v3-candidate-{letter}.bin"
@@ -547,7 +622,8 @@ def write_candidate_files(graph: bytes, kappas: dict[str, float]) -> dict[str, m
                                tokenizer_json=TOKENIZER_JSON, onnx_bytes=graph)
         model = models[letter] = model_file.read_model(path)
         record = {"candidate": letter, "sha256": model.sha256, "onnx_sha256": model.header["onnx"]["sha256"],
-                  "bytes": model.size, "dev": {"n": 100, "kappa_main": kappa}, "graph_optimization": "basic"}
+                  "bytes": model.size, "dev": {"n": 100, "kappa_main": kappa},
+                  "dev_labels_sha256": votes.dev_labels_sha256(), "graph_optimization": "basic"}
         path.with_suffix(".json").write_text(json.dumps(record), encoding="utf-8")
     return models
 

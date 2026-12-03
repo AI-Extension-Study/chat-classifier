@@ -13,6 +13,7 @@ takes at most CHECK1_CAP in all its rounds, so check 2 keeps the rest. A rerun a
 pilotK-<voter> and check1rK-opus (pilot_job, check_job).
 """
 
+import hashlib
 import json
 import random
 import re
@@ -312,6 +313,35 @@ def decider_items(items: Sequence[Item]) -> list[Item]:
     differ, and those one of them gave no vote (a refusal, an item left out after the last try, a paste not sent). In
     ordered's order, test first, so a cap that stops the decider leaves training items, which keep their two votes."""
     return needing_decider(items, VOTE_JOBS["deepseek"], VOTE_JOBS["haiku"])
+
+
+# The labels a number rests on, as a digest
+
+def labels_sha256(rows: Sequence[Sequence]) -> str:
+    """The sha256 (hex) of json.dumps(rows sorted by item id, their first field, separators=(",", ":"),
+    allow_nan=False): the fingerprint of the labels a record's numbers rest on. rows are voted_rows' or judge_rows'."""
+    text = json.dumps(sorted(rows, key=lambda row: row[0]), separators=(",", ":"), allow_nan=False)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def voted_rows(items: Sequence[Item], consensus: Mapping[str, Consensus]) -> list[list]:
+    """A row per item that has a consensus (voted gives one to every item with a vote): [item id, main, commercial,
+    main_shares as a list, commercial_share], with None where the voters split and no decider voted. An item with no
+    vote has no row."""
+    return [[item.item_id, found.main, found.commercial, list(found.main_shares), found.commercial_share]
+            for item in items if (found := consensus.get(item.item_id)) is not None]
+
+
+def judge_rows(labels: Mapping[str, Vote]) -> list[list]:
+    """A row per Opus label (judge's): [item id, main, commercial]."""
+    return [[item_id, vote.main, vote.commercial] for item_id, vote in labels.items()]
+
+
+def dev_labels_sha256() -> str:
+    """labels_sha256 of the dev labels as they are now: voted_rows of the training pools' dev items that have a vote,
+    the items train.split gives as dev and train.run scores each candidate against."""
+    items = pools.read(pools.TRAIN_POOLS)
+    return labels_sha256(voted_rows([item for item in items if pools.is_dev(item)], voted(items)))
 
 
 # Run 3's guard: every number rests on finished labels

@@ -76,11 +76,14 @@ _PLATFORM_SCOPES = [SCOPES.index(f"synthetic-{platform}") for platform in PLATFO
 def evaluate(model_path: Path, *, n_boot: int = 2000, seed: int = 0) -> dict:
     """The picked model file at model_path scored on the test pools against BAR, as the module's docstring says.
 
-    Returns {"model", "n_boot", "seed", "bar", "rules", "passes", "pools", "check", "scopes", "gaps", "generator",
-    "unbiased", "records", "confusion"}. model holds the file's path from the repo root (data/models/<file>), its
-    sha256 and bytes as read_model checked them, its classifier_version and candidate, which store.recorded_sha256
-    reads, and its base. pools: per test pool, its messages, the units its scored messages make, those with no vote,
-    per head those scored and those whose voters split with no decider (undecided), and its messages Opus labelled.
+    Returns {"model", "n_boot", "seed", "bar", "rules", "passes", "pools", "check", "test_labels_sha256",
+    "opus_labels_sha256", "scopes", "gaps", "generator", "unbiased", "records", "confusion"}. model holds the file's
+    path from the repo root (data/models/<file>), its sha256 and bytes as read_model checked them, its
+    classifier_version and candidate, which store.recorded_sha256 reads, and its base. pools: per test pool, its
+    messages, the units its scored messages make, those with no vote, per head those scored and those whose voters split
+    with no decider (undecided), and its messages Opus labelled. test_labels_sha256 and opus_labels_sha256: the digests
+    of the scored messages' voted labels and of Opus's check-2 labels (votes.labels_sha256), which metrics.json keeps
+    and report.md does not show.
     confusion: per scope and head, the voted labels (rows) against the model's (columns), which write_report puts in a
     file of its own. records: reports/v<N>/bench.json, pick.json and spend.json as they are (None for one not
     written). Deterministic given the file, the pools, the votes, n_boot and seed.
@@ -110,6 +113,7 @@ def evaluate(model_path: Path, *, n_boot: int = 2000, seed: int = 0) -> dict:
     scored = _score(model, test, n_boot, seed)
     return {"model": _identity(model), "n_boot": n_boot, "seed": seed, "bar": copy.deepcopy(BAR),
             "rules": scored["rules"], "passes": scored["passes"], "pools": test.counts, "check": test.check,
+            "test_labels_sha256": test.test_labels_sha256, "opus_labels_sha256": test.opus_labels_sha256,
             "scopes": scored["scopes"], "gaps": scored["gaps"], "generator": _generator(test),
             "unbiased": scored["unbiased"], "records": _records(version), "confusion": scored["confusion"]}
 
@@ -228,7 +232,9 @@ class _Test:
     """The test messages scored on at least one head, pool by pool, as arrays. For each head, each message's voted
     label and Opus's as an index into the head's labels, -1 for none. Each message's stratum (an index into STRATA),
     pool (into pools.TEST_POOLS) and unit (an index among its pool's units). counts and check are what evaluate
-    reports of them."""
+    reports of them; test_labels_sha256 and opus_labels_sha256 the digests of the labels the numbers rest on
+    (votes.labels_sha256): the scored messages' voted labels (votes.voted_rows) and every Opus label of the check job
+    (votes.judge_rows)."""
     items: list[Item]
     stratum: np.ndarray
     pool: np.ndarray
@@ -238,6 +244,8 @@ class _Test:
     opus: dict[str, np.ndarray]
     counts: dict
     check: dict
+    test_labels_sha256: str
+    opus_labels_sha256: str
 
 
 def _code(head: str, value) -> int:
@@ -292,7 +300,8 @@ def _load() -> _Test:
     arrays = {kind: {head: np.array(values, dtype=np.intp) for head, values in by_head.items()}
               for kind, by_head in codes.items()}
     return _Test(kept, *(np.array(rows[key], dtype=np.intp) for key in ("stratum", "pool", "unit")), tuple(n_units),
-                 arrays["voted"], arrays["opus"], counts, check)
+                 arrays["voted"], arrays["opus"], counts, check, votes.labels_sha256(votes.voted_rows(kept, voted)),
+                 votes.labels_sha256(votes.judge_rows(opus)))
 
 
 def _opus(items: Sequence[Item]) -> tuple[dict[str, Vote], set[str]]:

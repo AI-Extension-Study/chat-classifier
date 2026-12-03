@@ -215,7 +215,7 @@ def _pick(args: argparse.Namespace) -> None:
     from chatcls.v3 import pick
 
     votes.check_finished("v3-pick")
-    result = pick.pick(pick.load())
+    result = pick.pick(pick.load(), votes.dev_labels_sha256())
     print("Candidates (dev: main-label kappa with the voted labels; Chrome: median ms per message, load ms and memory "
           "bytes):")
     for letter, row in result["table"].items():

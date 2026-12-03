@@ -203,7 +203,8 @@ def candidate_path(candidate: str, suffix: str = ".bin"):
 
 
 SIDECAR_KEYS = {"candidate", "base", "base_revision", "licence", "sha256", "onnx_sha256", "bytes", "lr", "epoch",
-                "dev_kappa_by_lr", "dev", "graph_optimization", "quantization_agreement", "train_n", "left_out"}
+                "dev_kappa_by_lr", "dev", "dev_labels_sha256", "graph_optimization", "quantization_agreement", "train_n",
+                "left_out"}
 
 
 # The targets and the loss
@@ -414,6 +415,35 @@ def test_the_choice_line_names_the_runner_up_and_says_tie_only_on_an_exact_tie(m
         3e-3, "Chose lr 0.003, epoch 1: the best dev kappa, 0.80000; next, lr 0.001 at 0.70000.")
     # One rate: no runner-up.
     assert chose((1e-2,), {1e-2: [0.6, 0.65]}) == (1e-2, "Chose lr 0.01, epoch 2: the best dev kappa, 0.65000.")
+
+
+def test_the_record_names_the_dev_labels_it_was_scored_against(monkeypatch, toy_a):
+    toy = toy_pools(n_users=60, n_queries=10, n_cells=10)
+    everything = [item for name in pools.TRAIN_POOLS for item in toy.pools[name]]
+    dev_ids = sorted(item.item_id for item in everything if pools.is_dev(item))
+    train_ids = sorted(item.item_id for item in everything if not pools.is_dev(item))
+    # Dev chats whose voters split with no decider yet (labels None), whose decider voted, and with no vote at all.
+    toy.table[dev_ids[0]] = votes_for(dev_ids[0], (FL, False), (NV, True))
+    toy.table[dev_ids[1]] = votes_for(dev_ids[1], (FL, True), (EA, True), (FL, False))
+    del toy.table[dev_ids[2]]
+    Votes(monkeypatch, toy.table)
+    monkeypatch.setattr(train, "fit", lambda base, train_items, dev, voted, lr: train.Fit(
+        static_net(toy_a, seed=1), lr, 1, [0.5]))
+    record = train.run("A")
+    # A row per dev chat with a vote, [id, main, commercial, main shares, commercial share], sorted by id, hashed as
+    # compact JSON. A label the voters split on stays null; a chat with no vote has no row.
+    rows = sorted([item_id, found.main, found.commercial, list(found.main_shares), found.commercial_share]
+                  for item_id in dev_ids if (found := toy.table.get(item_id)) is not None)
+    text = json.dumps(rows, separators=(",", ":"), allow_nan=False)
+    assert record.get("dev_labels_sha256") == hashlib.sha256(text.encode("utf-8")).hexdigest()
+    assert f'["{dev_ids[0]}",null,null,[0.0,0.0,0.5,0.5,0.0],0.5]' in text and dev_ids[2] not in text
+    # v3-pick reads the dev labels as they are now through votes.dev_labels_sha256: the same digest, until a dev chat's
+    # votes change. A training chat's do not move it.
+    assert votes.dev_labels_sha256() == record["dev_labels_sha256"]
+    toy.table[train_ids[0]] = votes_for(train_ids[0], (SO, False), (SO, False), (MC, True))
+    assert votes.dev_labels_sha256() == record["dev_labels_sha256"]
+    toy.table[dev_ids[3]] = votes_for(dev_ids[3], (SO, False), (SO, False), (MC, True))
+    assert votes.dev_labels_sha256() != record["dev_labels_sha256"]
 
 
 def test_the_record_names_the_graph_optimization_its_dev_scores_ran_at(monkeypatch, toy_a):

@@ -12,11 +12,14 @@ candidate left, there is no pick and v3 stays out of the extension.
 pick refuses (ValueError) a candidate whose bench result is for other bytes than its file's payload, whose file is not
 the one its record describes (the record holds the dev kappa), whose record does not say its dev scores ran at the
 browser's graph optimization (bench.GRAPH_OPTIMIZATION, basic), whose bench result has no runtime_agreement or was
-measured otherwise than the design asks, or that has no dev kappa.
+measured otherwise than the design asks, or that has no dev kappa. It also refuses unless every record names the dev
+labels its kappa was scored against (dev_labels_sha256, train.run's) and they are the dev labels as they are now
+(votes.dev_labels_sha256, which v3-pick reads): otherwise the kappas it ranks would describe different labels.
 """
 
 import json
 import math
+import re
 from pathlib import Path
 
 from chatcls import store
@@ -28,7 +31,9 @@ from chatcls.v3.model_file import CANDIDATES, read_model
 MARGIN = 0.02
 # Kappas are compared as decimals: 0.60 - 0.58 is 0.020000000000000018 in floats, and is within the margin.
 _SLACK = 1e-9
-_KEYS = ("dev_kappa", "bytes", "sha256", "onnx_sha256", "sidecar_sha256", "graph_optimization", "bench")
+_KEYS = ("dev_kappa", "bytes", "sha256", "onnx_sha256", "sidecar_sha256", "graph_optimization", "dev_labels_sha256",
+         "bench")
+_SHA256 = re.compile("[0-9a-f]{64}")
 # How the bench must have measured: the design's conditions (bench.run_bench asks for these and checks them).
 _MEASURED = {"throttle": bench.THROTTLE, "threads": bench.THREADS, "tokens": MAX_TOKENS, "runs": bench.RUNS,
              "graph_optimization": bench.GRAPH_OPTIMIZATION}
@@ -36,9 +41,10 @@ _MEASURED = {"throttle": bench.THROTTLE, "threads": bench.THREADS, "tokens": MAX
 
 def load() -> dict[str, dict]:
     """The candidates as pick takes them, by letter: dev_kappa (the record's dev.kappa_main), bytes, sha256 and
-    onnx_sha256 (the file's, as read_model reads and checks it now), sidecar_sha256 and graph_optimization (the sha256
-    its record names, and the graph optimization its dev scores ran at, None when the record names none) and bench
-    (its result in bench.json). Every letter of CANDIDATES, the letters train.CANDIDATES trains.
+    onnx_sha256 (the file's, as read_model reads and checks it now), sidecar_sha256, graph_optimization and
+    dev_labels_sha256 (the sha256 its record names, the graph optimization its dev scores ran at and the digest of the
+    dev labels they were scored against, the last two None when the record names none) and bench (its result in
+    bench.json). Every letter of CANDIDATES, the letters train.CANDIDATES trains.
 
     Raises ValueError with no bench.json, and naming each candidate that lacks its file, its record or its bench
     result, and what it lacks: the design picks among all three, and a candidate whose training died must not drop
@@ -70,7 +76,8 @@ def load() -> dict[str, dict]:
             raise ValueError(f"{_shown(path)} holds candidate {model.header['candidate']}, not {letter}")
         candidates[letter] = {"dev_kappa": record["dev"]["kappa_main"], "bytes": model.size, "sha256": model.sha256,
                               "onnx_sha256": model.header["onnx"]["sha256"], "sidecar_sha256": record["sha256"],
-                              "graph_optimization": record.get("graph_optimization"), "bench": measured[letter]}
+                              "graph_optimization": record.get("graph_optimization"),
+                              "dev_labels_sha256": record.get("dev_labels_sha256"), "bench": measured[letter]}
     return candidates
 
 
@@ -117,6 +124,32 @@ def _check(letter: str, candidate: dict) -> None:
                          f"{', '.join(other)}")
 
 
+def _train_again(letters) -> str:
+    """The end of a refusal that only a new training fixes. v3-train refuses while a candidate's file exists, so the
+    file and its record, which nothing has used yet, are deleted first."""
+    letters = list(letters)
+    folder = store.data_dir() / "models"
+    paths = [str(_shown(folder / f"v3-candidate-{letter}{suffix}")) for letter in letters for suffix in (".bin", ".json")]
+    files = "file and its record" if len(letters) == 1 else "files and their records"
+    return (f"delete the never-used {files}, {_listed(paths)}, then train {_listed(letters)} again: v3-train refuses "
+            "while a candidate's file exists")
+
+
+def _check_dev_labels(candidates: dict[str, dict], now: str) -> None:
+    """Refuse unless every candidate's record names the dev labels its kappa was scored against and they are now's:
+    then A's, B's and C's agree too, and the kappas the pick ranks describe one set of labels."""
+    if not isinstance(now, str) or not _SHA256.fullmatch(now):
+        raise ValueError(f"the dev labels as they are now, {now!r}, are not a sha256 (votes.dev_labels_sha256 gives "
+                         "them)")
+    other = {letter: candidates[letter]["dev_labels_sha256"] for letter in sorted(candidates)
+             if candidates[letter]["dev_labels_sha256"] != now}
+    if other:
+        named = "; ".join(f"{letter}'s record names {digest or 'none'}" for letter, digest in other.items())
+        raise ValueError(f"the dev labels as they are now (sha256 {now}) are not the ones {_listed(other)} "
+                         f"{'was' if len(other) == 1 else 'were'} scored against ({named}), so the dev kappas would "
+                         f"describe different labels: {_train_again(other)}")
+
+
 def _failures(measured: dict) -> list[str]:
     """Why a measured candidate is dropped: each budget it fails, then a label the browser gives otherwise."""
     met, reasons = bench.meets(measured), []
@@ -134,15 +167,17 @@ def _failures(measured: dict) -> list[str]:
     return reasons
 
 
-def pick(candidates: dict[str, dict]) -> dict:
-    """The pick among candidates (as load builds them): pick, the letter or None; best, the candidate and dev kappa of
-    the best among those not dropped, or None; dropped, letter to reason; table, per letter, its numbers and where it
-    stands."""
+def pick(candidates: dict[str, dict], dev_labels_sha256: str) -> dict:
+    """The pick among candidates (as load builds them), whose records must all name dev_labels_sha256, the dev labels
+    as they are now (votes.dev_labels_sha256): pick, the letter or None; best, the candidate and dev kappa of the best
+    among those not dropped, or None; dropped, letter to reason; dev_labels_sha256; table, per letter, its numbers and
+    where it stands."""
     if not candidates:
         raise ValueError("no candidate to pick from")
     letters = sorted(candidates)
     for letter in letters:
         _check(letter, candidates[letter])
+    _check_dev_labels(candidates, dev_labels_sha256)
     dropped = {letter: "; ".join(reasons) for letter in letters if (reasons := _failures(candidates[letter]["bench"]))}
     left = [letter for letter in letters if letter not in dropped]
     best = max(left, key=lambda letter: candidates[letter]["dev_kappa"], default=None)
@@ -159,7 +194,7 @@ def pick(candidates: dict[str, dict]) -> dict:
                          "meets": bench.meets(measured), "runtime_agreement": measured["runtime_agreement"],
                          "dropped": letter in dropped, "within_margin": letter in within, "picked": letter == chosen}
     top = None if best is None else {"candidate": best, "dev_kappa": candidates[best]["dev_kappa"]}
-    return {"pick": chosen, "best": top, "dropped": dropped, "table": table}
+    return {"pick": chosen, "best": top, "dropped": dropped, "dev_labels_sha256": dev_labels_sha256, "table": table}
 
 
 def write(result: dict) -> Path:

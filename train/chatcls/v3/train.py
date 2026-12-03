@@ -396,10 +396,12 @@ def run(candidate: str, version: int = 3, say: Callable[[str], None] | None = No
     """Train the candidate on the split at each rate of LR_GRID, choose a rate, write its model file
     (export.write_candidate) and the record beside it, data/models/v<version>-candidate-<X>.json, and return the record:
     candidate, base, base_revision, licence; the file's sha256, its payload's (onnx_sha256) and its bytes; the chosen lr
-    and epoch, and each rate's best dev kappa (dev_kappa_by_lr); the file's dev scores (dev) and the graph optimization
-    of the session that gave them (graph_optimization: model_file.GRAPH_OPTIMIZATION in onnxruntime-web's words,
-    basic); the share of dev items whose main label the file and the float network agree on (quantization_agreement);
-    train_n; and left_out, the items with no vote.
+    and epoch, and each rate's best dev kappa (dev_kappa_by_lr); the file's dev scores (dev), the digest of the dev
+    labels they were scored against (dev_labels_sha256, votes.labels_sha256 of the dev items' voted_rows, which v3-pick
+    checks across the candidates and against the labels as they are then) and the graph optimization of the session that
+    gave them (graph_optimization: model_file.GRAPH_OPTIMIZATION in onnxruntime-web's words, basic); the share of dev
+    items whose main label the file and the float network agree on (quantization_agreement); train_n; and left_out, the
+    items with no vote.
 
     say, if given, gets the printout line by line as the run goes. Raises ValueError, before fetching anything, for a
     candidate not in CANDIDATES, a version that is not a whole number from 1, a version that evaluation has recorded
@@ -446,7 +448,8 @@ def run(candidate: str, version: int = 3, say: Callable[[str], None] | None = No
               "sha256": model.sha256, "onnx_sha256": model.header["onnx"]["sha256"], "bytes": model.size,
               "lr": chosen.lr, "epoch": chosen.best_epoch,
               "dev_kappa_by_lr": {f"{lr:g}": fitted.dev_kappa for lr, fitted in fits.items()},
-              "dev": scores, "graph_optimization": _web_level(model_file.GRAPH_OPTIMIZATION),
+              "dev": scores, "dev_labels_sha256": votes.labels_sha256(votes.voted_rows(dev, consensus)),
+              "graph_optimization": _web_level(model_file.GRAPH_OPTIMIZATION),
               "quantization_agreement": agreement, "train_n": len(train), "left_out": left_out}
     sidecar = path.with_suffix(".json")
     with store._replacing(sidecar) as tmp:

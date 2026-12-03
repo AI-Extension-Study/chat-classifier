@@ -5,6 +5,7 @@
 # each main label, and "a" says Commercial yes), so a test sets every prediction by hand; the other candidates are the
 # same net with its main labels turned one place. The race is written as v3-train, v3-bench and v3-pick leave it: each
 # file's record, bench.json, pick.json, and spend.json. Nothing is downloaded and no test reaches the network.
+import hashlib
 import json
 import shutil
 from pathlib import Path
@@ -40,6 +41,9 @@ NONE = {"estimate": None, "low": None, "high": None}
 JOBS = {"deepseek": ("vote-deepseek", 2), "haiku": ("vote-haiku", 5), "sonnet": ("vote-sonnet", 6),
         "opus": ("check2-opus", 7)}
 STRATA = ["wildchat", "nq", "msmarco", "orcas", *(f"synthetic-{platform}" for platform in PLATFORMS)]
+# The dev labels the race's candidates were scored against, and that pick is told are the labels now: the test pools
+# alone are frozen here, so there are no real dev labels to hash.
+DEV_LABELS = hashlib.sha256(b"the dev labels").hexdigest()
 
 
 # The lookup models
@@ -175,12 +179,13 @@ def race(graphs) -> dict[str, Path]:
                                       onnx_bytes=graphs["lookup" if letter == "A" else "turned"])
         model = model_file.read_model(path)
         record = {"candidate": letter, "sha256": model.sha256, "onnx_sha256": model.header["onnx"]["sha256"],
-                  "bytes": model.size, "dev": {"n": 100, "kappa_main": kappas[letter]}, "graph_optimization": "basic"}
+                  "bytes": model.size, "dev": {"n": 100, "kappa_main": kappas[letter]},
+                  "dev_labels_sha256": DEV_LABELS, "graph_optimization": "basic"}
         path.with_suffix(".json").write_text(json.dumps(record), encoding="utf-8")
         results[letter] = bench_result(model, median=25.0 if letter == "C" else 5.0,
                                        matching=49 if letter == "B" else 50)
     bench.write(results)
-    pick.write(pick.pick(pick.load()))
+    pick.write(pick.pick(pick.load(), DEV_LABELS))
     store._write_json(store.reports_dir() / "v3" / "spend.json", v3_cli.spend_record())
     return {letter: folder / f"v3-candidate-{letter}.bin" for letter in results}
 
@@ -642,6 +647,45 @@ def test_the_report_records_the_model_sha256_for_version_3(graphs, shared):
     again = evaluate.evaluate(paths["A"], n_boot=100)
     evaluate.write_report(again, folder)
     assert [(folder / name).read_text(encoding="utf-8") for name in names] == texts
+
+
+def test_metrics_name_the_test_and_opus_label_digests(graphs, shared):
+    case = Case()
+    decided = case.wildchat({"deepseek": (EA, False), "haiku": (FL, False), "sonnet": (EA, True)}, (EA, False),
+                            opus=(EA, True))
+    agreed = case.wildchat((FL, False), opus=(FL, False))
+    flag_split = case.wildchat({"deepseek": (FL, True), "haiku": (FL, False)}, (FL, False))
+    both_split = case.wildchat({"deepseek": (MC, True), "haiku": (EA, False)}, (MC, False), opus=(MC, False))
+    unvoted = case.wildchat(None, (EA, True), opus=(EA, True))
+    query = case.query("nq", (NV, True), opus=(NV, False))
+    (chat,) = case.cell({"chatgpt": ((SO, False), None)}, intended=(SO, False))
+    case.run()
+    paths = race(graphs)
+    result = evaluate.evaluate(paths["A"], n_boot=50)
+    folder = store.reports_dir() / "v3"
+    report = evaluate.write_report(result, folder).read_text(encoding="utf-8")
+    metrics = json.loads((folder / "metrics.json").read_text(encoding="utf-8"))
+
+    def digest(rows):
+        text = json.dumps(sorted(rows), separators=(",", ":"), allow_nan=False)
+        return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+    # The scored test messages' voted labels, [id, main, commercial, main shares, commercial share], sorted by id: a
+    # head the voters split on with no decider stays null. both_split has no voted label on either head, so it is not
+    # scored and has no row; unvoted has no vote.
+    test_rows = [[decided, EA, False, [0.0, 0.0, 0.0, 1 / 3, 2 / 3], 1 / 3],
+                 [agreed, FL, False, [0.0, 0.0, 0.0, 1.0, 0.0], 0.0],
+                 [flag_split, FL, None, [0.0, 0.0, 0.0, 1.0, 0.0], 0.5],
+                 [query, NV, True, [0.0, 0.0, 1.0, 0.0, 0.0], 1.0],
+                 [chat, SO, False, [1.0, 0.0, 0.0, 0.0, 0.0], 0.0]]
+    assert metrics.get("test_labels_sha256") == digest(test_rows)
+    # Every label of Opus's check 2, [id, main, commercial], scored messages or not.
+    opus_rows = [[decided, EA, True], [agreed, FL, False], [both_split, MC, False], [unvoted, EA, True],
+                 [query, NV, False]]
+    assert metrics.get("opus_labels_sha256") == digest(opus_rows)
+    assert (result["test_labels_sha256"], result["opus_labels_sha256"]) == (digest(test_rows), digest(opus_rows))
+    # report.md does not change: neither digest is in it.
+    assert digest(test_rows) not in report and digest(opus_rows) not in report and "labels_sha256" not in report
 
 
 def test_other_candidates_are_marked_for_information_only(graphs, shared):
