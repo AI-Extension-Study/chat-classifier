@@ -28,7 +28,7 @@ def test_prompt_pins():
                          ("generate-batch-prompt.test.txt", "4eb332a4e549f671c031b7f76f2f413bc7b05a6eac02170d05ddf91b41b1ae4b"),
                          ("v3-label-prompt.txt", "8047cb5bb71c601ac3bf76fa83d612d2e05ebdd2c10cabf35f77435eec4d8b02"),
                          ("v3-generate-prompt.txt", "9e1ed772246ed71bf7dd8ec5363ff82f5fc54aa0b177f18e25c2f200d9059616"),
-                         ("v3-generate-prompt.test.txt", "80b7285d8688b894c2a3ff733635cd537f620bfd46ebbc5d2fa103437ddaad96")]:
+                         ("v3-generate-prompt.test.txt", "39efe2995ac43e03055058692be2bfab50204728f97df640393defe788425d1d")]:
         assert hashlib.sha256((t.REPO_ROOT / "taxonomy" / name).read_bytes()).hexdigest() == digest
 
 def test_changed_prompt_is_refused(tmp_path):

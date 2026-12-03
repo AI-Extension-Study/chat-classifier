@@ -366,15 +366,18 @@ EXAMPLE = """- then, for each cell in order, its four versions in this order: ch
 
 
 # What the test chats are for, in the test prompt only, as its own paragraph after the first (fix round 5, 2026-12-03:
-# Claude Haiku 5.5 refused the first test paste, reading it as a request for fake logs and ad-targeting data).
+# Claude Haiku 5.5 refused the first test paste, reading it as a request for fake logs and ad-targeting data). Fix round
+# 6 corrected it: the test chats go to other AI models for their labels, only messages to AI chatbots are labelled, and
+# the study asks what the design asks, whether AI answers replace clicks to websites.
 PURPOSE_TEST = ("What this is for: an academic study of how people use AI chatbots and search engines. The people in the "
-                "study agreed to take part, and a small program in their own browser labels each message they send, so the "
-                "researchers get the labels rather than the messages. A label says what kind of answer would satisfy a "
-                "message (nothing, something written or changed, a link, one short fact, or an explanation or advice) and "
-                "whether it is about buying, booking or visiting something; the study uses that to ask whether AI answers "
-                "replace visits to websites and businesses. To check the labeller before it runs, we need made-up "
-                "conversations whose kind is known. They stay inside the research team as a test set, are marked as "
-                "synthetic, are never presented as real conversations, and are not used for advertising or to target anyone.")
+                "study agreed to take part, and a small program in their own browser labels each message they send to an AI "
+                "chatbot, so the researchers get the labels rather than the messages. A label says what kind of answer would "
+                "satisfy a message (nothing, something written or changed, a link, one short fact, or an explanation or "
+                "advice) and whether it is about buying, booking or visiting something; the study uses the labels to ask "
+                "whether AI answers replace clicks to websites. To check the labeller before it runs, we need made-up "
+                "conversations whose kind is known. They are labelled by other AI models and kept by the research team as a "
+                "test set, marked as synthetic; they are never presented as real conversations and are not used for "
+                "advertising or to target anyone.")
 
 
 def _v3_template(v1_text, need, last, purpose=None):
