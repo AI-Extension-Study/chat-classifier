@@ -1,0 +1,80 @@
+{
+  "what": "Informational, not part of the bar: rule 1's two kappas (each candidate's main-label kappa with Opus, and the voted labels'), over the check-1 messages (drawn from the training pools) that fall in dev, which no candidate trained on. No test pool is read. The user decided the speed budget on round 1's numbers (2026-12-03), before any test pool was scored; round 2's were computed after.",
+  "files": {
+    "A": {
+      "path": "data/models/v3-candidate-A.bin",
+      "sha256": "effe50ab5780bbc35d79eb22ad60c4c7ce92ec35a640b28ce5a4c1b403084b20"
+    },
+    "B": {
+      "path": "data/models/v3-candidate-B.bin",
+      "sha256": "d0eaa49c521a9d5ca8e93a2a918ac3f65c99cf9c28511161a951bc5e860aa3c9"
+    },
+    "C": {
+      "path": "data/models/v3-candidate-C.bin",
+      "sha256": "ef5ab1d5e70aad3bea703dd5f4bf6239b0a0345ae1e1cb4171bbb932407a1e84"
+    }
+  },
+  "interval": "90% bootstrap interval of the model's kappa with Opus less the voted labels', 2,000 resamples of the dev messages, seed 20261204",
+  "rounds": {
+    "check1-opus": {
+      "dev_messages": 80,
+      "voted_kappa_with_opus": 0.8523682591757228,
+      "candidates": {
+        "A": {
+          "kappa_with_opus": 0.6518134715025907,
+          "gap": -0.20055478767313206,
+          "gap_90": [
+            -0.31762061358339133,
+            -0.0842560016166637
+          ]
+        },
+        "B": {
+          "kappa_with_opus": 0.8194130925507901,
+          "gap": -0.0329551666249327,
+          "gap_90": [
+            -0.13378534636857703,
+            0.06693723403391252
+          ]
+        },
+        "C": {
+          "kappa_with_opus": 0.8192647360854385,
+          "gap": -0.033103523090284304,
+          "gap_90": [
+            -0.1168838299994159,
+            0.0492389347464496
+          ]
+        }
+      }
+    },
+    "check1r2-opus": {
+      "dev_messages": 80,
+      "voted_kappa_with_opus": 0.8362668849774867,
+      "candidates": {
+        "A": {
+          "kappa_with_opus": 0.6356107660455487,
+          "gap": -0.20065611893193802,
+          "gap_90": [
+            -0.3173972373350453,
+            -0.08445100980726547
+          ]
+        },
+        "B": {
+          "kappa_with_opus": 0.803238368518139,
+          "gap": -0.03302851645934768,
+          "gap_90": [
+            -0.13375823081034696,
+            0.0667422669517282
+          ]
+        },
+        "C": {
+          "kappa_with_opus": 0.8358637669265491,
+          "gap": -0.0004031180509376231,
+          "gap_90": [
+            -0.08395738233164939,
+            0.08379840038202141
+          ]
+        }
+      }
+    }
+  }
+}
