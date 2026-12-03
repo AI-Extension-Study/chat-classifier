@@ -467,6 +467,31 @@ def test_run_bench_compares_the_browsers_labels_with_pythons_on_50_fixed_dev_ite
         bench.run_bench(path)
 
 
+@pytest.mark.parametrize("head, value", [("main", None), ("commercial", float("nan"))])
+def test_run_bench_refuses_a_browser_probability_that_is_not_finite(tmp_path, monkeypatch, graph_a, head, value):
+    path = model_at(tmp_path / "v3-candidate-A.bin", graph_a)
+    use_dev(monkeypatch, dev_chats(260))
+    predicted, predict = [], model_file.ModelFile.predict
+
+    def counting(self, items, batch_size=64):
+        predicted.append(len(items))
+        return predict(self, items, batch_size)
+
+    monkeypatch.setattr(model_file.ModelFile, "predict", counting)
+
+    # The fifth agreement item's first probability: a NaN that JSON.stringify wrote as null, or one json read as NaN.
+    def not_finite(out):
+        outputs = [dict(entry) for entry in out["outputs"]]
+        outputs[4][head] = [value, *outputs[4][head][1:]]
+        return out | {"outputs": outputs}
+
+    FakeBench(monkeypatch, not_finite)
+    with pytest.raises(ValueError, match=f"candidate A: bench.mjs gave {head} probabilities that are not all finite "
+                                         "numbers for agreement item 5 of 50"):
+        bench.run_bench(path)
+    assert predicted == []          # refused before any agreement is computed
+
+
 # bench.json
 
 def test_write_records_each_candidates_result_and_the_budgets_it_meets():

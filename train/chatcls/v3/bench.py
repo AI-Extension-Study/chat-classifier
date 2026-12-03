@@ -135,17 +135,27 @@ def run_bench(model_path: Path, *, self_check: bool = False, node: str = "node")
 def _agreement(model: ModelFile, items: Sequence[Item], outputs) -> dict:
     """How the browser's probabilities for items (outputs: per item, main and commercial) compare with predict's, one
     message per run: n, matching (main label and flag both the same), share, and max_abs_diff over the five main
-    probabilities and the flag's yes."""
+    probabilities and the flag's yes. Every output is checked before any is compared: a probability that is not a
+    finite number is refused, naming the candidate and the item, since argmax would take a NaN for the largest and
+    max_abs_diff would pass over it (the page's JSON.stringify writes a NaN as null, which arrives here as NaN)."""
     if not isinstance(outputs, list) or len(outputs) != len(items):
         found = len(outputs) if isinstance(outputs, list) else 0
         raise ValueError(f"bench.mjs gave {found} outputs for the {len(items)} agreement items")
-    matching, largest = 0, 0.0
-    for said, output in zip(model.predict(items, batch_size=1), outputs, strict=True):
+    browser = []
+    for k, output in enumerate(outputs):
         main = np.asarray(output.get("main"), dtype=np.float64)
         commercial = np.asarray(output.get("commercial"), dtype=np.float64)
         if main.shape != (len(MAIN_LABELS),) or commercial.shape != (len(COMMERCIAL),):
             raise ValueError(f"bench.mjs gave probabilities of shapes {main.shape} and {commercial.shape}, not "
                              f"({len(MAIN_LABELS)},) and ({len(COMMERCIAL)},)")
+        for head, found in (("main", main), ("commercial", commercial)):
+            if not np.isfinite(found).all():
+                raise ValueError(f"candidate {model.header['candidate']}: bench.mjs gave {head} probabilities that are "
+                                 f"not all finite numbers for agreement item {k + 1} of {len(items)}, so the browser's "
+                                 "labels cannot be compared with Python's")
+        browser.append((main, commercial))
+    matching, largest = 0, 0.0
+    for said, (main, commercial) in zip(model.predict(items, batch_size=1), browser, strict=True):
         same = (MAIN_LABELS[int(np.argmax(main))] == said.main
                 and (int(np.argmax(commercial)) == _YES) == said.commercial)
         matching += same
