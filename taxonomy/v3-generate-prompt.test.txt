@@ -14,11 +14,11 @@ The messages before the final one can stay on the same subject or build up to it
 
 Work out the final message before anything else, then write the conversation that gets there. What the final message has to be for each kind:
 - social_other: no request at all. Thanks, hello, a reaction, a joke, chit-chat, or grumbling about the previous answer. The messages before it may ask for things, so these conversations often go request, answer, reaction.
-- make_change: the person wants the chatbot to create or alter something: write, rewrite, edit, translate, summarize, come up with names or ideas, draft a message, write or debug code, generate an image; or they paste something in to be worked on. Asking how to do a thing themselves is explanation_advice, not make_change.
-- navigational: the person wants to get to one particular website, page, app or online account, like a sign-in page, a company's homepage or a package-tracking page, so a link answers it. Getting directions to a physical location is not navigational.
+- make_change: the person wants the chatbot to create or alter something: write, rewrite, edit, translate, summarize, think up names, draft a message, write or debug code, generate an image; or they paste something in to be worked on. Asking how to do a thing themselves, or asking for ideas, suggestions or recommendations, is explanation_advice, not make_change.
+- navigational: the person wants to get to one particular website, page, app or online account, like a sign-in page, a school or government portal, a company's homepage or a package-tracking page, so a link answers it. Getting directions to a physical location is not navigational.
 - fact_lookup: a single short answer would be enough.
 - explanation_advice: the person wants information or advice that needs more than a line.
-The style notes describe how the person writes. If a note cannot work in a final message of that kind, such as pasted text in a social_other or navigational final message, use it in an earlier message instead and keep the final message a clear case of its kind.
+A final message with something pasted in to be worked on is make_change, whatever it asks. The style notes describe how the person writes. If a note cannot work in a final message of that kind, such as pasted text in a final message that is not make_change, drop it into an earlier message instead, or leave it out of a version with only one message, and keep the final message a clear case of its kind.
 
 Length: for each chatbot, the cell gives the number of messages the person sends and about how many words go in each. Use exactly that number of messages; let the word count go up and down around the figure given. Each conversation stops right after the person's final message, with no answer to it.
 

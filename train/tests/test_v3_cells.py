@@ -61,22 +61,24 @@ The messages before the final one can stay on the same subject or build up to it
 NAVIGATIONAL = ('- navigational: wants to reach a specific site, page, app or account; the answer is a link ("youtube", '
                 '"chase login", "ups tracking").')
 # What each kind's last message must be, spelled out after the need block in each template's own wording (fix round 2,
-# 2026-12-03: the first training paste ended several cells on a message of another kind).
+# 2026-12-03: the first training paste ended several cells on a message of another kind). Fix round 3 corrected it to
+# the voters' rules: ideas and recommendations are explanation_advice and names stay make_change, pasted material makes
+# any last message make_change, and a one-message version leaves out a style note that cannot fit it.
 LAST_TRAIN = """Decide the last message first, then write the conversation that leads to it. What the last message must be, by kind:
 - social_other: it asks for nothing. A thank-you, a greeting, a reaction, a joke, small talk, or a complaint about the last answer. Earlier messages can ask for things, so a social_other conversation is often a request, an answer, then the reaction.
-- make_change: it asks the chatbot to make or change something: write, rewrite, edit, translate, summarize, list names or ideas, draft a message, write or fix code, make an image; or it pastes in material to work on. Asking how to do something yourself is explanation_advice, not make_change.
-- navigational: it asks to get to a specific website, web page, app or online account, such as a login page, a company's site or an order-tracking page, so the answer is a link. Directions to a physical place are not navigational.
+- make_change: it asks the chatbot to make or change something: write, rewrite, edit, translate, summarize, come up with names, draft a message, write or fix code, make an image; or it pastes in material to work on. Asking how to do something yourself, or asking for ideas, suggestions or recommendations, is explanation_advice, not make_change.
+- navigational: it asks to get to a specific website, web page, app or online account, such as a login page, a school or government portal, a company's site or an order-tracking page, so the answer is a link. Directions to a physical place are not navigational.
 - fact_lookup: one short answer fully satisfies it.
 - explanation_advice: it asks for information or advice that takes more than a line to answer.
-The style notes say how the person types. When a style note cannot fit the last message's kind, for example pasted text in a social_other or navigational last message, use it in an earlier message and keep the last message a clear case of its kind.
+A last message that pastes in material to work through is make_change, whatever it asks. The style notes say how the person types. When a style note cannot fit the last message's kind, for example pasted text in a last message that is not make_change, use it in an earlier message, or leave it out of a version with only one message, and keep the last message a clear case of its kind.
 """
 LAST_TEST = """Work out the final message before anything else, then write the conversation that gets there. What the final message has to be for each kind:
 - social_other: no request at all. Thanks, hello, a reaction, a joke, chit-chat, or grumbling about the previous answer. The messages before it may ask for things, so these conversations often go request, answer, reaction.
-- make_change: the person wants the chatbot to create or alter something: write, rewrite, edit, translate, summarize, come up with names or ideas, draft a message, write or debug code, generate an image; or they paste something in to be worked on. Asking how to do a thing themselves is explanation_advice, not make_change.
-- navigational: the person wants to get to one particular website, page, app or online account, like a sign-in page, a company's homepage or a package-tracking page, so a link answers it. Getting directions to a physical location is not navigational.
+- make_change: the person wants the chatbot to create or alter something: write, rewrite, edit, translate, summarize, think up names, draft a message, write or debug code, generate an image; or they paste something in to be worked on. Asking how to do a thing themselves, or asking for ideas, suggestions or recommendations, is explanation_advice, not make_change.
+- navigational: the person wants to get to one particular website, page, app or online account, like a sign-in page, a school or government portal, a company's homepage or a package-tracking page, so a link answers it. Getting directions to a physical location is not navigational.
 - fact_lookup: a single short answer would be enough.
 - explanation_advice: the person wants information or advice that needs more than a line.
-The style notes describe how the person writes. If a note cannot work in a final message of that kind, such as pasted text in a social_other or navigational final message, use it in an earlier message instead and keep the final message a clear case of its kind.
+A final message with something pasted in to be worked on is make_change, whatever it asks. The style notes describe how the person writes. If a note cannot work in a final message of that kind, such as pasted text in a final message that is not make_change, drop it into an earlier message instead, or leave it out of a version with only one message, and keep the final message a clear case of its kind.
 """
 
 # A reply written by hand to the smoke paste: the two cells' eight conversations, at the lengths the cells ask for.
