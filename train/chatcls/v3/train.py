@@ -431,8 +431,7 @@ def run(candidate: str, version: int = 3, say: Callable[[str], None] | None = No
         say(f"  lr {lr:g}: {', '.join(f'{kappa:.3f}' for kappa in fitted.dev_kappa_by_epoch)}; best "
             f"{fitted.dev_kappa:.3f} at epoch {fitted.best_epoch}")
     chosen = choose(fits)
-    say(f"Chose lr {chosen.lr:g}, epoch {chosen.best_epoch}: the best dev kappa ({chosen.dev_kappa:.3f}), a tie going "
-        "to the smaller rate.")
+    say(_chose_line(fits, chosen))
     # A's 8-bit module exports int8 rows and per-row scales as they are; export.quantize is for B's and C's float graph.
     onnx_bytes = (export.to_onnx(chosen.net.quantized()) if candidate == "A"
                   else export.quantize(export.to_onnx(chosen.net)))
@@ -465,6 +464,19 @@ def run(candidate: str, version: int = 3, say: Callable[[str], None] | None = No
         f"the {len(dev):,} dev items.")
     say(f"Wrote {_shown_path(path)} ({model.size:,} bytes) and {_shown_path(sidecar)}.")
     return record
+
+
+def _chose_line(fits: dict[float, Fit], chosen: Fit) -> str:
+    """The printout's line for the chosen rate: its epoch and dev kappa, then the runner-up's rate and kappa (choose
+    over the other rates), both kappas to 5 decimals, since at 3 a near tie reads as a tie. It says "a tie, so the
+    smaller rate" only when the two kappas are exactly equal; with one rate there is no runner-up."""
+    line = f"Chose lr {chosen.lr:g}, epoch {chosen.best_epoch}: the best dev kappa, {chosen.dev_kappa:.5f}"
+    others = {lr: fitted for lr, fitted in fits.items() if fitted is not chosen}
+    if not others:
+        return line + "."
+    runner = choose(others)
+    tie = ", a tie, so the smaller rate" if runner.dev_kappa == chosen.dev_kappa else ""
+    return f"{line}; next, lr {runner.lr:g} at {runner.dev_kappa:.5f}{tie}."
 
 
 def _web_level(level) -> str:

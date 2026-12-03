@@ -375,6 +375,40 @@ def test_the_learning_rate_is_chosen_by_dev_kappa_and_a_tie_takes_the_smaller(mo
     assert record["quantization_agreement"] == in_float.count(SO) / len(dev)
 
 
+def test_the_choice_line_names_the_runner_up_and_says_tie_only_on_an_exact_tie(monkeypatch, toy_a):
+    # On the real data B printed "a tie going to the smaller rate" for lr 1e-4 at 0.7723768 over lr 5e-5 at 0.7723559,
+    # both shown as 0.772. The line gives both kappas to 5 decimals, and says tie only when they are exactly equal.
+    toy = toy_pools(n_users=60, n_queries=10, n_cells=10)
+    Votes(monkeypatch, toy.table)
+    script = {}
+    monkeypatch.setattr(train, "fit", lambda base, train_items, dev, voted, lr: train.Fit(
+        static_net(toy_a, seed=round(lr * 1e5)), lr, script[lr].index(max(script[lr])) + 1, list(script[lr])))
+
+    def chose(grid, kappas):
+        monkeypatch.setitem(train.LR_GRID, "A", grid)
+        script.clear()
+        script.update(kappas)
+        for suffix in (".bin", ".json"):
+            candidate_path("A", suffix).unlink(missing_ok=True)
+        lines = []
+        record = train.run("A", say=lines.append)
+        (line,) = [line for line in lines if line.startswith("Chose ")]
+        return record["lr"], line
+
+    # B's real pair: the kappas differ in the fifth decimal. Both are printed, and no tie is claimed.
+    assert chose((5e-5, 1e-4), {5e-5: [0.7723559], 1e-4: [0.7723768]}) == (
+        1e-4, "Chose lr 0.0001, epoch 1: the best dev kappa, 0.77238; next, lr 5e-05 at 0.77236.")
+    # An exact tie: the smaller rate, and the line says so.
+    assert chose((5e-5, 1e-4), {5e-5: [0.7723768], 1e-4: [0.7723768]}) == (
+        5e-5, "Chose lr 5e-05, epoch 1: the best dev kappa, 0.77238; next, lr 0.0001 at 0.77238, a tie, so the smaller "
+              "rate.")
+    # The runner-up is the best of the other rates at its best epoch, the smaller on a tie between them.
+    assert chose((1e-3, 3e-3, 1e-2), {1e-3: [0.5, 0.7], 3e-3: [0.8, 0.6], 1e-2: [0.7, 0.4]}) == (
+        3e-3, "Chose lr 0.003, epoch 1: the best dev kappa, 0.80000; next, lr 0.001 at 0.70000.")
+    # One rate: no runner-up.
+    assert chose((1e-2,), {1e-2: [0.6, 0.65]}) == (1e-2, "Chose lr 0.01, epoch 2: the best dev kappa, 0.65000.")
+
+
 def test_the_record_names_the_graph_optimization_its_dev_scores_ran_at(monkeypatch, toy_a):
     toy = toy_pools(n_users=60, n_queries=10, n_cells=10)
     Votes(monkeypatch, toy.table)
@@ -797,9 +831,13 @@ def test_v3_train_prints_the_base_the_kappas_the_choice_the_file_and_the_agreeme
     for line, (lr, kappa) in zip(lines[3:6], record["dev_kappa_by_lr"].items()):
         assert line.startswith(f"  lr {lr}: ") and f"; best {kappa:.3f} at epoch " in line
         assert len(line.split(";")[0].split(", ")) == train.MAX_EPOCHS["A"]
-    best = record["dev_kappa_by_lr"][f"{record['lr']:g}"]
-    assert lines[6] == (f"Chose lr {record['lr']:g}, epoch {record['epoch']}: the best dev kappa ({best:.3f}), a tie "
-                        "going to the smaller rate.")
+    kappas = {float(lr): kappa for lr, kappa in record["dev_kappa_by_lr"].items()}
+    best = kappas[record["lr"]]
+    others = {lr: kappa for lr, kappa in kappas.items() if lr != record["lr"]}
+    runner = min(others, key=lambda lr: (-others[lr], lr))      # the best of the other rates, the smaller on a tie
+    tie = ", a tie, so the smaller rate" if others[runner] == best else ""
+    assert lines[6] == (f"Chose lr {record['lr']:g}, epoch {record['epoch']}: the best dev kappa, {best:.5f}; next, lr "
+                        f"{runner:g} at {others[runner]:.5f}{tie}.")
     scores, context = record["dev"], record["dev"]["context"]
     assert lines[7] == (f"The 8-bit file on dev: main kappa {scores['kappa_main']:.3f} on {scores['n']:,} items with a "
                         f"voted main label; Commercial kappa {scores['kappa_commercial']:.3f} on "
