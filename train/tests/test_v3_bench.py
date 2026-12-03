@@ -192,17 +192,18 @@ def test_the_bench_inputs_are_exactly_160_tokens(tmp_path):
 # The budgets
 
 def test_meets_gates_the_median_load_and_memory():
-    assert bench.BUDGET == {"per_message_ms": 20.0, "load_ms": 1000.0, "memory_bytes": 60_000_000}
+    # 120 ms per message since 2026-12-03 (the user, after the pick; design: Speed budgets for the extension).
+    assert bench.BUDGET == {"per_message_ms": 120.0, "load_ms": 1000.0, "memory_bytes": 60_000_000}
     assert (bench.RUNS, bench.WARMUP, bench.THROTTLE) == (200, 20, 4)
     every = {"per_message_ms": True, "load_ms": True, "memory_bytes": True}
     assert bench.meets(result()) == every
-    assert bench.meets(result(20.0, 1000.0, 60_000_000)) == every          # each budget is a most, met at the limit
-    # The median is what is gated: a slow tail or mean with a median under 20 ms meets the budget.
-    assert bench.meets(result(19.9, mean=25.0, p95=60.0)) == every
-    assert bench.meets(result(20.01, mean=10.0, p95=10.0)) == every | {"per_message_ms": False}
+    assert bench.meets(result(120.0, 1000.0, 60_000_000)) == every          # each budget is a most, met at the limit
+    # The median is what is gated: a slow tail or mean with a median under 120 ms meets the budget.
+    assert bench.meets(result(119.9, mean=125.0, p95=160.0)) == every
+    assert bench.meets(result(120.01, mean=10.0, p95=10.0)) == every | {"per_message_ms": False}
     assert bench.meets(result(load=1000.5)) == every | {"load_ms": False}
     assert bench.meets(result(memory=60_000_001)) == every | {"memory_bytes": False}
-    assert bench.meets(result(25.0, 1500.0, 70_000_000)) == dict.fromkeys(every, False)
+    assert bench.meets(result(125.0, 1500.0, 70_000_000)) == dict.fromkeys(every, False)
 
 
 # The pick
@@ -210,18 +211,18 @@ def test_meets_gates_the_median_load_and_memory():
 def test_the_pick_drops_slow_candidates_then_takes_the_smallest_within_0_02():
     assert pick.MARGIN == 0.02
     # C has the best dev kappa but is slow: dropped, and B, the best of the rest, is picked (A is 0.10 below it).
-    slow_c = three(C={"bench": measured("C", 25.0)})
+    slow_c = three(C={"bench": measured("C", 125.0)})
     chosen = pick.pick(slow_c, DEV_LABELS)
     assert chosen["pick"] == "B"
     assert chosen["best"] == {"candidate": "B", "dev_kappa": 0.70}
-    assert chosen["dropped"] == {"C": "median 25.00 ms per message, over the 20 ms budget"}
+    assert chosen["dropped"] == {"C": "median 125.00 ms per message, over the 120 ms budget"}
     assert list(chosen["table"]) == ["A", "B", "C"]
     assert chosen["table"]["C"]["dropped"] and not chosen["table"]["B"]["dropped"]
     assert [chosen["table"][letter]["picked"] for letter in "ABC"] == [False, True, False]
     assert [chosen["table"][letter]["within_margin"] for letter in "ABC"] == [False, True, False]
     assert chosen["table"]["B"]["dev_kappa"] == 0.70 and chosen["table"]["B"]["bytes"] == 11_700_000
     assert chosen["table"]["B"]["meets"] == {"per_message_ms": True, "load_ms": True, "memory_bytes": True}
-    assert chosen["table"]["C"]["per_message_ms"]["median"] == 25.0
+    assert chosen["table"]["C"]["per_message_ms"]["median"] == 125.0
     # A within 0.02 of B: A, the smallest file, is picked; B stays the best.
     slow_c["A"]["dev_kappa"] = 0.685
     chosen = pick.pick(slow_c, DEV_LABELS)
@@ -242,10 +243,10 @@ def test_the_pick_drops_slow_candidates_then_takes_the_smallest_within_0_02():
     assert chosen["dropped"] == {"A": "load 1,200 ms, over the 1,000 ms budget",
                                  "B": "memory 61,000,000 bytes, over the 60,000,000-byte budget"}
     # All slow: no pick and no best, every candidate dropped.
-    slow = three(**{letter: {"bench": measured(letter, 21.0, 1001.0)} for letter in "ABC"})
+    slow = three(**{letter: {"bench": measured(letter, 121.0, 1001.0)} for letter in "ABC"})
     chosen = pick.pick(slow, DEV_LABELS)
     assert (chosen["pick"], chosen["best"]) == (None, None)
-    assert chosen["dropped"]["A"] == ("median 21.00 ms per message, over the 20 ms budget; "
+    assert chosen["dropped"]["A"] == ("median 121.00 ms per message, over the 120 ms budget; "
                                       "load 1,001 ms, over the 1,000 ms budget")
     assert set(chosen["dropped"]) == {"A", "B", "C"}
     assert not any(row["picked"] or row["within_margin"] for row in chosen["table"].values())
@@ -254,35 +255,56 @@ def test_the_pick_drops_slow_candidates_then_takes_the_smallest_within_0_02():
 def test_pick_records_a_dropped_candidate_better_by_more_than_0_02(capsys, graph_a):
     # C is the best but slow, so dropped; B, the best of the rest, is the pick, and C beats it on dev by 0.05. The
     # design picks under the speed budgets, and the controller's ruling stops Run 3 before v3-eval for the user then.
-    slow_c = pick.pick(three(C={"bench": measured("C", 25.0)}), DEV_LABELS)
+    slow_c = pick.pick(three(C={"bench": measured("C", 125.0)}), DEV_LABELS)
     assert slow_c["pick"] == "B"
     assert slow_c.get("dropped_better") == [{"candidate": "C", "dev_kappa_main": 0.75, "by": pytest.approx(0.05),
-                                             "reasons": ["median 25.00 ms per message, over the 20 ms budget"]}]
+                                             "reasons": ["median 125.00 ms per message, over the 120 ms budget"]}]
     # More than 0.02, read as decimals as the margin is: 0.72 against 0.70 is not more, 0.7201 is.
     for kappa, listed in ((0.72, []), (0.7201, ["C"])):
-        found = pick.pick(three(C={"dev_kappa": kappa, "bench": measured("C", 25.0)}), DEV_LABELS)["dropped_better"]
+        found = pick.pick(three(C={"dev_kappa": kappa, "bench": measured("C", 125.0)}), DEV_LABELS)["dropped_better"]
         assert [entry["candidate"] for entry in found] == listed, kappa
     # Every reason it was dropped, not only the speed.
-    (both,) = pick.pick(three(C={"bench": measured("C", 30.0, matching=49)}), DEV_LABELS)["dropped_better"]
-    assert both["reasons"] == ["median 30.00 ms per message, over the 20 ms budget",
+    (both,) = pick.pick(three(C={"bench": measured("C", 130.0, matching=49)}), DEV_LABELS)["dropped_better"]
+    assert both["reasons"] == ["median 130.00 ms per message, over the 120 ms budget",
                                "browser labels differ from the evaluated ones"]
     # A dropped candidate below the pick, none dropped, or no pick at all: an empty list, always there.
-    assert pick.pick(three(A={"bench": measured("A", 25.0)}), DEV_LABELS)["dropped_better"] == []
+    assert pick.pick(three(A={"bench": measured("A", 125.0)}), DEV_LABELS)["dropped_better"] == []
     assert pick.pick(three(), DEV_LABELS)["dropped_better"] == []
-    all_slow = three(**{letter: {"bench": measured(letter, 21.0)} for letter in "ABC"})
+    all_slow = three(**{letter: {"bench": measured(letter, 121.0)} for letter in "ABC"})
     assert pick.pick(all_slow, DEV_LABELS)["dropped_better"] == []
     # v3-pick prints one line per such candidate, before the path it wrote, and pick.json records them.
     finished_labels()
     models = write_candidate_files(graph_a, {"A": 0.60, "B": 0.70, "C": 0.75})
-    bench.write({letter: result(25.0 if letter == "C" else 4.2, onnx_sha256=model.header["onnx"]["sha256"])
+    bench.write({letter: result(125.0 if letter == "C" else 4.2, onnx_sha256=model.header["onnx"]["sha256"])
                  for letter, model in models.items()})
     assert cli.main(["v3-pick"]) == 0
     out = capsys.readouterr().out.splitlines()
     assert out[-3:-1] == ["Pick: B, the smallest file within 0.02 of the best (dev kappa 0.700).",
                           "C beats the pick, B, by 0.05000 on dev (0.75000 against 0.70000) but was dropped: median "
-                          "25.00 ms per message, over the 20 ms budget. Stop before v3-eval and ask the user."]
+                          "125.00 ms per message, over the 120 ms budget. Stop before v3-eval and ask the user."]
     written = json.loads((store.reports_dir() / "v3" / "pick.json").read_text(encoding="utf-8"))
     assert written["dropped_better"] == slow_c["dropped_better"]
+
+
+def test_run_3s_measurements_pick_b_under_the_120_ms_budget():
+    # The user's case (2026-12-03): Run 3's numbers (reports/v3/pick.json at 29de2d2), its file sizes too. Under the
+    # 20 ms budget only A qualified. At 120 ms B qualifies and is picked; C is still dropped, on its speed and its
+    # memory, and since it beats B by more than the margin, the pick still names it.
+    run_3 = three(A={"dev_kappa": 0.71533, "bytes": 8_470_455, "bench": measured("A", 0.47, 422.0, 37_743_571)},
+                  B={"dev_kappa": 0.76949, "bytes": 11_734_125, "bench": measured("B", 92.45, 606.0, 45_184_519)},
+                  C={"dev_kappa": 0.79718, "bytes": 23_269_339, "bench": measured("C", 288.03, 867.0, 82_546_935)})
+    chosen = pick.pick(run_3, DEV_LABELS)
+    assert chosen["pick"] == "B"
+    assert chosen["best"] == {"candidate": "B", "dev_kappa": 0.76949}
+    assert chosen["dropped"] == {"C": "median 288.03 ms per message, over the 120 ms budget; memory 82,546,935 bytes, "
+                                      "over the 60,000,000-byte budget"}
+    assert [chosen["table"][letter]["dropped"] for letter in "ABC"] == [False, False, True]
+    assert chosen["table"]["C"]["meets"] == {"per_message_ms": False, "load_ms": True, "memory_bytes": False}
+    # A is 0.05416 below B, outside the margin, so B is picked although A's file is smaller.
+    assert [chosen["table"][letter]["within_margin"] for letter in "ABC"] == [False, True, False]
+    assert chosen["dropped_better"] == [{"candidate": "C", "dev_kappa_main": 0.79718, "by": pytest.approx(0.02769),
+                                         "reasons": ["median 288.03 ms per message, over the 120 ms budget",
+                                                     "memory 82,546,935 bytes, over the 60,000,000-byte budget"]}]
 
 
 def test_the_pick_drops_a_candidate_whose_browser_labels_differ_from_pythons():
@@ -293,8 +315,8 @@ def test_the_pick_drops_a_candidate_whose_browser_labels_differ_from_pythons():
     assert chosen["pick"] == "B"
     assert chosen["table"]["C"]["runtime_agreement"]["matching"] == 49
     # Slow and differing: both reasons.
-    both = three(C={"bench": measured("C", 30.0, matching=0)})
-    assert pick.pick(both, DEV_LABELS)["dropped"]["C"] == ("median 30.00 ms per message, over the 20 ms budget; "
+    both = three(C={"bench": measured("C", 130.0, matching=0)})
+    assert pick.pick(both, DEV_LABELS)["dropped"]["C"] == ("median 130.00 ms per message, over the 120 ms budget; "
                                                "browser labels differ from the evaluated ones")
 
 
@@ -649,7 +671,7 @@ def test_run_bench_refuses_a_browser_probability_that_is_not_finite(tmp_path, mo
 # bench.json
 
 def test_write_records_each_candidates_result_and_the_budgets_it_meets():
-    results = {"B": result(25.0), "A": result()}
+    results = {"B": result(125.0), "A": result()}
     path = bench.write(results)
     assert path == store.reports_dir() / "v3" / "bench.json"
     written = json.loads(path.read_text(encoding="utf-8"))
@@ -687,7 +709,7 @@ def test_v3_bench_measures_each_candidate_and_writes_bench_json(monkeypatch, cap
     def fake_run_bench(path, *, self_check=False, node="node"):
         asked.append((Path(path), self_check))
         letter = Path(path).stem[-1]
-        median = {"A": 0.31, "B": 4.2, "C": 25.0}[letter]
+        median = {"A": 0.31, "B": 4.2, "C": 125.0}[letter]
         return result(median, mean=median + 0.02, p95=median + 0.1, onnx_sha256=models[letter].header["onnx"]["sha256"])
 
     monkeypatch.setattr(bench, "run_bench", fake_run_bench)
@@ -700,7 +722,7 @@ def test_v3_bench_measures_each_candidate_and_writes_bench_json(monkeypatch, cap
     assert out[1] == ("  A: median 0.31 ms per message (mean 0.33, p95 0.41), load 400 ms, memory 20,000,000 bytes; "
                       "meets every budget. Browser labels match Python's on 50 of 50 dev items, largest probability "
                       "difference 2e-07.")
-    assert out[3].startswith("  C: median 25.00 ms per message") and "over the per-message budget (20 ms)" in out[3]
+    assert out[3].startswith("  C: median 125.00 ms per message") and "over the per-message budget (120 ms)" in out[3]
     written = json.loads((store.reports_dir() / "v3" / "bench.json").read_text(encoding="utf-8"))
     assert list(written["candidates"]) == ["A", "B", "C"]
     assert out[-1] == f"Wrote {store.reports_dir() / 'v3' / 'bench.json'}."
@@ -746,7 +768,7 @@ def test_v3_pick_reads_the_files_their_records_and_bench_json_and_writes_pick_js
     models = write_candidate_files(graph_a, {"A": 0.685, "B": 0.70, "C": 0.75})
     shas = {letter: model.header["onnx"]["sha256"] for letter, model in models.items()}
     bench.write({"A": result(0.31, onnx_sha256=shas["A"]), "B": result(4.2, onnx_sha256=shas["B"]),
-                 "C": result(25.0, onnx_sha256=shas["C"])})
+                 "C": result(125.0, onnx_sha256=shas["C"])})
     assert cli.main(["v3-pick"]) == 0
     out = capsys.readouterr().out.splitlines()
     size = models["A"].size
@@ -754,11 +776,11 @@ def test_v3_pick_reads_the_files_their_records_and_bench_json_and_writes_pick_js
                       "and memory bytes):")
     assert out[1] == (f"  A: dev kappa 0.685, {size:,} bytes; 0.31 ms, 400 ms, 20,000,000 bytes; browser labels match "
                       "Python's on 50 of 50")
-    assert out[4:] == ["Dropped: C (median 25.00 ms per message, over the 20 ms budget).",
+    assert out[4:] == ["Dropped: C (median 125.00 ms per message, over the 120 ms budget).",
                        "Best dev kappa among the rest: 0.700 (B).",
                        "Pick: A, the smallest file within 0.02 of the best (dev kappa 0.685).",
                        "C beats the pick, A, by 0.06500 on dev (0.75000 against 0.68500) but was dropped: median "
-                       "25.00 ms per message, over the 20 ms budget. Stop before v3-eval and ask the user.",
+                       "125.00 ms per message, over the 120 ms budget. Stop before v3-eval and ask the user.",
                        f"Wrote {store.reports_dir() / 'v3' / 'pick.json'}."]
     written = json.loads((store.reports_dir() / "v3" / "pick.json").read_text(encoding="utf-8"))
     assert (written["pick"], written["best"], written["margin"]) == ("A", {"candidate": "B", "dev_kappa": 0.70}, 0.02)
@@ -774,7 +796,7 @@ def test_v3_pick_reads_the_files_their_records_and_bench_json_and_writes_pick_js
 def test_v3_pick_with_no_candidate_left_says_v3_stays_out(capsys, graph_a):
     finished_labels()
     models = write_candidate_files(graph_a, {"A": 0.6, "B": 0.7, "C": 0.75})
-    bench.write({letter: result(30.0, onnx_sha256=model.header["onnx"]["sha256"]) for letter, model in models.items()})
+    bench.write({letter: result(130.0, onnx_sha256=model.header["onnx"]["sha256"]) for letter, model in models.items()})
     assert cli.main(["v3-pick"]) == 0
     out = capsys.readouterr().out.splitlines()
     assert out[-2:] == ["Pick: none. No candidate meets the speed budgets with the labels it was evaluated on, so v3 "

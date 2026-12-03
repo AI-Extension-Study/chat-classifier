@@ -111,6 +111,8 @@ The earlier design limited the model to 10 MB added to the extension, 5 ms per m
 
 The candidate that ships must, on a slow laptop, label a message in at most 20 ms, load in at most 1 s, and use at most 60 MB of memory. In the extension (a later plan) it runs in its own background worker, loads only when a crawl pass has new messages, spends at most about 1 s of computing per pass, labels the first-install backlog only while the computer is idle, uses one thread on the processor, and reads at most 160 tokens per message, context included.
 
+Changed (user, 2026-12-03): at most 120 ms per message at 160 tokens; load (1 s) and memory (60 MB) unchanged. Under 20 ms only A qualified, though B and C beat it by 0.054 and 0.082 in dev kappa; B (92 ms per message at 160 tokens) meets 120 ms, and C (288 ms, 82.5 MB) stays out on speed and memory. The user chose this budget after the pick and before any test pool was scored, so the test pools still feed no choice. On dev's real message lengths, unpadded as the extension runs them, B takes about 37 ms per message on average (18 ms at the median) under the same throttling (reports/v3/speed_by_length.json); the per-pass limit above (about 1 s of computing per crawl pass, the backlog only while idle) is unchanged, so a pass labels fewer messages.
+
 ## Constraints
 
 - IRB: nothing reads the home's `data/raw/`; participant text never leaves the browser; only labels do.
