@@ -5,9 +5,11 @@
 # fail), and training runs on the CPU.
 import dataclasses
 import hashlib
+import io
 import json
 import logging
 import math
+import sys
 from dataclasses import dataclass
 from types import SimpleNamespace
 
@@ -811,3 +813,29 @@ def test_v3_train_quiets_the_exporters_and_onnxruntimes_logs_and_puts_them_back(
     assert [line.split()[1] for line in capsys.readouterr().out.splitlines()] == ["A", "B", "C"]
     with pytest.raises(SystemExit):
         cli.main(["v3-train", "--candidate", "D"])
+
+
+def test_v3_train_flushes_each_line_as_it_goes(monkeypatch):
+    class Piped(io.StringIO):
+        """stdout piped to a log, which shows only what a flush has handed on."""
+
+        def __init__(self):
+            super().__init__()
+            self.shown = ""
+
+        def flush(self):
+            self.shown = self.getvalue()
+
+    piped, seen = Piped(), []
+
+    def fake_run(candidate, version=3, say=None):
+        for line in ("Base: the base.", "Split: the split."):
+            say(line)
+            seen.append(piped.shown)
+        return {}
+
+    monkeypatch.setattr(train, "run", fake_run)
+    monkeypatch.setattr(sys, "stdout", piped)
+    assert cli.main(["v3-train", "--candidate", "A"]) == 0
+    # Each line is in the log as soon as the run says it, not when the buffer fills or the command ends.
+    assert seen == ["Base: the base.\n", "Base: the base.\nSplit: the split.\n"]

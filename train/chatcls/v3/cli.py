@@ -133,11 +133,13 @@ def _quiet(names: Sequence[str]) -> Iterator[None]:
 
 
 def _train(args: argparse.Namespace) -> None:
-    """train.run, printing as it goes, with the libraries' log lines quiet so that the printout is the run's own."""
+    """train.run, printing as it goes, with the libraries' log lines quiet so that the printout is the run's own. Each
+    line is flushed: piped to a log, stdout is block-buffered, and a long run would show nothing until its buffer filled
+    or the run ended."""
     from chatcls.v3 import train     # here: it loads torch and transformers, which the other commands do without
 
     with _quiet(QUIET_LOGGERS):
-        train.run(args.candidate, say=print)
+        train.run(args.candidate, say=lambda line: print(line, flush=True))
 
 
 def _shown(path: Path) -> Path:
