@@ -233,21 +233,21 @@ def _pick(args: argparse.Namespace) -> None:
 
 
 def _eval(args: argparse.Namespace) -> None:
-    """evaluate.evaluate on the picked file and, with --others, evaluate.others on the other candidates' files in
-    data/models/; then the report, and the verdict, each rule with what it needs and what was found, the unbiased model,
-    what was scored, the other candidates and the paths written."""
+    """evaluate.evaluate on the picked file and its report, written before anything else is scored; then, with
+    --others, evaluate.others on each other candidate's file in data/models/, and the report again with them. Prints
+    the verdict, each rule with what it needs and what was found, the unbiased model, what was scored, the other
+    candidates and the paths written.
+
+    A refusal while scoring another candidate leaves the pick's report as written and ends the command with one line
+    naming that candidate and the reason, and exit code 1. Each other candidate is scored by itself so that the line
+    can name it; others scores on the same messages and resamples either way."""
     from chatcls.v3 import evaluate     # here: it loads onnxruntime, which the other commands do without
     from chatcls.v3.model_file import CANDIDATES
 
     result = evaluate.evaluate(args.model_file, n_boot=args.boot)
     version, picked = result["model"]["classifier_version"], result["model"]["candidate"]
-    if args.others:
-        folder = store.data_dir() / "models"
-        paths = [folder / f"v{version}-candidate-{letter}.bin" for letter in CANDIDATES if letter != picked]
-        paths = [path for path in paths if path.exists()]
-        if paths:
-            result["others"] = evaluate.others(paths, n_boot=args.boot)
-    path = evaluate.write_report(result, store.reports_dir() / f"v{version}")
+    folder = store.reports_dir() / f"v{version}"
+    path = evaluate.write_report(result, folder)
     print(evaluate.verdict(result))
     for what, needs, found, holds in evaluate.bar_rows(result):
         print(f"  {what}: {found}; needs {needs}. {'Holds' if holds else 'Fails'}.")
@@ -255,10 +255,30 @@ def _eval(args: argparse.Namespace) -> None:
     scored = [f"{name} {counts['main']['scored']:,} of {counts['items']:,} messages"
               for name, counts in result["pools"].items()]
     print(f"Scored on the main label: {', '.join(scored)}; a message without a voted label is left out.")
+    refused = None
     if args.others:
-        print(evaluate.others_line(result) or "--others: data/models/ holds no other candidate's file, so none was "
-                                              "scored.")
+        models = store.data_dir() / "models"
+        paths = {letter: models / f"v{version}-candidate-{letter}.bin" for letter in CANDIDATES if letter != picked}
+        found = None
+        for letter, other in paths.items():
+            if not other.exists():
+                continue
+            try:
+                one = evaluate.others([other], n_boot=args.boot)
+            except ValueError as error:
+                refused = (f"--others: candidate {letter} was not scored ({error}), so the report written is the "
+                           f"pick's alone, as v3-eval writes it without --others")
+                break
+            found = one if found is None else {**found, "candidates": {**found["candidates"], **one["candidates"]}}
+        if refused is None:
+            if found is not None:
+                result["others"] = found
+                path = evaluate.write_report(result, folder)
+            print(evaluate.others_line(result) or "--others: data/models/ holds no other candidate's file, so none "
+                                                  "was scored.")
     print(f"Wrote {_shown(path)}, metrics.json and confusion.json.")
+    if refused is not None:
+        raise ValueError(refused)
 
 
 def spend_record() -> dict:

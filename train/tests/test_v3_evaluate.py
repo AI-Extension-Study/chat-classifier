@@ -707,8 +707,39 @@ def test_v3_eval_prints_the_verdict_each_rule_and_the_paths_written(graphs, caps
     assert out[4].startswith("Scored on the main label: v3-wildchat-test 6 of 6 messages")
     assert out[5].startswith("Other candidates, after the pick, for information only: B ")
     assert out[-1] == f"Wrote {store.reports_dir() / 'v3' / 'report.md'}, metrics.json and confusion.json."
+    # The other candidates' scores are the ones others gives them together, on the same messages and resamples.
+    together = evaluate.others([paths["B"], paths["C"]], n_boot=100)
+    together["candidates"] = {letter: {key: value for key, value in scored.items() if key != "confusion"}
+                              for letter, scored in together["candidates"].items()}
+    assert result["others"] == json.loads(json.dumps(together))
     # Another candidate's file: one line, exit 1, nothing written.
     (store.reports_dir() / "v3" / "metrics.json").unlink()
     assert cli.main(["v3-eval", str(paths["C"])]) == 1
     assert "candidate C is not the pick" in capsys.readouterr().err
     assert not (store.reports_dir() / "v3" / "metrics.json").exists()
+
+
+def test_v3_eval_writes_the_picks_report_before_it_scores_the_others(graphs, capsys, shared):
+    small().run()
+    paths = race(graphs)
+    folder = store.reports_dir() / "v3"
+    # C's file changed after the pick, so scoring it is refused.
+    data = paths["C"].read_bytes()
+    paths["C"].write_bytes(data[:-40] + bytes([data[-40] ^ 1]) + data[-39:])
+    assert cli.main(["v3-eval", str(paths["A"]), "--boot", "100", "--others"]) == 1
+    captured = capsys.readouterr()
+    # One line, naming the candidate and the reason.
+    assert captured.err.startswith("--others: candidate C was not scored (") and captured.err.count("\n") == 1
+    assert "the file changed after it was written" in captured.err
+    # The pick's report is written all the same, without the other candidates, and the printout says so.
+    metrics = json.loads((folder / "metrics.json").read_text(encoding="utf-8"))
+    assert metrics["model"]["candidate"] == "A" and "others" not in metrics
+    assert "## Other candidates" not in (folder / "report.md").read_text(encoding="utf-8")
+    out = captured.out.splitlines()
+    assert out[0] == evaluate.verdict(metrics) and not any(line.startswith("Other candidates") for line in out)
+    assert out[-1] == f"Wrote {folder / 'report.md'}, metrics.json and confusion.json."
+    # Byte for byte the report v3-eval writes without --others.
+    names = ("report.md", "metrics.json", "confusion.json")
+    written = [(folder / name).read_bytes() for name in names]
+    assert cli.main(["v3-eval", str(paths["A"]), "--boot", "100"]) == 0
+    assert [(folder / name).read_bytes() for name in names] == written
