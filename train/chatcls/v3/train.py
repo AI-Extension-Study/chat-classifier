@@ -401,8 +401,10 @@ def run(candidate: str, version: int = 3, say: Callable[[str], None] | None = No
     items with no vote.
 
     say, if given, gets the printout line by line as the run goes. Raises ValueError, before fetching anything, for a
-    candidate not in CANDIDATES, a version that is not a whole number from 1, and a version that evaluation has
-    recorded (its candidates are fixed); and as fetch, fit and export.write_candidate do."""
+    candidate not in CANDIDATES, a version that is not a whole number from 1, a version that evaluation has recorded
+    (its candidates are fixed), and a candidate whose file is in data/models/ already, since a candidate file is never
+    rewritten (export.write_candidate would refuse other bytes only after the training); and as fetch, fit and
+    export.write_candidate do."""
     say = say or (lambda line: None)
     _check_candidate(candidate)
     if type(version) is not int or version < 1:
@@ -411,6 +413,10 @@ def run(candidate: str, version: int = 3, say: Callable[[str], None] | None = No
     if recorded is not None:
         raise ValueError(f"version {version} is recorded in {store.reports_dir() / f'v{version}'} with model sha256 "
                          f"{recorded}, so its candidates are fixed: train version {version + 1}")
+    written = store.data_dir() / "models" / f"v{version}-candidate-{candidate}.bin"
+    if written.exists():
+        raise ValueError(f"{_shown_path(written)} exists, and a candidate file is never rewritten: delete it only if it "
+                         f"was never used, then train again; otherwise train version {version + 1}")
     base = fetch(candidate)
     say(f"Base: {base.repo} at revision {base.revision}, licence {base.licence}. Training on {_device().type}.")
     train, dev, consensus, left_out = _split()

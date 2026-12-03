@@ -367,6 +367,8 @@ def test_the_learning_rate_is_chosen_by_dev_kappa_and_a_tie_takes_the_smaller(mo
         return model
 
     monkeypatch.setattr(model_file, "read_model", saying_social_other)
+    candidate_path("A").unlink()            # a run never rewrites a candidate file
+    candidate_path("A", ".json").unlink()
     record = train.run("A")
     in_float = main_labels(chosen, dev)
     assert record["dev"]["kappa_main"] == 0.0 and 0 < in_float.count(SO) < len(dev)
@@ -472,6 +474,15 @@ def test_a_toy_run_writes_a_candidate_and_its_record(monkeypatch, toy_a):
     assert list(record["dev_kappa_by_lr"]) == ["0.001", "0.003", "0.01"]
     assert record["dev_kappa_by_lr"][f"{record['lr']:g}"] == max(record["dev_kappa_by_lr"].values())
     assert (record["train_n"], record["left_out"], record["quantization_agreement"]) == (len(train_items), 0, 1.0)
+    # A candidate file is never rewritten: with the file there, a run stops before it fetches or trains, naming the
+    # file and the rule, and leaves the file and its record as they were.
+    written = (path.read_bytes(), sidecar.read_bytes())
+    monkeypatch.setattr(train, "fetch", lambda candidate: pytest.fail("fetched although v3-candidate-A.bin exists"))
+    monkeypatch.setattr(train, "_split", lambda: pytest.fail("split although v3-candidate-A.bin exists"))
+    with pytest.raises(ValueError, match="v3-candidate-A.bin exists, and a candidate file is never rewritten: delete it "
+                                         "only if it was never used"):
+        train.run("A")
+    assert (path.read_bytes(), sidecar.read_bytes()) == written
     # Once evaluation records version 3, which fixes its candidates, a run stops before it fetches or trains.
     metrics = store.reports_dir() / "v3" / "metrics.json"
     metrics.parent.mkdir()
