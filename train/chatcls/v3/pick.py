@@ -97,16 +97,17 @@ def _check(letter: str, candidate: dict) -> None:
         raise ValueError(f"candidate {letter}: dev kappa {kappa!r} is not a number, so it cannot be ranked")
     if candidate["sha256"] != candidate["sidecar_sha256"]:
         raise ValueError(f"candidate {letter}: the file's sha256 {candidate['sha256']} is not its record's "
-                         f"({candidate['sidecar_sha256']}), so its dev kappa may describe other bytes: train it again")
+                         f"({candidate['sidecar_sha256']}), so its dev kappa may describe other bytes: "
+                         f"{_train_again([letter])}")
     level = candidate["graph_optimization"]
     if level is None:
         raise ValueError(f"candidate {letter}: its record does not name the graph optimization its dev scores ran at, "
-                         f"so they may not be the labels the browser gives at {bench.GRAPH_OPTIMIZATION}: train it "
-                         "again")
+                         f"so they may not be the labels the browser gives at {bench.GRAPH_OPTIMIZATION}: "
+                         f"{_train_again([letter])}")
     if level != bench.GRAPH_OPTIMIZATION:
         raise ValueError(f"candidate {letter}: its record's dev scores ran at graph optimization {level!r}, not "
                          f"{bench.GRAPH_OPTIMIZATION!r} as the browser runs onnxruntime-web, so they may not be its "
-                         "labels: train it again")
+                         f"labels: {_train_again([letter])}")
     measured = candidate["bench"]
     if measured is None:
         raise ValueError(f"candidate {letter} has no result in bench.json: run v3-bench for it")

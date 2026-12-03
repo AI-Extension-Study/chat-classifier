@@ -354,6 +354,22 @@ def test_the_pick_refuses_a_record_whose_dev_scores_ran_at_another_graph_optimiz
     assert not (store.reports_dir() / "v3" / "pick.json").exists()
 
 
+def test_the_picks_refusals_say_to_delete_the_file_and_its_record_then_train_again():
+    # Only a new training fixes these, and v3-train refuses while the candidate's file exists: the refusal says which
+    # two files to delete first.
+    folder = store.data_dir() / "models"
+    remedy = (f"delete the never-used file and its record, {folder / 'v3-candidate-B.bin'} and "
+              f"{folder / 'v3-candidate-B.json'}, then train B again: v3-train refuses while a candidate's file exists")
+    for changes, start in (({"sha256": "ef" * 32}, "candidate B: the file's sha256 efef"),
+                           ({"graph_optimization": None}, "candidate B: its record does not name the graph optimization"),
+                           ({"graph_optimization": "all"}, "candidate B: its record's dev scores ran at graph "
+                                                           "optimization 'all'")):
+        with pytest.raises(ValueError) as refused:
+            pick.pick(three(B=changes), DEV_LABELS)
+        message = str(refused.value)
+        assert message.startswith(start) and message.endswith(f": {remedy}"), message
+
+
 def test_pick_refuses_records_whose_dev_labels_differ():
     # Each record names the dev labels its kappa was scored against. A, B and C must name the same ones, and they must be
     # the dev labels as they are now, or the pick would rank kappas that describe different labels.
