@@ -365,37 +365,50 @@
                 MAX_CHARS.toLocaleString("en-US") + ".");
       return;
     }
+    // The card on screen answers the previous text: clear it, so that only the busy state shows until this answer.
+    result.hidden = true;
+    result.replaceChildren();
     waiting = true;
     button.disabled = true;
     busy.hidden = false;
     const timer = setTimeout(function () { slow.hidden = false; }, 1500);
+    let response = null;
+    let answer = null;
     try {
-      const response = await fetch("/label", {
+      response = await fetch("/label", {
         method: "POST",
         headers: {"Content-Type": "application/json"},
         body: JSON.stringify({text: text}),
       });
-      let answer = null;
+    } catch (error) {
+      response = null;    // no answer came back: the connection failed, or the browser is offline
+    }
+    if (response !== null) {
       try {
         answer = await response.json();
       } catch (error) {
-        answer = null;
+        answer = null;    // the body is not JSON
       }
-      if (response.ok && answer && answer.main && answer.commercial) {
+    }
+    clearTimeout(timer);
+    waiting = false;
+    button.disabled = false;
+    busy.hidden = true;
+    slow.hidden = true;
+    if (response === null) {
+      showError("The server could not be reached. Check the connection and try again; after a quiet spell, the " +
+                "first request can take about a minute.");
+    } else if (!response.ok) {
+      showError(answer && typeof answer.detail === "string" ? answer.detail :
+                "The server answered " + response.status + ". Try again in a minute.");
+    } else {
+      // The server answered: whatever goes wrong from here is in the answer or the page, not in reaching the server.
+      try {
         showLabels(answer);
-      } else if (answer && typeof answer.detail === "string") {
-        showError(answer.detail);
-      } else {
-        showError("The server answered " + response.status + ". Try again in a minute.");
+      } catch (error) {
+        showError("The server answered, but its answer could not be shown (" +
+                  (error && error.message ? error.message : String(error)) + ").");
       }
-    } catch (error) {
-      showError("The server could not be reached. Check the connection and try again.");
-    } finally {
-      clearTimeout(timer);
-      waiting = false;
-      button.disabled = false;
-      busy.hidden = true;
-      slow.hidden = true;
     }
   }
 

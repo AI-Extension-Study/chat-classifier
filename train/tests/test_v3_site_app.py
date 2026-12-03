@@ -5,7 +5,10 @@ reads at start, with v3's record faked in conftest.py's reports folder. The page
 design's labels section, and its status note and footer against v3's committed record, which these tests only read."""
 
 import json
+import os
 import re
+import shutil
+import subprocess
 import sys
 from html.parser import HTMLParser
 from importlib import metadata
@@ -177,6 +180,27 @@ def test_the_legend_is_the_designs(served):
     assert first_rule in one(element for element in elements if element.tag == "body").text
 
 
+NODE = shutil.which("node")
+
+
+@pytest.mark.skipif(NODE is None or not os.environ.get("CHATCLS_PLAYWRIGHT"),
+                    reason="needs node, and CHATCLS_PLAYWRIGHT naming a package.json whose node_modules hold playwright")
+def test_the_page_works_in_a_browser(served, tmp_path):
+    """tests/site_browser_check.mjs on the page as GET / serves it, under its Content-Security-Policy, with each POST
+    /label answered by the script: Ctrl+Enter, the answer as one card, only the busy state while a request waits, a
+    network failure told apart from an answer that cannot be shown, the server's refusals, the page's own length limit,
+    and no page error."""
+    client, _ = served
+    page = client.get("/")
+    (tmp_path / "page.html").write_bytes(page.content)
+    (tmp_path / "policy.txt").write_text(page.headers["content-security-policy"], encoding="utf-8")
+    (tmp_path / "answer.json").write_bytes(client.post("/label", json={"text": CHAT}).content)
+    done = subprocess.run([NODE, str(REPO_ROOT / "train" / "tests" / "site_browser_check.mjs"),
+                           *(str(tmp_path / name) for name in ("page.html", "policy.txt", "answer.json"))],
+                          capture_output=True, text=True, timeout=300)
+    assert done.returncode == 0, done.stdout + done.stderr
+
+
 # POST /label
 
 def test_label_returns_label_chats_answer(served, toy):
@@ -294,11 +318,13 @@ def test_a_refused_model_file_stops_the_start(toy, monkeypatch, case):
 
 def test_render_builds_from_web_requirements_at_the_envs_versions():
     # Render installs web/requirements.txt alone, under .python-version's Python, then runs render.yaml's start
-    # command. Each pin is the version installed where these tests run, so Render serves what was tested.
+    # command. Each pin is the version installed where these tests run. starlette and pydantic are pinned because
+    # FastAPI's requirements on them have no upper bound, and pydantic-core is pydantic's own exact pin. What is not
+    # pinned here (anyio, h11, ml_dtypes and the like) is resolved again at each deploy.
     lines = (REPO_ROOT / "web" / "requirements.txt").read_text(encoding="utf-8").splitlines()
     pins = [line.split("==") for line in lines if line and not line.startswith("#")]
     assert [name for name, _ in pins] == ["numpy", "tokenizers", "onnx", "onnxruntime", "protobuf", "fastapi",
-                                          "uvicorn"]
+                                          "starlette", "pydantic", "pydantic-core", "uvicorn"]
     assert {name: version for name, version in pins} == {name: metadata.version(name) for name, _ in pins}
     assert (REPO_ROOT / ".python-version").read_text(encoding="utf-8") == "{}.{}\n".format(*sys.version_info[:2])
     service = (REPO_ROOT / "render.yaml").read_text(encoding="utf-8").split("\n  - ", 1)[1]

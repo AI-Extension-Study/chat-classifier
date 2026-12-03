@@ -1,8 +1,13 @@
 # The test site's packages, at the chat-classifier env's versions. render.yaml builds from this file alone.
+# starlette and pydantic are pinned because FastAPI's requirements on them have no upper bound; pydantic-core is
+# pydantic 2.14.4's own exact pin.
 numpy==2.5.5
 tokenizers==0.23.3
 onnx==1.23.2
 onnxruntime==1.32.0
 protobuf==7.35.1
 fastapi==0.165.0
+starlette==1.10.0
+pydantic==2.14.4
+pydantic-core==2.50.5
 uvicorn==0.55.0
