@@ -8,7 +8,7 @@ Credits: real chats come from WildChat-1M (Zhao et al. 2024, `allenai/WildChat-1
 
 ## Labelling
 
-Every label and every synthetic chat comes from DeepSeek's API, model `deepseek-flash` with thinking off, each batch in a request of its own (user, 2026-12-01). The fallback is ChatGPT's Instant model on chatgpt.com, driven by Claude in Chrome from the round folder's runner page, `RUN.html`. Only WildChat chats and synthetic chats leave the machine. `./bin/paste` runs everything below.
+Every label and every synthetic chat comes from DeepSeek's API, model `deepseek-flash` with thinking off, each batch in a request of its own (user, 2026-12-01). The fallback is ChatGPT's Instant model on chatgpt.com, driven by Claude in Chrome from the round folder's runner page, `RUN.html`. Only WildChat chats, public search queries (Natural Questions, MS MARCO, ORCAS) and synthetic chats go to any API or otherwise leave the machine. `./bin/paste` runs everything below.
 
 ### One-time setup
 

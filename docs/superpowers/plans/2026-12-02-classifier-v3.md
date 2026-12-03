@@ -295,7 +295,7 @@ style: polite, full sentences, a few typos
 messages: chatgpt 1 (about 6 words); gemini 2 (about 10 words each); claude 1 (about 8 words); ai_mode 1 (about 4 words)
 ```
 
-The templates. `v3-generate-prompt.txt` is v1's `generate-batch-prompt.txt` byte for byte, with two changes:
+The templates. `v3-generate-prompt.txt` is v1's `generate-batch-prompt.txt` byte for byte, with four changes (this plan had the first two; Task 4's fix rounds added 3 and 4):
 1. The lines from `The need describes the person's LAST message` to `Earlier messages can be about the same thing or lead up to it.` become:
    ```
    The need describes the person's LAST message in the conversation, which is the one that matters most:
@@ -305,8 +305,10 @@ The templates. `v3-generate-prompt.txt` is v1's `generate-batch-prompt.txt` byte
    Earlier messages can be about the same thing or lead up to it. The last message must clearly fit its kind and its commercial value. Never name the kind in the conversation, and do not reuse the examples listed with the kinds: write new messages.
    ```
 2. The CATEGORIES section, from its heading to the end, becomes a KINDS section: the heading `==================== KINDS ====================`, a blank line, then for each of the label prompt's rules 1 to 5, in order, one line made of `- `, the rule's text up to `Examples:`, and its examples in parentheses, so that the third line reads `- navigational: wants to reach a specific site, page, app or account; the answer is a link ("youtube", "chase login", "ups tracking").`
+3. Right after the need block, what each kind's last message must be, and where a style note goes when it cannot fit that message (2026-12-02, after the first training paste ended several cells on another kind).
+4. The reply format's example names CELL_ID, the cell's own id, where v1's names c0001 (2026-12-02, after the full training run lost 31 pastes to copied example ids).
 
-`v3-generate-prompt.test.txt` is v1's `generate-batch-prompt.test.txt` with the same two changes in its own wording; its need block:
+`v3-generate-prompt.test.txt` is v1's `generate-batch-prompt.test.txt` with the same four changes, 1 and 3 in its own wording, and a fifth of its own, what the chats are for (2026-12-03; `taxonomy/README.md`); its need block:
 ```
 The need is about the person's FINAL message, the one the conversation is really about:
 - kind: what answer would fully satisfy that final message, one of the five kinds at the end of this prompt;
@@ -415,7 +417,7 @@ Starts after Tasks 0 to 5 have passed review. No code here; a failure goes back 
 Starts after the user's answer in Task 6.
 
 - [ ] **Step 1:** `./bin/paste v3-cells --split test --n N` (N as confirmed). Expected: `v3-cells-test`, N cells.
-- [ ] **Step 2: Paid, line 4 (Anthropic, synthetic test chats by Claude Haiku 5.5, cap $5).** `./bin/paste v3-gen --split test --budget 5 --only P0001`; read it; then `./bin/paste v3-gen --split test --budget 5`; then `--freeze`. Expected: up to 4N chats in `v3-synthetic-test`, about $1 (design). `v3-spend --write`.
+- [ ] **Step 2: Paid, line 4 (Anthropic, synthetic test chats by Claude Haiku 5.5, cap $5).** `./bin/paste v3-gen --split test --budget 5 --only P0001`; read it; then `./bin/paste v3-gen --split test --budget 5`; then `--freeze`. Expected: up to 4N chats in `v3-synthetic-test`, about $1 (design). `v3-spend --write`. Changed (2026-12-03): Claude Sonnet 5.5 writes the test chats, since Claude Haiku 5.5 refused twice, the second time with the study's purpose stated (design: Data).
 - [ ] **Step 3: Paid, line 2 (DeepSeek, first vote on every message, cap $10).** Off-peak. `./bin/paste v3-vote --voter deepseek --budget 9.5`. Expected: every message of the six pools, $4 to 6 (design). `v3-spend --write`.
 - [ ] **Step 4: Paid, line 5 (Anthropic, second vote, Claude Haiku 5.5, cap $5).** `./bin/paste v3-vote --voter haiku --budget 5`. Expected: $2 to 3. `v3-spend --write`.
 - [ ] **Step 5: Paid, line 6 (Anthropic, deciding votes, Claude Sonnet 5.5, cap $10).** `./bin/paste v3-vote --voter sonnet --budget 10`. Expected: the splits, test pools first, then dev, then train; if the cap stops it, the training items left keep their two votes, which training uses as shares. `v3-spend --write`.

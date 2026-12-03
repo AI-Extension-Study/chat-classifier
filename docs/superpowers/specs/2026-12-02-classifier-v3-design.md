@@ -43,21 +43,21 @@ Model, under the speed limits:
 
 ## Data
 
-About 52,000 messages, from three sources:
+About 51,000 messages, from three sources:
 
 | Source | Messages | Why |
 |---|---|---|
 | WildChat (real ChatGPT chats, already downloaded) | ~30,000 user messages, openers and follow-ups | real chat language |
 | Public search queries: Natural Questions (Google) and MS MARCO (Bing) for Fact lookup; ORCAS (Bing queries with the page clicked) for Navigational | ~10,000 | Fact lookup and Navigational are rare in chats |
-| Synthetic chats in each platform's style | ~8,000 for training (written by DeepSeek flash); for testing, each need written in all four platforms' styles (by Claude Sonnet 5.5), about 1,000 needs or more | the only view of Gemini, Claude and AI Mode |
+| Synthetic chats in each platform's style | 7,063 for training from 1,766 cells (written by DeepSeek flash); for testing, 3,775 from 944 cells, each need written in all four platforms' styles (by Claude Sonnet 5.5) | the only view of Gemini, Claude and AI Mode |
 
 - WildChat is sampled as before (English, non-toxic, at most 2 messages per user), from users not in v1/v2's test pool.
 - The synthetic chats are balanced across the five labels and the Commercial flag on each platform, with lengths from `train/config/platform_lengths.json`. The test chats come from a model family the classifier never trained on, so the test shows whether it learned the task rather than one model's writing.
 - Splits: train, dev and test by user (WildChat), by query (search), and by need for synthetic chats, so each need's platform versions stay on one side. The test pools are frozen and never feed any choice.
 - Natural Questions and MS MARCO hold no navigational queries (MS MARCO excluded them; Natural Questions kept only question-shaped ones). Real Navigational examples come from ORCAS if its terms allow research use; otherwise Navigational comes from synthetic chats only, and the report says so (my call). Each dataset's licence is checked before use.
 - The synthetic test is matched, as in v1: each need is written once per platform, so platform gaps compare the same tasks. The number of needs is set after the pilot, by simulation from the pilot's disagreement rate, within line 4 (my call).
-- Claude Haiku 5.5 refused to write the test chats twice, the second time with the study's purpose stated, so Claude Sonnet 5.5 writes them within line 4's cap, which pays for about 800 of the 1,000 cells; the rest are left by a partial freeze of whole cells (2026-12-03, my call).
-- The generator prompts are `taxonomy/v3-generate-prompt.txt` (training chats) and `taxonomy/v3-generate-prompt.test.txt` (test chats), pinned in `train/chatcls/taxonomy.py` at sha256 `9e1ed772246ed71bf7dd8ec5363ff82f5fc54aa0b177f18e25c2f200d9059616` and `39efe2995ac43e03055058692be2bfab50204728f97df640393defe788425d1d` (2026-12-03: each kind's last message spelled out, after the first training paste ended several cells on another kind; the reply format's example names the cell's own id, after the full training run lost 31 pastes to copied example ids (2026-12-02); the test prompt says what the chats are for, after Claude Haiku 5.5 refused the first test paste (2026-12-03)).
+- Claude Haiku 5.5 refused to write the test chats twice, the second time with the study's purpose stated, so Claude Sonnet 5.5 writes them within line 4's cap. Line 4 spent $4.61 and paid for 944 of the 1,000 cells, 3,775 chats; the other 56 cells were left out by a partial freeze of whole cells (2026-12-03, my call).
+- The generator prompts are `taxonomy/v3-generate-prompt.txt` (training chats) and `taxonomy/v3-generate-prompt.test.txt` (test chats), pinned in `train/chatcls/taxonomy.py` at sha256 `9e1ed772246ed71bf7dd8ec5363ff82f5fc54aa0b177f18e25c2f200d9059616` and `39efe2995ac43e03055058692be2bfab50204728f97df640393defe788425d1d` (each kind's last message spelled out, after the first training paste ended several cells on another kind (2026-12-02); the reply format's example names the cell's own id, after the full training run lost 31 pastes to copied example ids (2026-12-02); the test prompt says what the chats are for, after Claude Haiku 5.5 refused the first test paste (2026-12-03)).
 
 ## Labelling
 
@@ -93,8 +93,8 @@ Anthropic jobs use the Message Batches API (half price). DeepSeek jobs run off-p
 - The pick, on dev only (my call): main-label kappa against the voted labels; the smallest candidate within 0.02 of the best that meets the speed budgets below.
 - Scoring the chosen model, on the frozen test pools, per platform: kappa with the voted labels, kappa with Opus on the test check set, each label's share error, and the platform gaps. The other two candidates' test scores are reported after the pick, for information only.
 - Speed, measured in Chrome on one thread, with Chrome's CPU throttled 4 times on the user's Mac standing in for a slow laptop: time per message at 160 tokens, load time, memory.
-- One message per call (2026-12-03): the extension labels each message on its own, unpadded, as evaluation does. B and C's 8-bit graphs scale their activations per run, over the whole batch and its padding, so a message labelled in a batch or padded could get another label than the one evaluated. A's labels are the same either way. The speed bench pads to 160 tokens only to time the worst case.
-- Basic graph optimization (2026-12-02): Python and the extension run onnxruntime with basic graph optimization, because at full optimization Python fuses B's and C's 8-bit operations and its labels differed from onnxruntime-web's on up to 12 of 50 messages; at basic the two agree (my call).
+- One message per call (2026-12-02, my call): the extension labels each message on its own, unpadded, as evaluation does. B and C's 8-bit graphs scale their activations per run, over the whole batch and its padding, so a message labelled in a batch or padded could get another label than the one evaluated. A's labels are the same either way. The speed bench pads to 160 tokens only to time the worst case.
+- Basic graph optimization (2026-12-02): Python and the extension run onnxruntime with basic graph optimization, because at full optimization Python fuses B's and C's 8-bit operations and its labels differed from onnxruntime-web's on up to 12 of 50 messages (real-size B with untrained heads); at basic the labels agree, though probabilities still differ by up to 0.008 (my call).
 
 ## The bar
 
