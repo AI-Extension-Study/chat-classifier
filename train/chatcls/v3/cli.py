@@ -1,5 +1,5 @@
 """v3's commands for ./bin/paste, which chatcls/cli.py registers: so far v3-spend, v3-pools, v3-cells, v3-gen, v3-pilot,
-v3-check, v3-vote, v3-pilot-report, v3-status and v3-train; later tasks add the rest."""
+v3-check, v3-vote, v3-pilot-report, v3-status, v3-train, v3-bench and v3-pick; later tasks add the rest."""
 
 import argparse
 import importlib.metadata
@@ -90,9 +90,19 @@ def add_commands(commands) -> dict[str, Callable[[argparse.Namespace], None]]:
     # train.CANDIDATES' letters, written out so that the other commands start without loading torch.
     train_.add_argument("--candidate", choices=("A", "B", "C"), required=True,
                         help="A: potion-base-8M, static; B: BERT-Mini; C: all-MiniLM-L6-v2")
+    bench_ = commands.add_parser("v3-bench", help="time each candidate's model file in Chrome with the CPU throttled "
+                                                  "4 times (ms per message at 160 tokens, load, memory), check its "
+                                                  "labels against Python's, and write reports/v3/bench.json")
+    bench_.add_argument("--self-check", action="store_true", help="check the memory measurement instead: a filled "
+                                                                  "32 MB buffer must raise it by 30,000,000 bytes; "
+                                                                  "measures no candidate and writes nothing")
+    bench_.add_argument("--candidates", default="A,B,C", help="comma-separated letters (default A,B,C); with "
+                                                              "--self-check, the first one's file is the one served")
+    commands.add_parser("v3-pick", help="pick the candidate on dev under the speed budgets: the smallest file within "
+                                        "0.02 of the best dev kappa; write reports/v3/pick.json")
     return {"v3-spend": _spend, "v3-pools": _pools, "v3-cells": _cells, "v3-gen": _gen, "v3-pilot": _pilot,
             "v3-check": _check, "v3-vote": _vote, "v3-pilot-report": _pilot_report, "v3-status": _status,
-            "v3-train": _train}
+            "v3-train": _train, "v3-bench": _bench, "v3-pick": _pick}
 
 
 # The loggers v3-train quiets while it runs: torch's (its exporter logs the opset it converts from and a missing
@@ -122,6 +132,95 @@ def _train(args: argparse.Namespace) -> None:
 
     with _quiet(QUIET_LOGGERS):
         train.run(args.candidate, say=print)
+
+
+def _shown(path: Path) -> Path:
+    return path.relative_to(REPO_ROOT) if path.is_relative_to(REPO_ROOT) else path
+
+
+def _bench_letters(value: str) -> list[str]:
+    """--candidates' letters, in the order given."""
+    from chatcls.v3.model_file import CANDIDATES
+
+    letters = [letter.strip() for letter in value.split(",")]
+    if not value.strip() or len(set(letters)) != len(letters) or not set(letters) <= set(CANDIDATES):
+        raise ValueError(f"--candidates takes letters of {', '.join(CANDIDATES)}, each once, comma-separated, not "
+                         f"{value!r}")
+    return letters
+
+
+def _bench(args: argparse.Namespace) -> None:
+    """bench.run_bench on each candidate's file, printing its numbers as it finishes, then bench.write; or, with
+    --self-check, the self-check alone."""
+    from chatcls.v3 import bench     # here: its runs load torch through train.split
+
+    folder = store.data_dir() / "models"
+    paths = {letter: folder / f"v3-candidate-{letter}.bin" for letter in _bench_letters(args.candidates)}
+    for path in paths.values():
+        if not path.exists():
+            raise ValueError(f"{_shown(path)} does not exist: train it (v3-train) or leave it out with --candidates")
+    if args.self_check:
+        checked = bench.run_bench(next(iter(paths.values())), self_check=True)
+        found = checked["self_check"]
+        print(f"Self-check passed: in Chrome {checked['chrome_version']} with the CPU throttled {checked['throttle']} "
+              f"times, a filled {found['allocated_bytes']:,}-byte ArrayBuffer raised the measured memory by "
+              f"{checked['memory_bytes']:,} bytes (at least {found['required_bytes']:,} needed).")
+        return
+    results = {}
+    for letter, path in paths.items():
+        result = results[letter] = bench.run_bench(path)
+        if len(results) == 1:
+            print(f"In Chrome {result['chrome_version']} with the CPU throttled {result['throttle']} times, "
+                  f"{'one thread' if result['threads'] == 1 else str(result['threads']) + ' threads'}, "
+                  f"{result['tokens']} tokens a message, {result['runs']} timed runs after {result['warmup']} warm-up "
+                  "runs:")
+        print(f"  {letter}: {_bench_line(result)}")
+    print(f"Wrote {_shown(bench.write(results))}.")
+
+
+def _bench_line(result: dict) -> str:
+    """One candidate's numbers, the budgets it fails, and its runtime agreement."""
+    from chatcls.v3 import bench
+
+    timing, agreement = result["per_message_ms"], result["runtime_agreement"]
+    names = {"per_message_ms": f"the per-message budget ({bench.BUDGET['per_message_ms']:g} ms)",
+             "load_ms": f"the load budget ({bench.BUDGET['load_ms']:,.0f} ms)",
+             "memory_bytes": f"the memory budget ({bench.BUDGET['memory_bytes']:,} bytes)"}
+    over = [names[key] for key, met in bench.meets(result).items() if not met]
+    return (f"median {timing['median']:.2f} ms per message (mean {timing['mean']:.2f}, p95 {timing['p95']:.2f}), load "
+            f"{result['load_ms']:,.0f} ms, memory {result['memory_bytes']:,} bytes; "
+            f"{'over ' + ' and '.join(over) if over else 'meets every budget'}. Browser labels match Python's on "
+            f"{agreement['matching']} of {agreement['n']} dev items, largest probability difference "
+            f"{agreement['max_abs_diff']:.2g}.")
+
+
+def _pick(args: argparse.Namespace) -> None:
+    """pick.pick on the candidates' files, records and bench results, printing the table, what was dropped and why,
+    the best and the pick, then pick.write."""
+    from chatcls.v3 import pick
+
+    result = pick.pick(pick.load())
+    print("Candidates (dev: main-label kappa with the voted labels; Chrome: median ms per message, load ms and memory "
+          "bytes):")
+    for letter, row in result["table"].items():
+        agreement = row["runtime_agreement"]
+        print(f"  {letter}: dev kappa {row['dev_kappa']:.3f}, {row['bytes']:,} bytes; "
+              f"{row['per_message_ms']['median']:.2f} ms, {row['load_ms']:,.0f} ms, {row['memory_bytes']:,} bytes; "
+              f"browser labels match Python's on {agreement['matching']} of {agreement['n']}")
+    for letter, reason in result["dropped"].items():
+        print(f"Dropped: {letter} ({reason}).")
+    if not result["dropped"]:
+        print("Dropped: none.")
+    if result["best"] is None:
+        print("Best dev kappa among the rest: none, every candidate was dropped.")
+        print("Pick: none. No candidate meets the speed budgets with the labels it was evaluated on, so v3 stays out "
+              "of the extension (design: Speed budgets for the extension).")
+    else:
+        best, chosen = result["best"], result["pick"]
+        print(f"Best dev kappa among the rest: {best['dev_kappa']:.3f} ({best['candidate']}).")
+        print(f"Pick: {chosen}, the smallest file within {pick.MARGIN:g} of the best (dev kappa "
+              f"{result['table'][chosen]['dev_kappa']:.3f}).")
+    print(f"Wrote {_shown(pick.write(result))}.")
 
 
 def spend_record() -> dict:
