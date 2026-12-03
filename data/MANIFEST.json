@@ -30,6 +30,159 @@
     "real-train": {
       "n": 3000,
       "sha256": "3cf8ca1214ce1e3917156e14a09743eb1ea1c3ba65fa8d076d22cddc97bcf1e6"
+    },
+    "v3-cells-train": {
+      "n": 2000,
+      "sha256": "90ca3005dac734febfee018b41fff652f2615ce3f61e4454f071d9e7e25ae215"
+    },
+    "v3-search-test": {
+      "n": 2031,
+      "sha256": "4bb265a8683be0db5e94965c7c7663dd837189518405ec784a3384f3aaca6c15"
+    },
+    "v3-search-train": {
+      "n": 7969,
+      "sha256": "81842661b81a99c010b59e19073160dc1e0938a360007907d102b590d5501254"
+    },
+    "v3-wildchat-test": {
+      "n": 5000,
+      "sha256": "361591e27eabe8b0ca4083c5334937abc9c039e34ac33fa618506472435eb77c"
+    },
+    "v3-wildchat-train": {
+      "n": 25000,
+      "sha256": "bc9fbf58312a0d67342daf360841acce138a3fd69b871f2693d4c4154875b4eb"
+    }
+  },
+  "v3_cells": {
+    "v3-cells-train": {
+      "cell_values_sha256": "c8e7d858d34f2dafe22b7902b85f10b3278a84a7464c188f1f044384ac0bb452",
+      "n": 2000,
+      "platform_lengths_sha256": "cb5205475f0cf6e7bef0630fbecfe4e6d369c8aae91f5a71513d2c5694345d2d",
+      "seed": 301,
+      "split": "train",
+      "strata_sha256": "5f3d25fea4816b281456c7adf797b64db19ca0cb861e359deb687ef22ac310d8",
+      "versions": {
+        "python": "3.12.16"
+      }
+    }
+  },
+  "v3_search": {
+    "msmarco_types": [
+      "description",
+      "numeric",
+      "entity",
+      "location",
+      "person"
+    ],
+    "pool_sizes": {
+      "v3-search-test": 2031,
+      "v3-search-train": 7969
+    },
+    "seed": 20261202,
+    "sizes": {
+      "msmarco": 3000,
+      "nq": 3000,
+      "orcas": 4000
+    },
+    "sources": {
+      "msmarco": {
+        "candidates": 808422,
+        "candidates_by_type": {
+          "description": 427445,
+          "entity": 71727,
+          "location": 50859,
+          "numeric": 212776,
+          "person": 45615
+        },
+        "config": "v2.1",
+        "files": [
+          "v2.1/train-00000-of-00007.parquet",
+          "v2.1/train-00001-of-00007.parquet",
+          "v2.1/train-00002-of-00007.parquet",
+          "v2.1/train-00003-of-00007.parquet",
+          "v2.1/train-00004-of-00007.parquet",
+          "v2.1/train-00005-of-00007.parquet",
+          "v2.1/train-00006-of-00007.parquet"
+        ],
+        "licence": "MS MARCO terms and conditions: non-commercial research purposes only, no licence granted",
+        "repo": "microsoft/ms_marco",
+        "revision": "a47ee7aae8d7d466ba15f9f0bfac3b3681087b3a",
+        "rows": 808731,
+        "sample": 3000,
+        "terms": "https://microsoft.github.io/msmarco/",
+        "test": 587,
+        "train": 2413,
+        "use": true
+      },
+      "nq": {
+        "candidates": 87925,
+        "config": "nq_open",
+        "files": [
+          "nq_open/train-00000-of-00001.parquet"
+        ],
+        "licence": "CC BY-SA 3.0",
+        "repo": "google-research-datasets/nq_open",
+        "revision": "5dd9790a83002ad084ddeb7c420dc716852c6f28",
+        "rows": 87925,
+        "sample": 3000,
+        "terms": "https://huggingface.co/datasets/google-research-datasets/nq_open",
+        "test": 620,
+        "train": 2380,
+        "use": true
+      },
+      "orcas": {
+        "candidates": 2050214,
+        "files": [
+          "orcas.tsv.gz"
+        ],
+        "licence": "MS MARCO and ORCAS terms and conditions: non-commercial research purposes only, no licence granted",
+        "rows": 18823602,
+        "sample": 4000,
+        "sha256": "b0345e7b61e410b0727a1f58ec5bfcded6f97fb8f1d59ead7b2e74b0fb3f30ba",
+        "terms": "https://microsoft.github.io/msmarco/ORCAS",
+        "test": 824,
+        "train": 3176,
+        "url": "https://msmarco-gkbqakfehxgtezgg.b01.azurefd.net/msmarcoranking/orcas.tsv.gz",
+        "use": true
+      }
+    },
+    "test_share": 0.2,
+    "versions": {
+      "huggingface_hub": "2.5.0",
+      "numpy": "2.5.5",
+      "pandas": "3.1.2",
+      "pyarrow": "26.0.1",
+      "python": "3.12.16"
+    }
+  },
+  "v3_wildchat": {
+    "excluded": "the users of real-test",
+    "excluded_users": 2833,
+    "filter": {
+      "language": "English",
+      "toxic": false
+    },
+    "items_after_dedupe": 301769,
+    "pool_sizes": {
+      "v3-wildchat-test": 5000,
+      "v3-wildchat-train": 25000
+    },
+    "repo": "allenai/WildChat-1M",
+    "revision": "7d6490e462285cf85d91eabea0f9a954fbddcd1f",
+    "rows_after_filter": 478498,
+    "seed": 20261202,
+    "test_country": "United States",
+    "us_users_in_rows_outside_real_test": 13110,
+    "us_users_outside_real_test": 9770,
+    "users": 76067,
+    "users_in_rows": 98331,
+    "users_in_rows_outside_real_test": 95498,
+    "users_outside_real_test": 73253,
+    "versions": {
+      "huggingface_hub": "2.5.0",
+      "numpy": "2.5.5",
+      "pandas": "3.1.2",
+      "pyarrow": "26.0.1",
+      "python": "3.12.16"
     }
   },
   "wildchat": {
