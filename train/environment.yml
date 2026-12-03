@@ -3,6 +3,8 @@ channels: [conda-forge]
 # Pinned at the installed versions (2026-12-01): `conda env update` re-solves any unpinned entry,
 # and the update that added scikit-learn, tokenizers and safetensors moved pandas from 3.1.1 to 3.1.2.
 # v3's six (anthropic to onnxruntime, 2026-12-02) changed no installed package.
+# fastapi, uvicorn and httpx are the v3 test site's (httpx for its tests only). They went in on 2026-12-02 for the
+# earlier test site, before v3's six, and changed no installed package either.
 dependencies:
   - python=3.12.16
   - numpy=2.5.5
@@ -19,3 +21,6 @@ dependencies:
   - onnx=1.23.2
   - onnxscript=0.7.2   # torch.onnx.export's exporter uses it
   - onnxruntime=1.32.0
+  - fastapi=0.165.0
+  - uvicorn=0.55.0
+  - httpx=0.29.0
