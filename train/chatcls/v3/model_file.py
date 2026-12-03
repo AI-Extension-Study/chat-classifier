@@ -21,7 +21,8 @@ rule of inputs.py); labels (main, MAIN_LABELS, and commercial, no and yes, each 
 
 The graph's inputs are INPUTS, int64 [batch, seq], from inputs.Encoder.batch; its outputs OUTPUTS, float32
 [batch, 5] and [batch, 2]. A head's probabilities are the softmax of its logits, in float64 here, and its label is the
-most probable, the first one on a tie.
+most probable, the first one on a tie. A graph with a DynamicQuantizeLinear node (B's and C's) scales its activations
+per run, so it is run on one message at a time, unpadded: batched or padded, a message can get other probabilities.
 """
 
 import hashlib
@@ -53,6 +54,9 @@ LABELS = {"main": list(MAIN_LABELS), "commercial": list(COMMERCIAL)}
 _WIDTHS = {"main_logits": len(MAIN_LABELS), "commercial_logits": len(COMMERCIAL)}
 _KEYS = ("format", "classifier_version", "candidate", "base", "base_revision", "max_tokens", "input", "labels", "onnx",
          "special", "tokenizer")
+# The op export.quantize puts before each MatMulInteger: it quantizes a float tensor to uint8 as the graph runs, with
+# one scale for the whole tensor, so over every item of a batch and its padding.
+_RUN_TIME_QUANTIZER = "DynamicQuantizeLinear"
 _HEADER_START = len(MAGIC) + 4
 _ALIGN = 8              # the payload's offset from the file's start is a multiple of this
 _TRAILER = 32           # a SHA-256 digest
@@ -68,25 +72,30 @@ class Prediction:
 
 class ModelFile:
     """A model file as read: its header, the sha256 and size of the bytes read, its ONNX payload, the encoder its
-    tokenizer gives, and predictions."""
+    tokenizer gives, whether its graph quantizes activations as it runs (B and C's do), and predictions."""
 
-    def __init__(self, header: dict, onnx_bytes: bytes, sha256: str, size: int, encoder: Encoder):
+    def __init__(self, header: dict, onnx_bytes: bytes, sha256: str, size: int, encoder: Encoder,
+                 quantizes_at_run_time: bool):
         self.header, self.onnx_bytes, self.sha256, self.size, self.encoder = header, onnx_bytes, sha256, size, encoder
+        self.quantizes_at_run_time = quantizes_at_run_time
         self._session = None
 
     def predict(self, items: Sequence[Item], batch_size: int = 64) -> list[Prediction]:
-        """Each item's labels and probabilities, in order, run through onnxruntime batch_size items at a time.
+        """Each item's labels and probabilities, in order, as onnxruntime gives them.
 
-        B and C's graphs quantize each MatMul's input to 8 bits as they run, with one scale for the whole tensor, so
-        an item's probabilities move slightly with the items in its batch and the padding; batch_size=1 reads each
-        item alone. A's graph quantizes nothing as it runs."""
+        The labels that count come from one item per run, unpadded, as the extension labels a message. B and C's
+        graphs quantize each MatMul's input to 8 bits as they run, with one scale over the whole tensor, so in a batch
+        an item's probabilities would move with the other items and the padding. So a graph that quantizes as it runs
+        (quantizes_at_run_time) gets each item alone, whatever batch_size says. A's graph does not, and gives the
+        same batched as alone, so it runs batch_size items at a time."""
         if type(batch_size) is not int or batch_size < 1:
             raise ValueError(f"batch_size {batch_size!r} is not a whole number from 1")
         if self._session is None:
             self._session = ort.InferenceSession(self.onnx_bytes, providers=["CPUExecutionProvider"])
+        size = 1 if self.quantizes_at_run_time else batch_size
         out = []
-        for start in range(0, len(items), batch_size):
-            logits = self._session.run(list(OUTPUTS), self.encoder.batch(items[start:start + batch_size]))
+        for start in range(0, len(items), size):
+            logits = self._session.run(list(OUTPUTS), self.encoder.batch(items[start:start + size]))
             for main, commercial in zip(*logits):
                 p_main, p_commercial = _softmax(main), _softmax(commercial)
                 out.append(Prediction(MAIN_LABELS[int(np.argmax(p_main))], p_main,
@@ -157,8 +166,9 @@ def read_model(path: Path) -> ModelFile:
     payload = body[_HEADER_START + n:]
     encoder = Encoder(header["tokenizer"])
     _check_header(path, header, payload, encoder)
-    _check_graph(path, payload)
-    return ModelFile(header, payload, hashlib.sha256(data).hexdigest(), len(data), encoder)
+    graph = _check_graph(path, payload)
+    return ModelFile(header, payload, hashlib.sha256(data).hexdigest(), len(data), encoder,
+                     any(node.op_type == _RUN_TIME_QUANTIZER for node in graph.node))
 
 
 def _check_identity(version: int, candidate: str, base: str, base_revision: str) -> None:
@@ -192,9 +202,9 @@ def _check_header(path: Path, header: dict, payload: bytes, encoder: Encoder) ->
                          f"{encoder.special}")
 
 
-def _check_graph(path: Path, onnx_bytes: bytes) -> None:
-    """Refuse an ONNX graph whose inputs or outputs are not the header's: INPUTS as int64 [batch, seq], then OUTPUTS
-    as float32 [batch, width], each head as wide as its labels."""
+def _check_graph(path: Path, onnx_bytes: bytes) -> onnx.GraphProto:
+    """The ONNX graph of onnx_bytes. Refuses one whose inputs or outputs are not the header's: INPUTS as int64
+    [batch, seq], then OUTPUTS as float32 [batch, width], each head as wide as its labels."""
     try:
         graph = onnx.load_model_from_string(onnx_bytes).graph
     except DecodeError as error:
@@ -214,6 +224,7 @@ def _check_graph(path: Path, onnx_bytes: bytes) -> None:
             raise ValueError(f"{path}: the ONNX graph's output {value.name} is "
                              f"{onnx.TensorProto.DataType.Name(elem_type)} {dims}, not FLOAT [batch, "
                              f"{_WIDTHS[value.name]}]")
+    return graph
 
 
 def _type_of(value: onnx.ValueInfoProto) -> tuple[int, list[int | str]]:

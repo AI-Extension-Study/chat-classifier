@@ -10,8 +10,9 @@ quantize is onnxruntime's dynamic quantization with int8 weights. Every MatMul w
 MatMulInteger (onnxruntime rewrites each Gemm, the heads, as a MatMul first), and every float table a Gather reads
 (the word, position and token type embeddings) is stored as int8 and dequantized after the Gather. By default
 onnxruntime stores a Gather's table in its activation type, uint8 with a zero point; TensorQuantOverrides sets those
-tables to int8. The activations are quantized when the graph runs, per tensor. Candidate A skips quantize: its 8-bit
-module exports int8 rows already (nets.StaticNet.quantized), and its two heads stay float32.
+tables to int8. The activations are quantized when the graph runs, per tensor, so a B or C file labels one message
+per run (model_file.ModelFile.predict). Candidate A skips quantize, which refuses its graph: its 8-bit module exports
+int8 rows already (nets.StaticNet.quantized), and its two heads stay float32.
 """
 
 import copy
@@ -29,6 +30,7 @@ from chatcls.v3.model_file import INPUTS, OUTPUTS
 
 OPSET = 17
 _WEIGHT_OPS = ("MatMul", "Gemm", "Gather")
+_EIGHT_BIT = (onnx.TensorProto.INT8, onnx.TensorProto.UINT8)
 
 
 def _example() -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
@@ -67,7 +69,7 @@ def to_onnx(net: nn.Module) -> bytes:
     try:
         onnx.checker.check_model(model, full_check=True)
     except (onnx.checker.ValidationError, onnx.shape_inference.InferenceError) as error:
-        raise ValueError(f"onnx's checker refuses the exported graph at opset {OPSET}: {error}") from error
+        raise ValueError(f"onnx's checker refuses the exported graph: {error}") from error
     return model.SerializeToString()
 
 
@@ -79,9 +81,18 @@ def _float_inputs(model: onnx.ModelProto, op_types: tuple[str, ...]) -> list[str
 
 
 def quantize(onnx_bytes: bytes) -> bytes:
-    """onnx_bytes with int8 weights, by onnxruntime's dynamic quantization (see the module's docstring). Raises
-    ValueError if a float weight is left: a MatMul, Gemm or Gather that onnxruntime did not quantize."""
+    """onnx_bytes, a float graph from to_onnx (B's or C's), with int8 weights, by onnxruntime's dynamic quantization
+    (see the module's docstring).
+
+    Raises ValueError for a graph that already holds 8-bit initializers, and if a float weight is left: a MatMul,
+    Gemm or Gather that onnxruntime did not quantize. A's graph is refused: its per-row float32 scales are a table a
+    Gather reads, which this would store as one 8-bit table with a single scale, and nothing would fail.
+    """
     model = onnx.load_model_from_string(onnx_bytes)
+    held = sorted(init.name for init in model.graph.initializer if init.data_type in _EIGHT_BIT)
+    if held:
+        raise ValueError(f"the graph already holds 8-bit initializers ({', '.join(held)}): quantize takes a float "
+                         "graph from to_onnx, and A's 8-bit module is written as it is")
     overrides = {table: [{"quant_type": QuantType.QInt8}] for table in _float_inputs(model, ("Gather",))}
     with tempfile.TemporaryDirectory() as folder:
         out = Path(folder) / "quantized.onnx"

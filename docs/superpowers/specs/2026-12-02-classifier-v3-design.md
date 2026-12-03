@@ -91,6 +91,7 @@ Anthropic jobs use the Message Batches API (half price). DeepSeek jobs run off-p
 - The pick, on dev only (my call): main-label kappa against the voted labels; the smallest candidate within 0.02 of the best that meets the speed budgets below.
 - Scoring the chosen model, on the frozen test pools, per platform: kappa with the voted labels, kappa with Opus on the test check set, each label's share error, and the platform gaps. The other two candidates' test scores are reported after the pick, for information only.
 - Speed, measured in Chrome on one thread, with Chrome's CPU throttled 4 times on the user's Mac standing in for a slow laptop: time per message at 160 tokens, load time, memory.
+- One message per call (2026-12-03): the extension labels each message on its own, unpadded, as evaluation does. B and C's 8-bit graphs scale their activations per run, over the whole batch and its padding, so a message labelled in a batch or padded could get another label than the one evaluated. A's labels are the same either way. The speed bench pads to 160 tokens only to time the worst case.
 
 ## The bar
 

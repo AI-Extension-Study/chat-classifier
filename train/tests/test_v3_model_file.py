@@ -185,6 +185,20 @@ def test_an_empty_segment_pools_to_zero():
     torch.testing.assert_close(main[0], net.main.bias)
 
 
+def test_the_transformer_net_pools_the_last_hidden_states_over_the_mask():
+    net = seeded(lambda: nets.TransformerNet(toy_bert())).eval()
+    assert net.dropout.p == 0.1
+    ids, mask, types = tensors(ENCODER.batch(ITEMS))
+    assert not mask.all()       # the shorter chats are padded
+    with torch.no_grad():
+        main, commercial = net(ids, mask, types)
+        hidden = net.encoder(input_ids=ids, attention_mask=mask, token_type_ids=types).last_hidden_state
+    # Each chat's pooled vector is the mean of its unpadded positions' last hidden states, [CLS] and [SEP]s included.
+    pooled = torch.stack([hidden[row, mask[row] == 1].mean(0) for row in range(len(ITEMS))])
+    torch.testing.assert_close(main, pooled @ net.main.weight.T + net.main.bias)
+    torch.testing.assert_close(commercial, pooled @ net.commercial.weight.T + net.commercial.bias)
+
+
 # The export and 8-bit weights
 
 def test_the_static_net_exports_with_int8_rows_and_matches_its_quantized_torch_module(static):
@@ -264,9 +278,52 @@ class _Normalized(nn.Module):
 
 def test_an_export_that_misses_opset_17_is_refused_and_the_net_is_left_as_it_was():
     net = _Normalized().train()
-    with pytest.raises(ValueError, match="opset"):
+    with pytest.raises(ValueError, match="wrote opset 18, not 17"):
         export.to_onnx(net)
     assert net.training
+
+
+def test_a_graph_that_onnxs_checker_refuses_is_refused(monkeypatch, static):
+    check_model = onnx.checker.check_model
+
+    def check_a_broken_copy(model, full_check=False):
+        # What a failed down-conversion can leave at opset 17: a node with an attribute its op does not have there.
+        broken = copy.deepcopy(model)
+        next(node for node in broken.graph.node if node.op_type == "ReduceSum").attribute.append(
+            onnx.helper.make_attribute("noop_with_empty_axes_typo", 1))
+        check_model(broken, full_check=full_check)
+
+    monkeypatch.setattr(onnx.checker, "check_model", check_a_broken_copy)
+    with pytest.raises(ValueError, match="onnx's checker refuses") as refused:
+        export.to_onnx(static[1])
+    assert "Unrecognized attribute" in str(refused.value) and "wrote opset" not in str(refused.value)
+
+
+class _WeightFirst(nn.Module):
+    """A MatMul whose constant weight is its first input. onnxruntime's dynamic quantization quantizes only a
+    MatMul's second input, so this weight stays float."""
+
+    def __init__(self):
+        super().__init__()
+        self.weight = nn.Parameter(torch.ones(len(MAIN_LABELS), 3))
+        self.commercial = nn.Linear(3, len(COMMERCIAL))
+
+    def forward(self, input_ids, attention_mask, token_type_ids):
+        x = torch.stack([input_ids.sum(1), attention_mask.sum(1), token_type_ids.sum(1)]).float()     # [3, batch]
+        return (self.weight @ x).T, self.commercial(x.T)
+
+
+def test_quantize_refuses_to_leave_a_float_weight():
+    with pytest.raises(ValueError, match="left float weights: weight$"):
+        export.quantize(export.to_onnx(_WeightFirst()))
+
+
+def test_quantize_refuses_a_graph_that_already_holds_8_bit_weights(static, bert):
+    # A's graph: run through quantize, its per-row float32 scales, a table a Gather reads, would become one 8-bit
+    # table with a single scale, and nothing would say so. And B's graph quantized a second time.
+    for onnx_bytes in (static[2], bert[2]):
+        with pytest.raises(ValueError, match="already holds 8-bit"):
+            export.quantize(onnx_bytes)
 
 
 # Model file format 2
@@ -283,9 +340,11 @@ def test_a_written_file_reads_back_and_predicts_as_onnxruntime_does(tmp_path, st
     assert model.encoder.special == {"cls": VOCAB["[CLS]"], "sep": VOCAB["[SEP]"], "pad": VOCAB["[PAD]"]}
     predictions = model.predict(ITEMS, batch_size=3)
     assert len(predictions) == len(ITEMS)
-    for start in range(0, len(ITEMS), 3):
-        main, commercial = run(onnx_bytes, ENCODER.batch(ITEMS[start:start + 3]))
-        for prediction, z_main, z_commercial in zip(predictions[start:start + 3], main, commercial):
+    # A's graph runs batch_size chats at a time. B's quantizes its activations as it runs, so each chat runs alone.
+    size = 3 if candidate == "A" else 1
+    for start in range(0, len(ITEMS), size):
+        main, commercial = run(onnx_bytes, ENCODER.batch(ITEMS[start:start + size]))
+        for prediction, z_main, z_commercial in zip(predictions[start:start + size], main, commercial):
             p_main, p_commercial = softmax(z_main), softmax(z_commercial)
             assert prediction.main == MAIN_LABELS[int(np.argmax(p_main))]
             np.testing.assert_allclose(prediction.main_probs, p_main, rtol=0, atol=1e-12)
@@ -293,6 +352,39 @@ def test_a_written_file_reads_back_and_predicts_as_onnxruntime_does(tmp_path, st
             assert prediction.commercial_prob == pytest.approx(p_commercial[1], abs=1e-12)
     assert len({prediction.main for prediction in predictions}) > 1      # the chats do not all get one label
     assert model.predict([]) == []
+
+
+def exact(predictions) -> list[tuple]:
+    """predictions as plain values, so that == compares them exactly."""
+    return [(p.main, p.main_probs.tolist(), p.commercial, p.commercial_prob) for p in predictions]
+
+
+def test_a_graph_that_quantizes_as_it_runs_labels_each_item_alone_and_unpadded(tmp_path, monkeypatch, static, bert):
+    a = model_file.read_model(write(tmp_path / "a.bin", static[2]))
+    b = model_file.read_model(write(tmp_path / "b.bin", bert[2], candidate="B"))
+    assert (a.quantizes_at_run_time, b.quantizes_at_run_time) == (False, True)
+    # Why: B's graph scales its activations per run, over the whole batch and its padding, so batched, the same chats
+    # get other probabilities than alone.
+    batched = softmax(run(bert[2], ENCODER.batch(ITEMS))[0])
+    alone = np.concatenate([softmax(run(bert[2], ENCODER.batch([item]))[0]) for item in ITEMS])
+    assert not np.array_equal(batched, alone)
+    # So a chat's labels and probabilities are those it gets alone, whatever else is predicted with it and in whatever
+    # order. A's graph gives the same batched as alone.
+    for model in (a, b):
+        together = exact(model.predict(ITEMS))
+        assert together == exact([model.predict([item])[0] for item in ITEMS])
+        assert together == exact(model.predict(ITEMS[::-1]))[::-1]
+    # B runs one chat per run, unpadded, whatever batch_size says; A runs batch_size chats at a time.
+    for model, runs in ((b, [1] * len(ITEMS)), (a, [3, 3, 1])):
+        calls = []
+
+        def recording(items, pad_to=None, batch=model.encoder.batch):
+            calls.append((len(items), pad_to))
+            return batch(items, pad_to)
+
+        monkeypatch.setattr(model.encoder, "batch", recording)
+        model.predict(ITEMS, batch_size=3)
+        assert calls == [(n, None) for n in runs]
 
 
 def test_a_tie_goes_to_the_first_label(tmp_path):
