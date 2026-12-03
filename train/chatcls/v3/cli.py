@@ -150,6 +150,17 @@ def _shown(path: Path) -> Path:
     return path.relative_to(REPO_ROOT) if path.is_relative_to(REPO_ROOT) else path
 
 
+def _refuse_recorded(command: str) -> None:
+    """Refuse v3-bench and v3-pick once evaluation has recorded version 3 (store.recorded_sha256), as v3-train and
+    export.write_candidate do: its candidates are fixed, and metrics.json embeds bench.json and pick.json, so a new one
+    could name another candidate than metrics.json."""
+    recorded = store.recorded_sha256(3)
+    if recorded is not None:
+        raise ValueError(f"{command}: version 3 is recorded in {_shown(store.reports_dir() / 'v3' / 'metrics.json')} "
+                         f"with model sha256 {recorded}, so its bench and pick records are fixed; a new candidate is "
+                         "version 4's")
+
+
 def _bench_letters(value: str) -> list[str]:
     """--candidates' letters, in the order given."""
     from chatcls.v3.model_file import CANDIDATES
@@ -163,8 +174,10 @@ def _bench_letters(value: str) -> list[str]:
 
 def _bench(args: argparse.Namespace) -> None:
     """bench.run_bench on each candidate's file, printing its numbers as it finishes, then bench.write; or, with
-    --self-check, the self-check alone. First, as in every Run 3 command, the labels it reads must be finished
-    (votes.check_finished): the dev items it measures on are the ones with a vote."""
+    --self-check, the self-check alone. It refuses first once version 3 is recorded, then, as every Run 3 command does,
+    while the labels it reads are not finished (votes.check_finished): the dev items it measures on are the ones with a
+    vote."""
+    _refuse_recorded("v3-bench")
     votes.check_finished("v3-bench")
     from chatcls.v3 import bench     # here: its runs load torch through train.split
 
@@ -210,10 +223,12 @@ def _bench_line(result: dict) -> str:
 
 
 def _pick(args: argparse.Namespace) -> None:
-    """pick.pick on the candidates' files, records and bench results, once the labels are finished
-    (votes.check_finished), printing the table, what was dropped and why, the best and the pick, then pick.write."""
+    """pick.pick on the candidates' files, records and bench results, unless version 3 is recorded and once the labels
+    are finished (votes.check_finished), printing the table, what was dropped and why, the best and the pick, then
+    pick.write."""
     from chatcls.v3 import pick
 
+    _refuse_recorded("v3-pick")
     votes.check_finished("v3-pick")
     result = pick.pick(pick.load(), votes.dev_labels_sha256())
     print("Candidates (dev: main-label kappa with the voted labels; Chrome: median ms per message, load ms and memory "

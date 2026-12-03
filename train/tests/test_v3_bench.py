@@ -760,6 +760,27 @@ def test_v3_pick_needs_all_three_candidates_each_with_its_file_record_and_bench_
     assert list(written["table"]) == ["A", "B", "C"] and written["pick"] == "C"
 
 
+def test_bench_and_pick_refuse_once_v3_is_recorded(monkeypatch, capsys, graph_a):
+    finished_labels()
+    models = write_candidate_files(graph_a, {"A": 0.6, "B": 0.7, "C": 0.75})
+    bench.write({letter: result(onnx_sha256=model.header["onnx"]["sha256"]) for letter, model in models.items()})
+    measured, picked = (store.reports_dir() / "v3" / name for name in ("bench.json", "pick.json"))
+    assert cli.main(["v3-pick"]) == 0
+    written = (measured.read_bytes(), picked.read_bytes())
+    # Evaluation recorded version 3: its candidates are fixed, and so are the bench and pick records that metrics.json
+    # embeds. A new bench.json or pick.json could name another candidate than metrics.json does.
+    metrics = store.reports_dir() / "v3" / "metrics.json"
+    metrics.write_text(json.dumps({"model": {"sha256": models["A"].sha256}}), encoding="utf-8")
+    monkeypatch.setattr(bench, "run_bench", lambda *args, **kwargs: pytest.fail("benched after v3 was recorded"))
+    capsys.readouterr()
+    for command in (["v3-bench"], ["v3-bench", "--self-check"], ["v3-pick"]):
+        assert cli.main(command) == 1
+        assert capsys.readouterr().err == (
+            f"{command[0]}: version 3 is recorded in {metrics} with model sha256 {models['A'].sha256}, so its bench and "
+            "pick records are fixed; a new candidate is version 4's\n")
+    assert (measured.read_bytes(), picked.read_bytes()) == written
+
+
 def test_v3_bench_and_v3_pick_refuse_while_a_dev_paste_is_unfinished(monkeypatch, capsys, graph_a):
     items = finished_labels()
     models = write_candidate_files(graph_a, {"A": 0.6, "B": 0.7, "C": 0.75})
