@@ -88,13 +88,15 @@ class Toy:
 
 
 def toy_pools(n_users: int = 300, n_queries: int = 40, n_cells: int = 40, mark: str | None = None,
-              upper: bool = False) -> Toy:
+              upper: bool = False, long_every: int | None = None) -> Toy:
     """Freeze the three training pools and the three test pools with toy chats, and return them with two agreeing
     votes on each, test chats included. Every third WildChat message is a follow-up after CONTEXT.
 
     With mark, each dev chat's target starts with that word and no training chat has it: WildChat users and synthetic
     cells are units chosen before their text, so the mark follows pools.is_dev; a query's text is its unit, so every
-    query is drawn to be a training one. With upper, every other WildChat target is in capitals."""
+    query is drawn to be a training one. With upper, every other WildChat target is in capitals. With long_every,
+    every so many WildChat targets say their words 60 times, over the 108 tokens a target keeps; the same words in the
+    same shares pool as before, so the labels stay as easy to learn."""
     made = {name: [] for name in (*pools.TRAIN_POOLS, *pools.TEST_POOLS)}
     labels = {}
     for side, offset in (("train", 0), ("test", 100_000)):
@@ -104,6 +106,7 @@ def toy_pools(n_users: int = 300, n_queries: int = 40, n_cells: int = 40, mark: 
             item = chat(offset + k, "", CONTEXT if k % 3 == 0 else ())
             first = mark if mark and side == "train" and pools.is_dev(item) else ""
             text = target(main, commercial, first)
+            text = " ".join([text] * 60) if long_every and k % long_every == 1 else text
             item = chat(offset + k, text.upper() if upper and k % 2 else text, item.turns[:-1])
             made[wildchat_pool].append(item)
             labels[item.item_id] = (main, commercial)
@@ -522,16 +525,31 @@ def test_a_transformer_candidate_is_quantized_and_scored_one_message_per_run(mon
 # The context scores
 
 def test_the_context_scores_split_dev_into_openers_whole_and_cut_follow_ups(tmp_path, monkeypatch):
-    long_reply = "hello " * 200          # 200 [UNK]s: more than the 160-token input holds
-    openers = [chat(k, "cat") for k in range(4)] + [chat(4, "the " * 150)]     # the last one's target is cut
-    whole = [chat(10 + k, "cat", CONTEXT) for k in range(4)]
-    cut = [chat(20 + k, "cat", (Turn("user", "hello"), Turn("assistant", long_reply))) for k in range(4)]
-    undecided = chat(30, "cat")                               # its voters split, with no decider yet
+    # The groups go by what the voters saw that the model does not read. A target over 108 tokens is cut whatever the
+    # group, and is counted in its group as target_cut. 200 [UNK]s are more than the 160-token input holds.
+    user, reply, long_target, long_text = Turn("user", "hello"), Turn("assistant", "hi"), "the " * 150, "hello " * 200
+    openers = [chat(0, "cat"), chat(1, "cat"),
+               chat(2, long_target),                                   # the target cut
+               chat(3, "cat", (Turn("assistant", "how can i help"),))]  # after a greeting: still the first user turn
+    whole = [chat(10, "cat", CONTEXT),                                 # the previous user message and the reply to it
+             chat(11, "cat", CONTEXT),
+             chat(12, "cat", (user,)),                                 # two user turns in a row: no reply between
+             chat(13, long_target, CONTEXT)]                           # the target cut, the context whole
+    cut = [chat(20, "cat", (user, Turn("assistant", long_text))),     # the reply cut to fit
+           chat(21, "cat", (Turn("user", long_text), reply)),         # the previous user message cut to fit
+           chat(22, "cat", (Turn("user", "earlier"), reply, *CONTEXT)),  # an earlier exchange before an uncut one
+           chat(23, long_target, (Turn("user", "first"), user)),      # a user turn before the previous one
+           chat(24, "cat", (user, reply, Turn("assistant", "more"))),  # a reply before the one right before
+           chat(25, "cat", (reply, user, reply))]                      # an assistant turn before the previous user's
+    undecided = chat(30, long_target)                                  # its voters split, with no decider yet
     dev = [*openers, *whole, *cut, undecided]
     model = model_file.read_model(model_file.write_model(
         tmp_path / "a.bin", version=3, candidate="A", base="toy/base", base_revision="r1",
         tokenizer_json=TOKENIZER_JSON, onnx_bytes=export.to_onnx(static_net(static_base(), seed=1).quantized())))
-    assert [model.encoder.encode(item).cut for item in dev] == [False] * 4 + [True] + [False] * 4 + [True] * 4 + [False]
+    # Encoded.cut, any segment cut, is another split: it marks the whole follow-up with a cut target, and misses the
+    # follow-ups whose earlier turns the model never reads.
+    assert [model.encoder.encode(item).cut for item in dev] == [False, False, True, False, False, False, False, True,
+                                                                True, True, False, True, False, False, True]
     # The voted labels, and what the file says: right on every opener, two of four on the whole follow-ups, wrong on
     # every cut one. The Commercial flag: the first whole follow-up's voters split on it, with no decider yet.
     voted = {item.item_id: agree(item.item_id, (FL, NV)[k % 2], k % 3 == 0) for k, item in enumerate(dev)}
@@ -559,14 +577,16 @@ def test_the_context_scores_split_dev_into_openers_whole_and_cut_follow_ups(tmp_
 
     decided = [item for item in dev if item is not undecided]
     flagged = [item for item in dev if voted[item.item_id].commercial is not None]
-    assert scores == {"n": 13, "n_commercial": len(flagged), "kappa_main": kappa(decided),
+    # Each group counts the cut targets among the items it scores: the undecided chat's cut target is in no group.
+    assert scores == {"n": 14, "n_commercial": len(flagged), "kappa_main": kappa(decided),
                       "kappa_commercial": kappa(flagged, "commercial"),
-                      "context": {"opener": {"n": 5, "kappa_main": 1.0},
-                                  "follow_up_whole": {"n": 4, "kappa_main": kappa(whole)},
-                                  "follow_up_cut": {"n": 4, "kappa_main": kappa(cut)}}}
-    assert len(flagged) == 13 and kappa(cut) < kappa(whole) < 1.0
+                      "context": {"opener": {"n": 4, "kappa_main": 1.0, "target_cut": 1},
+                                  "follow_up_whole": {"n": 4, "kappa_main": kappa(whole), "target_cut": 1},
+                                  "follow_up_cut": {"n": 6, "kappa_main": kappa(cut), "target_cut": 1}}}
+    assert len(flagged) == 14 and kappa(cut) < kappa(whole) < 1.0
     # A group with no item has no kappa.
-    assert train.dev_scores(model, openers, voted)["context"]["follow_up_cut"] == {"n": 0, "kappa_main": None}
+    assert train.dev_scores(model, openers, voted)["context"]["follow_up_cut"] == {"n": 0, "kappa_main": None,
+                                                                                    "target_cut": 0}
 
 
 # fetch's checks
@@ -615,8 +635,8 @@ def test_a_base_with_another_licence_or_no_safetensors_is_refused(tmp_path, monk
                 train.fetch(candidate)
             assert "another base" in str(refused.value)
             assert calls == [("model_info", train.CANDIDATES[candidate], train.REVISIONS[candidate])]
-        # No model.safetensors, as in B's repo at its pin: refused before anything is downloaded, naming the weights
-        # the repo has.
+        # No model.safetensors, as on B's main branch: refused before anything is downloaded, naming the weights the
+        # repo has.
         calls = hub(monkeypatch, folder, files=["README.md", "bert_model.ckpt.data-00000-of-00001",
                                                 "bert_model.ckpt.index", "config.json", "flax_model.msgpack",
                                                 "pytorch_model.bin", "vocab.txt"])
@@ -721,7 +741,7 @@ def test_a_base_without_tokenizer_json_gets_one_from_its_vocab_that_must_match_a
 # The command
 
 def test_v3_train_prints_the_base_the_kappas_the_choice_the_file_and_the_agreement(monkeypatch, toy_a, capsys):
-    toy = toy_pools()
+    toy = toy_pools(long_every=7)
     for item_id in toy.ids([pools.WILDCHAT_TRAIN])[:3]:
         del toy.table[item_id]
     Votes(monkeypatch, toy.table)
@@ -746,17 +766,22 @@ def test_v3_train_prints_the_base_the_kappas_the_choice_the_file_and_the_agreeme
     assert lines[7] == (f"The 8-bit file on dev: main kappa {scores['kappa_main']:.3f} on {scores['n']:,} items with a "
                         f"voted main label; Commercial kappa {scores['kappa_commercial']:.3f} on "
                         f"{scores['n_commercial']:,} with a voted flag.")
-    # The toy's follow-ups all fit in 160 tokens, so that group is empty.
-    assert lines[8] == (f"  Main kappa by context: openers {context['opener']['kappa_main']:.3f} on "
-                        f"{context['opener']['n']:,}; follow-ups whose context fit "
-                        f"{context['follow_up_whole']['kappa_main']:.3f} on {context['follow_up_whole']['n']:,}; "
-                        "follow-ups the 160-token rule cut: none.")
-    assert context["follow_up_cut"]["n"] == 0 and context["opener"]["n"] and context["follow_up_whole"]["n"]
-    assert lines[9] == (f"Quantization agreement: the 8-bit file and the float network give the same main label on "
-                        f"{record['quantization_agreement']:.1%} of the {len(dev):,} dev items.")
-    assert lines[10] == (f"Wrote {store.data_dir().name}/models/v3-candidate-A.bin ({record['bytes']:,} bytes) and "
+    # The toy's follow-ups are one short exchange before the target, so the model reads every one whole; some targets
+    # are cut.
+    opener, whole = context["opener"], context["follow_up_whole"]
+    assert lines[8] == "  Main kappa by context:"
+    assert lines[9] == (f"    openers: {opener['kappa_main']:.3f} on {opener['n']:,} ({opener['target_cut']:,} with "
+                        "the target cut)")
+    assert lines[10] == (f"    follow-ups whose earlier turns the model reads whole: {whole['kappa_main']:.3f} on "
+                         f"{whole['n']:,} ({whole['target_cut']:,} with the target cut)")
+    assert lines[11] == "    follow-ups whose earlier turns the model reads in part: none"
+    assert context["follow_up_cut"]["n"] == 0 and opener["n"] and whole["n"]
+    assert opener["target_cut"] + whole["target_cut"] > 0
+    assert lines[12] == (f"Quantization agreement: the 8-bit file and the float network give the same main label on "
+                         f"{record['quantization_agreement']:.1%} of the {len(dev):,} dev items.")
+    assert lines[13] == (f"Wrote {store.data_dir().name}/models/v3-candidate-A.bin ({record['bytes']:,} bytes) and "
                          f"{store.data_dir().name}/models/v3-candidate-A.json.")
-    assert len(lines) == 11
+    assert len(lines) == 14
 
 
 def test_v3_train_quiets_the_exporters_and_onnxruntimes_logs_and_puts_them_back(monkeypatch, capsys):

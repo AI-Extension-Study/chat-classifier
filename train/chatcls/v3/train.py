@@ -50,11 +50,13 @@ from chatcls.v3.model_file import INPUTS, ModelFile, Prediction
 
 CANDIDATES = {"A": "minishlab/potion-base-8M", "B": "google/bert_uncased_L-4_H-256_A-4",
               "C": "sentence-transformers/all-MiniLM-L6-v2"}
-# The Hub revision each candidate trains from. A's is v1's pin. B's and C's are the revisions huggingface_hub.model_info
-# reported for their main branch on 2026-12-02, their first fetch. At B's, the repo's weights are pickled only
-# (pytorch_model.bin, no model.safetensors), so fetch refuses B until the user names another base or revision.
+# The Hub revision each candidate trains from, pinned at its first fetch (2026-12-02). A's is v1's pin, and C's its
+# main branch. B's main holds only pickled, Flax and TensorFlow weights, so B's pin is the commit of its open pull
+# request #2, where Hugging Face's conversion bot (SFconvertbot) added model.safetensors; the owner never merged it.
+# Its 78 tensors equal, bit for bit, those of a second conversion of the same weights, gaunernst/bert-mini-uncased at
+# 0772d264 (checked on 2026-12-02; that file only adds the position_ids buffer, 0 to 511).
 REVISIONS = {"A": embed.REVISIONS[CANDIDATES["A"]],
-             "B": "387825ce42dbb39b87911cdf8e383ee3b25184f8",
+             "B": "43ca9bbcdffc2f4220d09f6e4fc48c28bfffeede",
              "C": "1110a243fdf4706b3f48f1d95db1a4f5529b4d41"}
 LR_GRID = {"A": (1e-3, 3e-3, 1e-2), "B": (2e-5, 5e-5, 1e-4), "C": (2e-5, 5e-5, 1e-4)}
 MAX_EPOCHS = {"A": 8, "B": 4, "C": 4}
@@ -72,9 +74,9 @@ _TRANSFORMER_FILES = ("config.json", "model.safetensors", "tokenizer.json", "voc
 _WEIGHTS = (".safetensors", ".bin", ".h5", ".msgpack", ".ckpt", ".pt", ".pth", ".onnx", ".ot")
 _CHECKPOINT = ".ckpt."
 _ANOTHER = "the user names another base of the same size class (design: Models and the bake-off)"
-# The dev groups of the context scores, and how the printout names them.
-CONTEXTS = {"opener": "openers", "follow_up_whole": "follow-ups whose context fit",
-            "follow_up_cut": "follow-ups the 160-token rule cut"}
+# The dev groups of the context scores (dev_scores), and how the printout names them.
+CONTEXTS = {"opener": "openers", "follow_up_whole": "follow-ups whose earlier turns the model reads whole",
+            "follow_up_cut": "follow-ups whose earlier turns the model reads in part"}
 
 
 @dataclass(frozen=True, eq=False)
@@ -338,10 +340,13 @@ def dev_scores(model: ModelFile, dev: Sequence[Item], consensus: dict[str, Conse
 
     - n and kappa_main: the dev items with a voted main label, and the kappa of the file's main labels with those;
     - n_commercial and kappa_commercial: the same for the flag, over the dev items with a voted flag;
-    - context: the main kappa and n of three groups (design: what the shorter context costs on follow-ups):
-      opener, a message with no turn before it; follow_up_whole, a follow-up whose input lost nothing to the 160-token
-      rule; follow_up_cut, a follow-up whose input did (inputs.Encoded.cut: a segment cut to fit, the target over 108
-      tokens or the context). The turns before the previous user message are never read, and do not count as cut.
+    - context: over the same items as kappa_main, three groups by what the voters saw before the target that the
+      model does not read (design: what the shorter context costs on follow-ups), each with its n, kappa_main, and
+      target_cut, how many of its targets the 160-token rule cut (over 108 tokens), which decides no group:
+      opener, the target is the chat's first user turn; follow_up_whole, the turns before the target are the previous
+      user message, alone or with the assistant reply right before the target, and the rule cut neither;
+      follow_up_cut, every other follow-up: a turn before the previous user message (the voters read up to 10), or
+      that message or the reply cut to fit.
 
     A kappa over no item is None."""
     return _scores(model, dev, consensus, model.predict(dev))
@@ -351,21 +356,33 @@ def _scores(model: ModelFile, dev: Sequence[Item], consensus: dict[str, Consensu
             predictions: Sequence[Prediction]) -> dict:
     main, flag = [], []
     context: dict[str, list[tuple[str, str]]] = {group: [] for group in CONTEXTS}
+    target_cut = dict.fromkeys(CONTEXTS, 0)
     for item, prediction in zip(dev, predictions, strict=True):
         voted = consensus[item.item_id]
         if voted.main is not None:
             main.append((voted.main, prediction.main))
-            context[_context(model.encoder, item)].append((voted.main, prediction.main))
+            group, cut = _context(model.encoder, item)
+            context[group].append((voted.main, prediction.main))
+            target_cut[group] += cut
         if voted.commercial is not None:
             flag.append((COMMERCIAL[int(voted.commercial)], COMMERCIAL[int(prediction.commercial)]))
     return {"n": len(main), "n_commercial": len(flag), "kappa_main": _kappa(main), "kappa_commercial": _kappa(flag),
-            "context": {group: {"n": len(pairs), "kappa_main": _kappa(pairs)} for group, pairs in context.items()}}
+            "context": {group: {"n": len(pairs), "kappa_main": _kappa(pairs), "target_cut": target_cut[group]}
+                        for group, pairs in context.items()}}
 
 
-def _context(encoder: Encoder, item: Item) -> str:
-    if len(item.turns) == 1:
-        return "opener"
-    return "follow_up_cut" if encoder.encode(item).cut else "follow_up_whole"
+def _context(encoder: Encoder, item: Item) -> tuple[str, bool]:
+    """The item's context group (dev_scores), and whether the 160-token rule cut its target."""
+    parts, kinds = segments(item), encoder.encode(item).token_type_ids
+    # What the rule kept: [CLS] T' [SEP] have token type 0, and U' [SEP] A' [SEP] type 1. Encoded.cut alone cannot say
+    # which segment lost tokens; _ids is the encoder's own tokenization, without the rule.
+    target_cut = kinds.count(0) - 2 < len(encoder._ids(parts.target))
+    before = [turn.role for turn in item.turns[:-1]]
+    if "user" not in before:
+        return "opener", target_cut
+    context_cut = kinds.count(1) - 2 < len(encoder._ids(parts.previous_user)) + len(encoder._ids(parts.assistant_tail))
+    whole = before in (["user"], ["user", "assistant"]) and not context_cut
+    return ("follow_up_whole" if whole else "follow_up_cut"), target_cut
 
 
 def _kappa(pairs: Sequence[tuple[str, str]]) -> float | None:
@@ -430,10 +447,12 @@ def run(candidate: str, version: int = 3, say: Callable[[str], None] | None = No
     say(f"The 8-bit file on dev: main kappa {_shown_kappa(scores['kappa_main'])} on {scores['n']:,} items with a voted "
         f"main label; Commercial kappa {_shown_kappa(scores['kappa_commercial'])} on {scores['n_commercial']:,} with a "
         "voted flag.")
-    groups = [f"{name}: none" if not scores["context"][group]["n"] else
-              f"{name} {_shown_kappa(scores['context'][group]['kappa_main'])} on {scores['context'][group]['n']:,}"
-              for group, name in CONTEXTS.items()]
-    say(f"  Main kappa by context: {'; '.join(groups)}.")
+    say("  Main kappa by context:")
+    for group, name in CONTEXTS.items():
+        found = scores["context"][group]
+        say(f"    {name}: none" if not found["n"] else
+            f"    {name}: {_shown_kappa(found['kappa_main'])} on {found['n']:,} ({found['target_cut']:,} with the "
+            "target cut)")
     say(f"Quantization agreement: the 8-bit file and the float network give the same main label on {agreement:.1%} of "
         f"the {len(dev):,} dev items.")
     say(f"Wrote {_shown_path(path)} ({model.size:,} bytes) and {_shown_path(sidecar)}.")
