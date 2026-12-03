@@ -1,0 +1,57 @@
+== v3-train --candidate A, started 11:29:26 UTC
+Fetching 3 files:   0%|          | 0/3 [00:00<?, ?it/s]Fetching 3 files: 100%|██████████| 3/3 [00:00<00:00, 3064.52it/s]
+Base: minishlab/potion-base-8M at revision bf8b056651a2c21b8d2565580b8569da283cab23, licence mit. Training on mps.
+Split: 32,068 training and 7,964 dev items of v3-wildchat-train, v3-search-train and v3-synthetic-train; 0 items with no vote left out.
+Dev main-label kappa of the float network after each epoch:
+  lr 0.001: 0.462, 0.638, 0.669, 0.680, 0.687, 0.689, 0.692, 0.694; best 0.694 at epoch 8
+  lr 0.003: 0.658, 0.698, 0.705, 0.711, 0.716, 0.715, 0.715, 0.715; best 0.716 at epoch 5
+  lr 0.01: 0.702, 0.713, 0.703, 0.690, 0.687, 0.680, 0.672, 0.672; best 0.713 at epoch 2
+Chose lr 0.003, epoch 5: the best dev kappa, 0.71590; next, lr 0.01 at 0.71303.
+The 8-bit file on dev: main kappa 0.715 on 7,840 items with a voted main label; Commercial kappa 0.599 on 7,907 with a voted flag.
+  Main kappa by context:
+    openers: 0.735 on 5,306 (734 with the target cut)
+    follow-ups whose earlier turns the model reads whole: 0.699 on 546 (12 with the target cut)
+    follow-ups whose earlier turns the model reads in part: 0.634 on 1,988 (212 with the target cut)
+Quantization agreement: the 8-bit file and the float network give the same main label on 99.9% of the 7,964 dev items.
+Wrote data/models/v3-candidate-A.bin (8,470,455 bytes) and data/models/v3-candidate-A.json.
+== exit 0 at 11:31:54 UTC
+== v3-train --candidate B, started 11:31:54 UTC
+Fetching 3 files:   0%|          | 0/3 [00:00<?, ?it/s]Fetching 3 files: 100%|██████████| 3/3 [00:00<00:00, 2525.17it/s]
+Base: google/bert_uncased_L-4_H-256_A-4 at revision 43ca9bbcdffc2f4220d09f6e4fc48c28bfffeede, licence apache-2.0. Training on mps.
+Split: 32,068 training and 7,964 dev items of v3-wildchat-train, v3-search-train and v3-synthetic-train; 0 items with no vote left out.
+Dev main-label kappa of the float network after each epoch:
+Loading weights:   0%|          | 0/69 [00:00<?, ?it/s]Loading weights: 100%|██████████| 69/69 [00:00<00:00, 18857.56it/s]
+  lr 2e-05: 0.706, 0.734, 0.753, 0.753; best 0.753 at epoch 3
+Loading weights:   0%|          | 0/69 [00:00<?, ?it/s]Loading weights: 100%|██████████| 69/69 [00:00<00:00, 20000.48it/s]
+  lr 5e-05: 0.737, 0.759, 0.772, 0.772; best 0.772 at epoch 3
+Loading weights:   0%|          | 0/69 [00:00<?, ?it/s]Loading weights: 100%|██████████| 69/69 [00:00<00:00, 24101.18it/s]
+  lr 0.0001: 0.747, 0.768, 0.772, 0.771; best 0.772 at epoch 3
+Chose lr 5e-05, epoch 3: the best dev kappa, 0.77236; next, lr 0.0001 at 0.77220.
+The 8-bit file on dev: main kappa 0.769 on 7,840 items with a voted main label; Commercial kappa 0.632 on 7,907 with a voted flag.
+  Main kappa by context:
+    openers: 0.789 on 5,306 (734 with the target cut)
+    follow-ups whose earlier turns the model reads whole: 0.775 on 546 (12 with the target cut)
+    follow-ups whose earlier turns the model reads in part: 0.685 on 1,988 (212 with the target cut)
+Quantization agreement: the 8-bit file and the float network give the same main label on 97.8% of the 7,964 dev items.
+Wrote data/models/v3-candidate-B.bin (11,734,125 bytes) and data/models/v3-candidate-B.json.
+== exit 0 at 11:41:01 UTC
+== v3-train --candidate C, started 11:41:01 UTC
+Fetching 6 files:   0%|          | 0/6 [00:00<?, ?it/s]Fetching 6 files: 100%|██████████| 6/6 [00:00<00:00, 3745.47it/s]
+Base: sentence-transformers/all-MiniLM-L6-v2 at revision 1110a243fdf4706b3f48f1d95db1a4f5529b4d41, licence apache-2.0. Training on mps.
+Split: 32,068 training and 7,964 dev items of v3-wildchat-train, v3-search-train and v3-synthetic-train; 0 items with no vote left out.
+Dev main-label kappa of the float network after each epoch:
+Loading weights:   0%|          | 0/101 [00:00<?, ?it/s]Loading weights: 100%|██████████| 101/101 [00:00<00:00, 13032.60it/s]
+  lr 2e-05: 0.780, 0.792, 0.800, 0.801; best 0.801 at epoch 4
+Loading weights:   0%|          | 0/101 [00:00<?, ?it/s]Loading weights: 100%|██████████| 101/101 [00:00<00:00, 12055.68it/s]
+  lr 5e-05: 0.789, 0.801, 0.804, 0.808; best 0.808 at epoch 4
+Loading weights:   0%|          | 0/101 [00:00<?, ?it/s]Loading weights: 100%|██████████| 101/101 [00:00<00:00, 10663.13it/s]
+  lr 0.0001: 0.794, 0.802, 0.805, 0.803; best 0.805 at epoch 3
+Chose lr 5e-05, epoch 4: the best dev kappa, 0.80816; next, lr 0.0001 at 0.80514.
+The 8-bit file on dev: main kappa 0.797 on 7,840 items with a voted main label; Commercial kappa 0.705 on 7,907 with a voted flag.
+  Main kappa by context:
+    openers: 0.826 on 5,306 (734 with the target cut)
+    follow-ups whose earlier turns the model reads whole: 0.754 on 546 (12 with the target cut)
+    follow-ups whose earlier turns the model reads in part: 0.703 on 1,988 (212 with the target cut)
+Quantization agreement: the 8-bit file and the float network give the same main label on 95.8% of the 7,964 dev items.
+Wrote data/models/v3-candidate-C.bin (23,269,339 bytes) and data/models/v3-candidate-C.json.
+== exit 0 at 12:06:23 UTC

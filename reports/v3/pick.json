@@ -1,0 +1,117 @@
+{
+  "margin": 0.02,
+  "budget": {
+    "per_message_ms": 20.0,
+    "load_ms": 1000.0,
+    "memory_bytes": 60000000
+  },
+  "pick": "A",
+  "best": {
+    "candidate": "A",
+    "dev_kappa": 0.7153342091300119
+  },
+  "dropped": {
+    "B": "median 92.45 ms per message, over the 20 ms budget",
+    "C": "median 288.03 ms per message, over the 20 ms budget; memory 82,546,935 bytes, over the 60,000,000-byte budget"
+  },
+  "dropped_better": [
+    {
+      "candidate": "B",
+      "dev_kappa_main": 0.769490277979322,
+      "by": 0.054156068849310124,
+      "reasons": [
+        "median 92.45 ms per message, over the 20 ms budget"
+      ]
+    },
+    {
+      "candidate": "C",
+      "dev_kappa_main": 0.7971777679620686,
+      "by": 0.08184355883205674,
+      "reasons": [
+        "median 288.03 ms per message, over the 20 ms budget",
+        "memory 82,546,935 bytes, over the 60,000,000-byte budget"
+      ]
+    }
+  ],
+  "dev_labels_sha256": "3c9271c9b69349c82eaa7b72f4be91f9b6c540eacb26725b76c9ab48508b1f15",
+  "table": {
+    "A": {
+      "dev_kappa": 0.7153342091300119,
+      "bytes": 8470455,
+      "sha256": "effe50ab5780bbc35d79eb22ad60c4c7ce92ec35a640b28ce5a4c1b403084b20",
+      "per_message_ms": {
+        "median": 0.4650000035762787,
+        "mean": 0.4649499997496605,
+        "p95": 1.0659999981522557
+      },
+      "load_ms": 421.58500000834465,
+      "memory_bytes": 37743571,
+      "meets": {
+        "per_message_ms": true,
+        "load_ms": true,
+        "memory_bytes": true
+      },
+      "runtime_agreement": {
+        "n": 50,
+        "matching": 50,
+        "share": 1.0,
+        "max_abs_diff": 4.081316561377335e-07
+      },
+      "dropped": false,
+      "within_margin": true,
+      "picked": true
+    },
+    "B": {
+      "dev_kappa": 0.769490277979322,
+      "bytes": 11734125,
+      "sha256": "d0eaa49c521a9d5ca8e93a2a918ac3f65c99cf9c28511161a951bc5e860aa3c9",
+      "per_message_ms": {
+        "median": 92.45249998569489,
+        "mean": 92.54507499948144,
+        "p95": 94.25300000011921
+      },
+      "load_ms": 606.2700000107288,
+      "memory_bytes": 45184519,
+      "meets": {
+        "per_message_ms": false,
+        "load_ms": true,
+        "memory_bytes": true
+      },
+      "runtime_agreement": {
+        "n": 50,
+        "matching": 50,
+        "share": 1.0,
+        "max_abs_diff": 0.01524249944807754
+      },
+      "dropped": true,
+      "within_margin": false,
+      "picked": false
+    },
+    "C": {
+      "dev_kappa": 0.7971777679620686,
+      "bytes": 23269339,
+      "sha256": "ef5ab1d5e70aad3bea703dd5f4bf6239b0a0345ae1e1cb4171bbb932407a1e84",
+      "per_message_ms": {
+        "median": 288.0275000035763,
+        "mean": 288.09039999991654,
+        "p95": 291.237500013411
+      },
+      "load_ms": 866.6200000047684,
+      "memory_bytes": 82546935,
+      "meets": {
+        "per_message_ms": false,
+        "load_ms": true,
+        "memory_bytes": false
+      },
+      "runtime_agreement": {
+        "n": 50,
+        "matching": 50,
+        "share": 1.0,
+        "max_abs_diff": 0.08081264087211226
+      },
+      "dropped": true,
+      "within_margin": false,
+      "picked": false
+    }
+  }
+}
