@@ -40,7 +40,7 @@ def add_commands(commands) -> dict[str, Callable[[argparse.Namespace], None]]:
                                               "needs N, the size the pilot's simulation picked, in whole rounds of the "
                                               "strata (20 cells) so every label comes out exact")
     gen_ = commands.add_parser("v3-gen", help="send a split's generator job (train: DeepSeek flash on line 1; test: "
-                                              "Claude Haiku 5.5 on line 4), then collect its chats; or, with --freeze, "
+                                              "Claude Sonnet 5.5 on line 4), then collect its chats; or, with --freeze, "
                                               "freeze v3-synthetic-<split>")
     gen_.add_argument("--split", choices=tuple(gen.RUNS), required=True)
     gen_.add_argument("--budget", type=float, help="the most this run may spend, in dollars")

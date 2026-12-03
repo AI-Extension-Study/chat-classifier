@@ -1,11 +1,11 @@
 """v3's synthetic chats: each split's cell pool, the generator job that sends it, and the chats that come back.
 
-RUNS fixes each split's run: the training cells go to DeepSeek flash on budget line 1, the test cells to Claude Haiku
-5.5 on line 4, each with its own template (TEMPLATES), cell pool and chat pool. make_job puts cells.CELLS_PER_PASTE
-cells in each paste, P0001, P0002, ...; a paste's id is also its batch id, the one its reply must name. Every send goes
-through jobs.run_job, which spends only from the job's line (v3-gen in v3/cli.py). collect reads each paste's best try
-(jobs.best_text with check) and rewrites the job's results.jsonl, one line per chat; freeze turns results.jsonl into
-the chat pool, once.
+RUNS fixes each split's run: the training cells go to DeepSeek flash on budget line 1, the test cells to Claude Sonnet
+5.5 on line 4 (Claude Haiku 5.5 refused to write them, twice; the controller's ruling, 2026-12-03), each with its own
+template (TEMPLATES), cell pool and chat pool. make_job puts cells.CELLS_PER_PASTE cells in each paste, P0001, P0002,
+...; a paste's id is also its batch id, the one its reply must name. Every send goes through jobs.run_job, which spends
+only from the job's line (v3-gen in v3/cli.py). collect reads each paste's best try (jobs.best_text with check) and
+rewrites the job's results.jsonl, one line per chat; freeze turns results.jsonl into the chat pool, once.
 
 A need's four versions stay on one side of every split. A cell is drawn for one split and frozen in that split's cell
 pool; a job's pastes hold only its own pool's cells; the parser keeps only the versions of a paste's own cells; and
@@ -33,7 +33,7 @@ from chatcls.v3.pools import CELLS_TEST, CELLS_TRAIN, SYNTHETIC_TEST, SYNTHETIC_
 TEMPLATES = {"train": "v3-generate-prompt.txt", "test": "v3-generate-prompt.test.txt"}
 RUNS = {"train": {"job": "gen-train", "provider": "deepseek", "model": "deepseek-flash", "line": 1, "cells": CELLS_TRAIN,
                   "pool": SYNTHETIC_TRAIN, "seed": 301},
-        "test": {"job": "gen-test", "provider": "anthropic", "model": "claude-haiku-5-5", "line": 4, "cells": CELLS_TEST,
+        "test": {"job": "gen-test", "provider": "anthropic", "model": "claude-sonnet-5-5", "line": 4, "cells": CELLS_TEST,
                  "pool": SYNTHETIC_TEST, "seed": 302}}
 N_TRAIN_CELLS = 2000           # the test size is set after the pilot, by its simulation (v3-cells --n)
 # The cells' inputs: v1's persona, life area and style lists, and the per-platform length quantiles (aggregates only,

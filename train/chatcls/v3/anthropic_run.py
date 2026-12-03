@@ -1,5 +1,5 @@
 """Send pastes through Anthropic's Message Batches API, at half the standard price, within a budget (v3: Claude Haiku
-5.5 votes and writes the synthetic test chats, Claude Sonnet 5.5 decides split votes, Claude Opus 5.5 labels the check
+5.5 votes, Claude Sonnet 5.5 decides split votes and writes the synthetic test chats, Claude Opus 5.5 labels the check
 sets).
 
 send_batches is api_run.send_all's counterpart, with the same jobs, log entries, reply files and tries: each paste is

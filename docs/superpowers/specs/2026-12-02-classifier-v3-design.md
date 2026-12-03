@@ -49,13 +49,14 @@ About 52,000 messages, from three sources:
 |---|---|---|
 | WildChat (real ChatGPT chats, already downloaded) | ~30,000 user messages, openers and follow-ups | real chat language |
 | Public search queries: Natural Questions (Google) and MS MARCO (Bing) for Fact lookup; ORCAS (Bing queries with the page clicked) for Navigational | ~10,000 | Fact lookup and Navigational are rare in chats |
-| Synthetic chats in each platform's style | ~8,000 for training (written by DeepSeek flash); for testing, each need written in all four platforms' styles (by Claude Haiku 5.5), about 1,000 needs or more | the only view of Gemini, Claude and AI Mode |
+| Synthetic chats in each platform's style | ~8,000 for training (written by DeepSeek flash); for testing, each need written in all four platforms' styles (by Claude Sonnet 5.5), about 1,000 needs or more | the only view of Gemini, Claude and AI Mode |
 
 - WildChat is sampled as before (English, non-toxic, at most 2 messages per user), from users not in v1/v2's test pool.
 - The synthetic chats are balanced across the five labels and the Commercial flag on each platform, with lengths from `train/config/platform_lengths.json`. The test chats come from a model family the classifier never trained on, so the test shows whether it learned the task rather than one model's writing.
 - Splits: train, dev and test by user (WildChat), by query (search), and by need for synthetic chats, so each need's platform versions stay on one side. The test pools are frozen and never feed any choice.
 - Natural Questions and MS MARCO hold no navigational queries (MS MARCO excluded them; Natural Questions kept only question-shaped ones). Real Navigational examples come from ORCAS if its terms allow research use; otherwise Navigational comes from synthetic chats only, and the report says so (my call). Each dataset's licence is checked before use.
 - The synthetic test is matched, as in v1: each need is written once per platform, so platform gaps compare the same tasks. The number of needs is set after the pilot, by simulation from the pilot's disagreement rate, within line 4 (my call).
+- Claude Haiku 5.5 refused to write the test chats twice, the second time with the study's purpose stated, so Claude Sonnet 5.5 writes them within line 4's cap, which pays for about 800 of the 1,000 cells; the rest are left by a partial freeze of whole cells (2026-12-03, my call).
 - The generator prompts are `taxonomy/v3-generate-prompt.txt` (training chats) and `taxonomy/v3-generate-prompt.test.txt` (test chats), pinned in `train/chatcls/taxonomy.py` at sha256 `9e1ed772246ed71bf7dd8ec5363ff82f5fc54aa0b177f18e25c2f200d9059616` and `39efe2995ac43e03055058692be2bfab50204728f97df640393defe788425d1d` (2026-12-03: each kind's last message spelled out, after the first training paste ended several cells on another kind; the reply format's example names the cell's own id, after the full training run lost 31 pastes to copied example ids (2026-12-02); the test prompt says what the chats are for, after Claude Haiku 5.5 refused the first test paste (2026-12-03)).
 
 ## Labelling
@@ -76,7 +77,7 @@ $50 in lines of $5 and $10 (user, 2026-12-02). Each line is a hard cap on its ow
 | 1 | DeepSeek | synthetic training chats | ~$3 | $5 |
 | 2 | DeepSeek | first vote on every message | ~$4 to 6 | $10 |
 | 3 | Anthropic | pilot, 300 messages, three models | ~$1 | $5 |
-| 4 | Anthropic | synthetic test chats (Claude Haiku 5.5) | ~$1 | $5 |
+| 4 | Anthropic | synthetic test chats (Claude Sonnet 5.5) | ~$5, the whole cap | $5 |
 | 5 | Anthropic | second vote on every message (Claude Haiku 5.5) | ~$2 to 3 | $5 |
 | 6 | Anthropic | deciding votes (Claude Sonnet 5.5) | ~$5 | $10 |
 | 7 | Anthropic | quality checks, ~500 + ~1,000 messages (Claude Opus 5.5) | ~$3 | $5 |

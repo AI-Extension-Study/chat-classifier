@@ -485,7 +485,7 @@ def test_make_job_puts_8_cells_in_each_paste_on_its_splits_line_and_template(fix
     gen.freeze_cells("test", 40)
     for split, n, line, provider, model, template, need in (
             ("train", 20, 1, "deepseek", "deepseek-flash", "v3-generate-prompt.txt", NEED_TRAIN),
-            ("test", 40, 4, "anthropic", "claude-haiku-5-5", "v3-generate-prompt.test.txt", NEED_TEST)):
+            ("test", 40, 4, "anthropic", "claude-sonnet-5-5", "v3-generate-prompt.test.txt", NEED_TEST)):
         name = gen.make_job(split)
         assert name == f"gen-{split}"
         job = jobs.read_job(name)
@@ -507,7 +507,7 @@ def test_make_job_puts_8_cells_in_each_paste_on_its_splits_line_and_template(fix
     assert gen.RUNS == {
         "train": {"job": "gen-train", "provider": "deepseek", "model": "deepseek-flash", "line": 1,
                   "cells": "v3-cells-train", "pool": "v3-synthetic-train", "seed": 301},
-        "test": {"job": "gen-test", "provider": "anthropic", "model": "claude-haiku-5-5", "line": 4,
+        "test": {"job": "gen-test", "provider": "anthropic", "model": "claude-sonnet-5-5", "line": 4,
                  "cells": "v3-cells-test", "pool": "v3-synthetic-test", "seed": 302}}
     assert budget.LINES[1]["job"] == "synthetic training chats" and budget.LINES[4]["job"].startswith("synthetic test chats")
 
@@ -622,11 +622,11 @@ def test_freeze_takes_a_finished_job_whole(fixture_lengths):
     name = gen.make_job("test")
     folder = jobs.jobs_root() / name
     cells = [cell_from_dict(row) for row in store.read_records("v3-cells-test")]
-    haiku = "claude-haiku-5-5-20261001"        # the API names a dated snapshot; the items name the job's model
-    log_try(folder, "P0001", 1, reply_for("P0001", cells[:8]), True, haiku)
-    log_try(folder, "P0002", 1, reply_for("P0002", cells[8:16], cut={("v3te00009", "chatgpt")}), False, haiku)
-    log_try(folder, "P0002", 2, "Sorry, I can't help with that.", False, haiku)
-    log_try(folder, "P0003", 1, reply_for("P0003", cells[16:]), True, haiku)
+    sonnet = "claude-sonnet-5-5-20261001"      # the API names a dated snapshot; the items name the job's model
+    log_try(folder, "P0001", 1, reply_for("P0001", cells[:8]), True, sonnet)
+    log_try(folder, "P0002", 1, reply_for("P0002", cells[8:16], cut={("v3te00009", "chatgpt")}), False, sonnet)
+    log_try(folder, "P0002", 2, "Sorry, I can't help with that.", False, sonnet)
+    log_try(folder, "P0003", 1, reply_for("P0003", cells[16:]), True, sonnet)
     # While a run holds the job's line, its log may still grow, so freeze waits for it to end.
     with budget.line_lock(4):
         with pytest.raises(budget.LineBusy):
@@ -635,9 +635,9 @@ def test_freeze_takes_a_finished_job_whole(fixture_lengths):
     gen.freeze("test")
     items = store.read_pool("v3-synthetic-test")
     assert len(items) == 19 * 4 and items[0].item_id == "syn-v3te00001-chatgpt"
-    assert all(item.meta == {"generator": "claude-haiku-5-5"} for item in items)
+    assert all(item.meta == {"generator": "claude-sonnet-5-5"} for item in items)
     rows = (folder / "results.jsonl").read_text(encoding="utf-8").split("\n")
-    assert {json.loads(row)["model"] for row in rows if row} == {haiku}
+    assert {json.loads(row)["model"] for row in rows if row} == {sonnet}
     assert not any(item.item_id.startswith("syn-v3te00009-") for item in items)
     assert not (store.data_dir() / "pools" / "v3-synthetic-train.jsonl").exists()
 
@@ -655,9 +655,9 @@ def test_no_freeze_goes_ahead_while_a_batch_is_out_partial_included(fixture_leng
     name = gen.make_job("test")
     folder = jobs.jobs_root() / name
     cells = [cell_from_dict(row) for row in store.read_records("v3-cells-test")]
-    haiku = "claude-haiku-5-5"
-    log_try(folder, "P0001", 1, reply_for("P0001", cells[:8]), True, haiku)
-    log_try(folder, "P0002", 1, reply_for("P0002", cells[8:16]), True, haiku)
+    sonnet = "claude-sonnet-5-5"
+    log_try(folder, "P0001", 1, reply_for("P0001", cells[:8]), True, sonnet)
+    log_try(folder, "P0002", 1, reply_for("P0002", cells[8:16]), True, sonnet)
     intents = folder / "intents.jsonl"
     append(intents, {"request": "r1", "kind": "batch", "ids": ["P0003"], "reserve": 0.02, "at": AT},
            {"request": "r1", "batch_id": "msgbatch_0001"})
@@ -871,8 +871,8 @@ class FakeAnthropic:
                 "stop_reason": "end_turn", "stop_sequence": None, "usage": {"input_tokens": 2500, "output_tokens": 3000}}}})
 
 
-def test_v3_gen_on_the_test_split_sends_one_haiku_batch_on_line_4_and_freezes_the_test_pool(fixture_lengths, monkeypatch,
-                                                                                            capsys):
+def test_v3_gen_on_the_test_split_sends_one_sonnet_batch_on_line_4_and_freezes_the_test_pool(fixture_lengths, monkeypatch,
+                                                                                             capsys):
     assert cli.main(["v3-cells", "--split", "test", "--n", "20"]) == 0
     client, runs, sleep = FakeAnthropic(polls=2), [], {"now": died}
     real_run_job = jobs.run_job
@@ -888,15 +888,17 @@ def test_v3_gen_on_the_test_split_sends_one_haiku_batch_on_line_4_and_freezes_th
     with pytest.raises(Died):
         cli.main(["v3-gen", "--split", "test", "--budget", "1"])
     job = jobs.read_job("gen-test")
-    assert (job["line"], job["provider"], job["model"], job["template"]) == (4, "anthropic", "claude-haiku-5-5",
+    assert (job["line"], job["provider"], job["model"], job["template"]) == (4, "anthropic", "claude-sonnet-5-5",
                                                                            "v3-generate-prompt.test.txt")
     assert runs == [("gen-test", 1.0, gen.check, {"peak_ok": False, "only": None})] and len(client.creates) == 1
     requests = client.creates[0]["requests"]
     assert [request["custom_id"] for request in requests] == ["P0001-t1", "P0002-t1", "P0003-t1"]
     for request, paste in zip(requests, job["pastes"]):
-        assert request["params"] == {"model": "claude-haiku-5-5", "max_tokens": 16384,
+        # Sonnet 5.5's pinned settings (its thinking-off setting, effort high, no temperature, top_p or top_k) and
+        # the gen kind's max_tokens.
+        assert request["params"] == {"model": "claude-sonnet-5-5", "max_tokens": 16384,
                                      "messages": [{"role": "user", "content": paste["paste"]}],
-                                     "thinking": {"type": "disabled"}, "output_config": {"effort": "medium"}}
+                                     "thinking": {"type": "between_tools"}, "output_config": {"effort": "high"}}
     assert client.creates[0]["options"]["max_retries"] == 0
     held = jobs.ledger("gen-test")
     assert held["unsettled"] == 1 and held["held"] > 0 and budget.line_spent(4) == held["spent"] and budget.line_spent(1) == 0
@@ -909,13 +911,13 @@ def test_v3_gen_on_the_test_split_sends_one_haiku_batch_on_line_4_and_freezes_th
     sleep["now"] = lambda seconds: None
     assert cli.main(["v3-gen", "--split", "test", "--budget", "0"]) == 0
     assert "20 cells accepted" in capsys.readouterr().out and len(client.creates) == 1
-    per_result = 0.5 * (2500 * 0.10 + 3000 * 0.50) / 1e6           # Haiku's batch price, by hand
+    per_result = 0.5 * (2500 * 2.00 + 3000 * 10.00) / 1e6          # Sonnet's batch price, by hand
     assert jobs.ledger("gen-test") == pytest.approx({"logged": 3 * per_result, "held": 0, "unsettled": 0,
                                                      "spent": 3 * per_result})
     assert cli.main(["v3-gen", "--split", "test", "--freeze"]) == 0
     items = store.read_pool("v3-synthetic-test")
     assert [item.item_id for item in items[:5]] == ["syn-v3te00001-chatgpt", "syn-v3te00001-gemini", "syn-v3te00001-claude",
                                                     "syn-v3te00001-ai_mode", "syn-v3te00002-chatgpt"]
-    assert len(items) == 80 and all(item.meta == {"generator": "claude-haiku-5-5"} for item in items)
+    assert len(items) == 80 and all(item.meta == {"generator": "claude-sonnet-5-5"} for item in items)
     assert items[0].turns == (Turn("user", "a chat for v3te00001 on chatgpt"),)
     assert not (store.data_dir() / "pools" / "v3-synthetic-train.jsonl").exists()

@@ -21,7 +21,7 @@ DESIGN_TABLE = {
     "1": {"account": "deepseek", "job": "synthetic training chats", "cap": 5},
     "2": {"account": "deepseek", "job": "first vote on every message", "cap": 10},
     "3": {"account": "anthropic", "job": "pilot, 300 messages, three models", "cap": 5},
-    "4": {"account": "anthropic", "job": "synthetic test chats (Claude Haiku 5.5)", "cap": 5},
+    "4": {"account": "anthropic", "job": "synthetic test chats (Claude Sonnet 5.5)", "cap": 5},
     "5": {"account": "anthropic", "job": "second vote on every message (Claude Haiku 5.5)", "cap": 5},
     "6": {"account": "anthropic", "job": "deciding votes (Claude Sonnet 5.5)", "cap": 10},
     "7": {"account": "anthropic", "job": "quality checks, ~500 + ~1,000 messages (Claude Opus 5.5)", "cap": 5},
