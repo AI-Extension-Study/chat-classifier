@@ -1,12 +1,14 @@
 """v3's commands for ./bin/paste, which chatcls/cli.py registers: so far v3-spend, v3-pools, v3-cells, v3-gen, v3-pilot,
-v3-check, v3-vote, v3-pilot-report and v3-status; later tasks add the rest."""
+v3-check, v3-vote, v3-pilot-report, v3-status and v3-train; later tasks add the rest."""
 
 import argparse
 import importlib.metadata
 import json
+import logging
 import math
 import platform
 from collections import Counter
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable, Iterable, Iterator, Sequence
 
@@ -82,8 +84,44 @@ def add_commands(commands) -> dict[str, Callable[[argparse.Namespace], None]]:
     report.add_argument("--round", type=int, default=1, help="the pilot's round (default 1)")
     commands.add_parser("v3-status", help="per pool: messages, each voter's votes, splits, decided and unresolved "
                                           "messages, and what each voter refused, left out or has not been sent")
+    train_ = commands.add_parser("v3-train", help="train a candidate on the training pools' vote shares, choose its "
+                                                  "learning rate and epoch on dev, and write "
+                                                  "data/models/v3-candidate-<X>.bin and its record, .json")
+    # train.CANDIDATES' letters, written out so that the other commands start without loading torch.
+    train_.add_argument("--candidate", choices=("A", "B", "C"), required=True,
+                        help="A: potion-base-8M, static; B: BERT-Mini; C: all-MiniLM-L6-v2")
     return {"v3-spend": _spend, "v3-pools": _pools, "v3-cells": _cells, "v3-gen": _gen, "v3-pilot": _pilot,
-            "v3-check": _check, "v3-vote": _vote, "v3-pilot-report": _pilot_report, "v3-status": _status}
+            "v3-check": _check, "v3-vote": _vote, "v3-pilot-report": _pilot_report, "v3-status": _status,
+            "v3-train": _train}
+
+
+# The loggers v3-train quiets while it runs: torch's (its exporter logs the opset it converts from and a missing
+# torchvision), onnxscript's (its version converter), transformers' (its loading report; train.fetch refuses a
+# checkpoint that leaves weights unfilled), and the root logger, where onnxruntime's quantizer logs.
+QUIET_LOGGERS = ("torch", "onnxscript", "transformers", "")
+
+
+@contextmanager
+def _quiet(names: Sequence[str]) -> Iterator[None]:
+    """The named loggers at ERROR inside the block, and at their own levels again after it. torch and transformers
+    set their loggers' levels when they are imported, so the block starts after those imports."""
+    loggers = [logging.getLogger(name) for name in names]
+    levels = [logger.level for logger in loggers]
+    for logger in loggers:
+        logger.setLevel(logging.ERROR)
+    try:
+        yield
+    finally:
+        for logger, level in zip(loggers, levels):
+            logger.setLevel(level)
+
+
+def _train(args: argparse.Namespace) -> None:
+    """train.run, printing as it goes, with the libraries' log lines quiet so that the printout is the run's own."""
+    from chatcls.v3 import train     # here: it loads torch and transformers, which the other commands do without
+
+    with _quiet(QUIET_LOGGERS):
+        train.run(args.candidate, say=print)
 
 
 def spend_record() -> dict:
