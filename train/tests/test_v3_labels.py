@@ -22,10 +22,12 @@ CHASE = ("chase login", "chase customer service number", "how do I dispute a cha
 PILOT_1_HARD_CASES = [
     '- A thank-you, a reaction or a goodbye that asks for nothing is social_other, even at the end of a conversation '
     'about something else: "thanks, that worked", "ok cool", "haha nice". The follow-up rule above applies only to '
-    'follow-ups that ask for something.',
-    '- An answer that has to list several things (symptoms, breeds, steps, options, places) takes more than a line, so '
-    'it is explanation_advice: "signs of dehydration in kids", "which fruits are high in potassium". fact_lookup is one '
-    'name, number, date, price, yes/no or one-line definition.',
+    'follow-ups that ask for something; a yes to an offer in the chatbot\'s last turn ("sure", "yes please") asks for '
+    'what was offered.',
+    '- A request for information whose answer has to list several things (symptoms, breeds, steps, options, places) '
+    'takes more than a line, so it is explanation_advice: "signs of dehydration in kids", "which fruits are high in '
+    'potassium". fact_lookup is one name, number, date, price, yes/no or one-line definition. Rule 2 still comes first: '
+    'a list of things to write, such as "10 names for my bakery", is make_change.',
     '- Looking for places or businesses in general is explanation_advice, since the answer is a list: "ramen near '
     'downtown seattle", "auto repair shops near me". navigational is one specific site, page, app or account: '
     '"audacity download", "costco login".',
