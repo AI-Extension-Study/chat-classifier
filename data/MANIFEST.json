@@ -43,6 +43,10 @@
       "n": 7969,
       "sha256": "81842661b81a99c010b59e19073160dc1e0938a360007907d102b590d5501254"
     },
+    "v3-synthetic-train": {
+      "n": 7063,
+      "sha256": "e89c2e1877190a0f2ebdb0a942c8622475b57fbe74efdc057ebbdc2fead0fe1a"
+    },
     "v3-wildchat-test": {
       "n": 5000,
       "sha256": "361591e27eabe8b0ca4083c5334937abc9c039e34ac33fa618506472435eb77c"
@@ -152,6 +156,61 @@
       "pandas": "3.1.2",
       "pyarrow": "26.0.1",
       "python": "3.12.16"
+    }
+  },
+  "v3_synthetic": {
+    "v3-synthetic-train": {
+      "accepted_cells": 1766,
+      "cells": 2000,
+      "cells_pool": "v3-cells-train",
+      "chats": 7063,
+      "chats_by_main_and_platform": {
+        "explanation_advice": {
+          "ai_mode": 364,
+          "chatgpt": 364,
+          "claude": 364,
+          "gemini": 364
+        },
+        "fact_lookup": {
+          "ai_mode": 353,
+          "chatgpt": 353,
+          "claude": 353,
+          "gemini": 353
+        },
+        "make_change": {
+          "ai_mode": 354,
+          "chatgpt": 354,
+          "claude": 354,
+          "gemini": 354
+        },
+        "navigational": {
+          "ai_mode": 347,
+          "chatgpt": 346,
+          "claude": 347,
+          "gemini": 347
+        },
+        "social_other": {
+          "ai_mode": 348,
+          "chatgpt": 348,
+          "claude": 348,
+          "gemini": 348
+        }
+      },
+      "chats_by_platform": {
+        "ai_mode": 1766,
+        "chatgpt": 1765,
+        "claude": 1766,
+        "gemini": 1766
+      },
+      "incomplete_cells": 234,
+      "job": "gen-train",
+      "line": 1,
+      "model": "deepseek-flash",
+      "provider": "deepseek",
+      "skips": 1,
+      "template": "v3-generate-prompt.txt",
+      "template_sha256": "2fe4bbea017a872bdee8cd83753b806c7ba2084d0b23ad6563cfd32b1460cfba",
+      "unfinished_pastes": 0
     }
   },
   "v3_wildchat": {
