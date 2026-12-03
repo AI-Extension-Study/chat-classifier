@@ -74,8 +74,15 @@ def tensors(feeds: dict) -> list[torch.Tensor]:
     return [torch.from_numpy(feeds[name]) for name in INPUTS]
 
 
+def session(onnx_bytes: bytes, level=ort.GraphOptimizationLevel.ORT_ENABLE_BASIC) -> ort.InferenceSession:
+    """An onnxruntime session at basic graph optimization by default, as model files and onnxruntime-web run."""
+    options = ort.SessionOptions()
+    options.graph_optimization_level = level
+    return ort.InferenceSession(onnx_bytes, options, providers=["CPUExecutionProvider"])
+
+
 def run(onnx_bytes: bytes, feeds: dict) -> list[np.ndarray]:
-    return ort.InferenceSession(onnx_bytes, providers=["CPUExecutionProvider"]).run(list(OUTPUTS), feeds)
+    return session(onnx_bytes).run(list(OUTPUTS), feeds)
 
 
 def softmax(z) -> np.ndarray:
@@ -357,6 +364,25 @@ def test_a_written_file_reads_back_and_predicts_as_onnxruntime_does(tmp_path, st
 def exact(predictions) -> list[tuple]:
     """predictions as plain values, so that == compares them exactly."""
     return [(p.main, p.main_probs.tolist(), p.commercial, p.commercial_prob) for p in predictions]
+
+
+def test_a_read_model_runs_onnxruntime_at_basic_graph_optimization(tmp_path, static, bert):
+    # At onnxruntime's default (all), its CPU provider fuses B's and C's 8-bit ops (MatMulIntegerToFloat,
+    # DynamicQuantizeMatMul) and onnxruntime-web runs them one by one, so the two gave other probabilities (design:
+    # Basic graph optimization). At basic neither fuses them.
+    basic_level, full = ort.GraphOptimizationLevel.ORT_ENABLE_BASIC, ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+    for candidate, onnx_bytes in (("A", static[2]), ("B", bert[2])):
+        model = model_file.read_model(write(tmp_path / f"{candidate}.bin", onnx_bytes, candidate=candidate))
+        predictions = model.predict(ITEMS)
+        assert model._session.get_session_options().graph_optimization_level == basic_level
+        if candidate == "B":
+            # The probabilities are an explicitly basic session's, each chat alone, and not the default session's.
+            basic, everything = session(onnx_bytes), session(onnx_bytes, full)
+            alone = [ENCODER.batch([item]) for item in ITEMS]
+            at_basic = [softmax(basic.run(list(OUTPUTS), feeds)[0][0]) for feeds in alone]
+            at_all = [softmax(everything.run(list(OUTPUTS), feeds)[0][0]) for feeds in alone]
+            assert [p.main_probs.tolist() for p in predictions] == [p.tolist() for p in at_basic]
+            assert [p.main_probs.tolist() for p in predictions] != [p.tolist() for p in at_all]
 
 
 def test_a_graph_that_quantizes_as_it_runs_labels_each_item_alone_and_unpadded(tmp_path, monkeypatch, static, bert):

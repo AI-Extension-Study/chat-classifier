@@ -28,7 +28,8 @@ MARGIN = 0.02
 _SLACK = 1e-9
 _KEYS = ("dev_kappa", "bytes", "sha256", "onnx_sha256", "sidecar_sha256", "bench")
 # How the bench must have measured: the design's conditions (bench.run_bench asks for these and checks them).
-_MEASURED = {"throttle": bench.THROTTLE, "threads": bench.THREADS, "tokens": MAX_TOKENS, "runs": bench.RUNS}
+_MEASURED = {"throttle": bench.THROTTLE, "threads": bench.THREADS, "tokens": MAX_TOKENS, "runs": bench.RUNS,
+             "graph_optimization": bench.GRAPH_OPTIMIZATION}
 
 
 def load() -> dict[str, dict]:

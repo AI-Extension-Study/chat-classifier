@@ -8,6 +8,9 @@ import { SELF_CHECK_BYTES, softmax } from "./stats.mjs";
 const INPUTS = ["input_ids", "attention_mask", "token_type_ids"];
 const OUTPUTS = { main_logits: 5, commercial_logits: 2 };     // each output's width
 const WASM_PATHS = new URL("node_modules/onnxruntime-web/dist/", import.meta.url).href;
+// The wasm provider, and basic graph optimization, the level Python's model files run at (chatcls/v3/model_file.py's
+// GRAPH_OPTIMIZATION; design: Basic graph optimization). onnxruntime-web's default is "all".
+const SESSION_OPTIONS = { executionProviders: ["wasm"], graphOptimizationLevel: "basic" };
 
 // What the runtime makes, seen through the constructors: its wasm heap (onnxruntime-web makes one WebAssembly.Memory)
 // and any worker. The page refuses a memory rise smaller than the heap, and any worker.
@@ -84,7 +87,7 @@ async function run({ rows, agreement, runs, warmup }) {
   const before = await measure();
   let { bytes, sha256 } = await model();
   const start = performance.now();
-  const session = await ort.InferenceSession.create(bytes, { executionProviders: ["wasm"] });
+  const session = await ort.InferenceSession.create(bytes, SESSION_OPTIONS);
   await session.run(timed[0]);
   const loadMs = performance.now() - start;
   bytes = null;     // the runtime holds its own copy; the page's goes before the second measurement
@@ -114,7 +117,8 @@ async function run({ rows, agreement, runs, warmup }) {
   await session.release();
   return {
     model_sha256: sha256, ort_version: ort.env.versions.web, threads: ort.env.wasm.numThreads, tokens,
-    runs: times.length, warmup, load_ms: loadMs, times, memory_bytes: after - before, wasm_memory_bytes: heap, outputs,
+    runs: times.length, warmup, graph_optimization: SESSION_OPTIONS.graphOptimizationLevel, load_ms: loadMs, times,
+    memory_bytes: after - before, wasm_memory_bytes: heap, outputs,
   };
 }
 

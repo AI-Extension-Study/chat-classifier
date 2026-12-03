@@ -101,7 +101,7 @@ def result(median: float = 5.0, load: float = 400.0, memory: int = 20_000_000, *
            p95: float | None = None, onnx_sha256: str = "ab" * 32, matching: int = 50, **changes) -> dict:
     """A result of run_bench: bench.mjs's keys, its runtime_agreement on 50 items."""
     out = {"model_sha256": onnx_sha256, "ort_version": "1.31.1", "chrome_version": "158.0.8127.91", "throttle": 4,
-           "threads": 1, "tokens": 160, "runs": 200, "warmup": 20, "load_ms": load,
+           "threads": 1, "tokens": 160, "runs": 200, "warmup": 20, "graph_optimization": "basic", "load_ms": load,
            "per_message_ms": {"median": median, "mean": median if mean is None else mean,
                               "p95": median if p95 is None else p95},
            "memory_bytes": memory, "wasm_memory_bytes": 16_777_216,
@@ -277,6 +277,7 @@ def test_the_pick_refuses_a_bench_result_for_other_bytes():
 
 @pytest.mark.parametrize("change, named", [
     ({"throttle": 1}, "throttle"), ({"threads": 4}, "threads"), ({"tokens": 128}, "tokens"), ({"runs": 100}, "runs"),
+    ({"graph_optimization": "all"}, "graph_optimization"),
     ({"runtime_agreement": {"n": 40, "matching": 40, "share": 1.0, "max_abs_diff": 0.0}}, "runtime_agreement.n"),
 ])
 def test_the_pick_refuses_a_bench_result_measured_otherwise(change, named):
@@ -321,7 +322,10 @@ class FakeBench:
             out = common | {"memory_bytes": 33_562_402,
                             "self_check": {"allocated_bytes": 33_554_432, "required_bytes": 30_000_000, "passed": True}}
         else:
-            session = ort.InferenceSession(model_bytes, providers=["CPUExecutionProvider"])
+            # At basic graph optimization, as the page runs onnxruntime-web.
+            options = ort.SessionOptions()
+            options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_BASIC
+            session = ort.InferenceSession(model_bytes, options, providers=["CPUExecutionProvider"])
             outputs = []
             for row in inputs["agreement"]:
                 feeds = {name: np.array([row[name]], dtype=np.int64) for name in INPUTS}
@@ -329,6 +333,7 @@ class FakeBench:
                 outputs.append({"main": model_file._softmax(main[0]).tolist(),
                                 "commercial": model_file._softmax(commercial[0]).tolist()})
             out = common | {"threads": 1, "tokens": len(inputs["input_ids"][0]), "runs": int(flags["--runs"]),
+                            "graph_optimization": "basic",
                             "warmup": int(flags["--warmup"]), "load_ms": 480.0,
                             "per_message_ms": {"median": 2.1, "mean": 2.2, "p95": 3.0}, "memory_bytes": 18_879_591,
                             "wasm_memory_bytes": 16_777_216, "outputs": outputs}
@@ -360,7 +365,8 @@ def test_run_bench_runs_the_files_payload_and_refuses_a_result_for_other_bytes(t
                           (lambda out: out | {"threads": 4}, "threads 4"),
                           (lambda out: out | {"throttle": 1}, "throttle 1"),
                           (lambda out: out | {"tokens": 128}, "tokens 128"),
-                          (lambda out: out | {"runs": 199}, "runs 199")):
+                          (lambda out: out | {"runs": 199}, "runs 199"),
+                          (lambda out: out | {"graph_optimization": "all"}, "graph_optimization all")):
         FakeBench(monkeypatch, edit)
         with pytest.raises(ValueError, match=message):
             bench.run_bench(path)
@@ -612,6 +618,7 @@ def test_the_bench_runs_a_tiny_model_in_chrome(tmp_path, monkeypatch, graph_a, g
     assert checked["self_check"]["passed"] and checked["memory_bytes"] >= 30_000_000
     got = bench.run_bench(path, node=NODE)
     assert (got["throttle"], got["threads"], got["tokens"], got["runs"], got["warmup"]) == (4, 1, 160, 200, 20)
+    assert got["graph_optimization"] == "basic"
     assert got["model_sha256"] == model.header["onnx"]["sha256"] and got["ort_version"] == "1.31.1"
     assert re.fullmatch(r"\d+\.\d+\.\d+\.\d+", got["chrome_version"])
     assert 0 < got["per_message_ms"]["median"] <= got["per_message_ms"]["p95"] and got["load_ms"] > 0
@@ -619,10 +626,10 @@ def test_the_bench_runs_a_tiny_model_in_chrome(tmp_path, monkeypatch, graph_a, g
     assert got["memory_bytes"] >= got["wasm_memory_bytes"] > 0
     agreement = got["runtime_agreement"]
     assert (agreement["n"], agreement["matching"]) == (50, 50)
-    # A's graph gives the same probabilities in both runtimes to about 2e-7. B's quantizes as it runs, and Python's
-    # default session fuses those ops (MatMulIntegerToFloat, DynamicQuantizeMatMul) while onnxruntime-web does not:
-    # about 9e-4 apart on this toy (2026-12-02), labels still the same on all 50.
-    assert agreement["max_abs_diff"] < (5e-3 if model.quantizes_at_run_time else 1e-5)
+    # Python's session and the page both run onnxruntime at basic graph optimization (design: Basic graph
+    # optimization), so the toys agree to about 1e-7. At full optimization Python fused B's 8-bit ops, and B's toy
+    # was 2.5e-4 to 9e-4 apart (2026-12-02).
+    assert agreement["max_abs_diff"] < 1e-5
     print(letter, json.dumps({key: got[key] for key in ("load_ms", "per_message_ms", "memory_bytes",
                                                         "wasm_memory_bytes", "runtime_agreement")}))
     if letter == "B":

@@ -8,7 +8,8 @@
 // exactly `tokens` ids per timed message; agreement, the messages run once each, unpadded, for their probabilities.
 // It serves this folder and the model on 127.0.0.1 (server.mjs), launches Chrome headless through Playwright
 // (channel "chrome", a fresh profile), throttles its CPU over a CDP session before the page loads, and runs page.mjs.
-// R.json holds stats.mjs's RESULT_KEYS, warmup, wasm_memory_bytes and outputs; with --self-check, SELF_CHECK_KEYS.
+// R.json holds stats.mjs's RESULT_KEYS, warmup, graph_optimization, wasm_memory_bytes and outputs; with
+// --self-check, SELF_CHECK_KEYS.
 // On any failure it prints one line on stderr and exits 1, the self-check failing included.
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -111,8 +112,9 @@ async function main() {
       return;
     }
     const result = checkResult({ ...common, threads: raw.threads, tokens: raw.tokens, runs: raw.runs,
-      warmup: raw.warmup, load_ms: raw.load_ms, per_message_ms: perMessage(raw.times), memory_bytes: raw.memory_bytes,
-      wasm_memory_bytes: raw.wasm_memory_bytes, outputs: raw.outputs });
+      warmup: raw.warmup, graph_optimization: raw.graph_optimization, load_ms: raw.load_ms,
+      per_message_ms: perMessage(raw.times), memory_bytes: raw.memory_bytes, wasm_memory_bytes: raw.wasm_memory_bytes,
+      outputs: raw.outputs });
     writeFileSync(opts.out, `${JSON.stringify(result, null, 2)}\n`);
   } finally {
     await browser?.close();

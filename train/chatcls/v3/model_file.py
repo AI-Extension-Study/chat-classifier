@@ -23,6 +23,9 @@ The graph's inputs are INPUTS, int64 [batch, seq], from inputs.Encoder.batch; it
 [batch, 5] and [batch, 2]. A head's probabilities are the softmax of its logits, in float64 here, and its label is the
 most probable, the first one on a tie. A graph with a DynamicQuantizeLinear node (B's and C's) scales its activations
 per run, so it is run on one message at a time, unpadded: batched or padded, a message can get other probabilities.
+onnxruntime runs the graph at basic graph optimization (GRAPH_OPTIMIZATION), as the extension runs onnxruntime-web: at
+higher levels onnxruntime's CPU provider fuses B's and C's 8-bit ops into kernels that onnxruntime-web does not run,
+and the probabilities differ (design: Basic graph optimization).
 """
 
 import hashlib
@@ -57,6 +60,10 @@ _KEYS = ("format", "classifier_version", "candidate", "base", "base_revision", "
 # The op export.quantize puts before each MatMulInteger: it quantizes a float tensor to uint8 as the graph runs, with
 # one scale for the whole tensor, so over every item of a batch and its padding.
 _RUN_TIME_QUANTIZER = "DynamicQuantizeLinear"
+# The level every session that gives a model's numbers runs at. Above it, onnxruntime fuses B's and C's 8-bit ops
+# (MatMulIntegerToFloat, DynamicQuantizeMatMul) and onnxruntime-web does not, so the labels could differ from the
+# extension's (2026-12-02: 7 to 12 of 50 on real-size B and C with untrained heads; at basic, none).
+GRAPH_OPTIMIZATION = ort.GraphOptimizationLevel.ORT_ENABLE_BASIC
 _HEADER_START = len(MAGIC) + 4
 _ALIGN = 8              # the payload's offset from the file's start is a multiple of this
 _TRAILER = 32           # a SHA-256 digest
@@ -81,7 +88,7 @@ class ModelFile:
         self._session = None
 
     def predict(self, items: Sequence[Item], batch_size: int = 64) -> list[Prediction]:
-        """Each item's labels and probabilities, in order, as onnxruntime gives them.
+        """Each item's labels and probabilities, in order, as onnxruntime gives them at GRAPH_OPTIMIZATION.
 
         The labels that count come from one item per run, unpadded, as the extension labels a message. B and C's
         graphs quantize each MatMul's input to 8 bits as they run, with one scale over the whole tensor, so in a batch
@@ -91,7 +98,9 @@ class ModelFile:
         if type(batch_size) is not int or batch_size < 1:
             raise ValueError(f"batch_size {batch_size!r} is not a whole number from 1")
         if self._session is None:
-            self._session = ort.InferenceSession(self.onnx_bytes, providers=["CPUExecutionProvider"])
+            options = ort.SessionOptions()
+            options.graph_optimization_level = GRAPH_OPTIMIZATION
+            self._session = ort.InferenceSession(self.onnx_bytes, options, providers=["CPUExecutionProvider"])
         size = 1 if self.quantizes_at_run_time else batch_size
         out = []
         for start in range(0, len(items), size):

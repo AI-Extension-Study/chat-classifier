@@ -3,7 +3,8 @@ train/bench/bench.mjs, the budgets it must meet, and reports/v3/bench.json.
 
 run_bench writes the file's ONNX payload and its inputs to a scratch folder and runs bench.mjs on them. bench.mjs opens
 train/bench/page.html in the installed Chrome (headless, through Playwright), with the CPU throttled THROTTLE times
-before the page loads, and the page runs onnxruntime-web on its main thread, one thread, the wasm execution provider:
+before the page loads, and the page runs onnxruntime-web on its main thread, one thread, the wasm execution provider,
+at basic graph optimization (GRAPH_OPTIMIZATION, the level of model_file's sessions):
 
 - load_ms: from InferenceSession.create on the payload's bytes to the end of the first inference, the wasm runtime's
   start included, as a fresh worker in the extension would load it;
@@ -18,16 +19,17 @@ The page then runs AGREEMENT other fixed dev items one message per run, unpadded
 message per call), and returns their probabilities. run_bench compares them with ModelFile.predict on the same items,
 one per run: runtime_agreement is the number and share of the items whose main label and flag match, and the largest
 absolute difference between their probabilities (the five main ones and the flag's yes). pick.pick drops a candidate
-whose browser labels differ on any of them. They can differ: the browser runs onnxruntime-web 1.31.1 and Python
-onnxruntime 1.32.0, and Python's default session fuses B's and C's 8-bit ops (MatMulIntegerToFloat,
-DynamicQuantizeMatMul) where the browser runs them one by one (2026-12-02: 9e-4 apart on a toy B, 0.02 to 0.03 on
-real-size B and C with untrained heads; 2e-7 on A).
+whose browser labels differ on any of them. They can differ, since the browser runs onnxruntime-web 1.31.1 and
+Python onnxruntime 1.32.0. Both run at basic graph optimization: at full optimization Python fused B's and C's 8-bit
+ops, which onnxruntime-web runs one by one, and their labels differed on up to 12 of 50 items (design: Basic graph
+optimization).
 
 --self-check runs no model: the page allocates a filled SELF_CHECK_BYTES buffer between the two memory measurements
 instead, and fails unless the rise is at least 30,000,000 bytes.
 
 bench.json: budget, throttle, runs, warmup and agreement_items, then candidates: per letter, run_bench's result (the
-keys of train/bench/stats.mjs's RESULT_KEYS, warmup, wasm_memory_bytes and runtime_agreement) and meets.
+keys of train/bench/stats.mjs's RESULT_KEYS, warmup, graph_optimization, wasm_memory_bytes and runtime_agreement)
+and meets.
 """
 
 import json
@@ -51,6 +53,8 @@ RUNS = 200
 WARMUP = 20
 THROTTLE = 4
 THREADS = 1
+# onnxruntime-web's name for model_file.GRAPH_OPTIMIZATION, the level the page creates its session at.
+GRAPH_OPTIMIZATION = "basic"
 AGREEMENT = 50          # dev items run in the browser and in Python, one message per run (pick drops on any change)
 TIMEOUT_S = 900         # real-size C took about 75 s at 4 times throttling (2026-12-02); a hung browser must not hang
 BENCH_MJS = REPO_ROOT / "train" / "bench" / "bench.mjs"
@@ -80,8 +84,8 @@ def run_bench(model_path: Path, *, self_check: bool = False, node: str = "node")
     """The bench's result for the model file at model_path (the module's docstring), with runtime_agreement; with
     self_check, the self-check's result instead. Raises ValueError when bench.mjs fails or runs past TIMEOUT_S, for a
     result whose model_sha256 is not the header's onnx.sha256 (it measured other bytes) or that was measured otherwise
-    than asked (throttle, threads, tokens, runs), for a failed self-check, and for fewer than RUNS + AGREEMENT dev
-    items."""
+    than asked (throttle, threads, tokens, runs, graph optimization), for a failed self-check, and for fewer than
+    RUNS + AGREEMENT dev items."""
     from chatcls.v3 import train     # here: it loads torch and transformers, which pick and the other commands skip
 
     model = read_model(model_path)
@@ -118,7 +122,8 @@ def run_bench(model_path: Path, *, self_check: bool = False, node: str = "node")
         if not result.get("self_check", {}).get("passed"):
             raise ValueError(f"the self-check failed: the measured memory rose by {result.get('memory_bytes')} bytes")
         return result
-    asked = {"throttle": THROTTLE, "threads": THREADS, "tokens": MAX_TOKENS, "runs": RUNS}
+    asked = {"throttle": THROTTLE, "threads": THREADS, "tokens": MAX_TOKENS, "runs": RUNS,
+             "graph_optimization": GRAPH_OPTIMIZATION}
     other = [f"{key} {result.get(key)}" for key, value in asked.items() if result.get(key) != value]
     if other:
         raise ValueError(f"{model_path}: bench.mjs measured with {', '.join(other)}, not as asked "
