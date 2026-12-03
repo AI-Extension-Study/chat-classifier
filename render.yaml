@@ -1,0 +1,8 @@
+# One free Render web service for v3's test site (README, "v3 test site"). Python 3.12 comes from .python-version.
+services:
+  - type: web
+    name: chat-classifier-v3
+    runtime: python
+    plan: free
+    buildCommand: pip install -r web/requirements.txt
+    startCommand: uvicorn chatcls.v3.site_app:app --app-dir train --host 0.0.0.0 --port $PORT

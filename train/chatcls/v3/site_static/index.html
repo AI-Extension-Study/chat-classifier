@@ -1,0 +1,415 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>v3 chat classifier: test page</title>
+<style>
+  :root {
+    --bg: #f6f7f9;
+    --surface: #ffffff;
+    --text: #1b1f24;
+    --muted: #59626e;
+    --border: #dde2e8;
+    --accent: #2f5fd0;
+    --on-accent: #ffffff;
+    --accent-soft: #e6edfb;
+    --track: #edf0f4;
+    --bar: #c3cad4;
+    --note-bg: #eff3f8;
+    --note-line: #93a3b8;
+    --status-bg: #faf5e8;
+    --status-line: #c49a3c;
+    --error-bg: #fcf1f0;
+    --error-line: #c25a51;
+    --yes: #1d7349;
+    --yes-bg: #e3f3ea;
+    --no: #4f5864;
+    --no-bg: #edf0f4;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #101317;
+      --surface: #171b21;
+      --text: #e6e9ed;
+      --muted: #9ca6b2;
+      --border: #2b3139;
+      --accent: #7ea6f6;
+      --on-accent: #0e1420;
+      --accent-soft: #1d2840;
+      --track: #232a32;
+      --bar: #4b5562;
+      --note-bg: #1a2029;
+      --note-line: #566579;
+      --status-bg: #221e15;
+      --status-line: #8f7231;
+      --error-bg: #2a1817;
+      --error-line: #b8574f;
+      --yes: #74d19c;
+      --yes-bg: #16301f;
+      --no: #aab3bf;
+      --no-bg: #232a32;
+    }
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    font-size: 1rem;
+    line-height: 1.55;
+    -webkit-text-size-adjust: 100%;
+  }
+  .page { max-width: 760px; margin: 0 auto; padding: 2.5rem 1rem 3rem; }
+  h1 { font-size: 1.6rem; line-height: 1.25; margin: 0 0 0.35rem; letter-spacing: -0.01em; }
+  h2 { font-size: 1.15rem; margin: 0 0 0.4rem; }
+  .lead { margin: 0; color: var(--muted); }
+  code, kbd { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.88em; }
+  kbd { padding: 0.05rem 0.35rem; border: 1px solid var(--border); border-radius: 4px; background: var(--surface); }
+
+  .notes { display: grid; gap: 0.6rem; margin: 1.4rem 0 1.8rem; }
+  .note {
+    margin: 0;
+    padding: 0.7rem 0.9rem;
+    border-left: 3px solid var(--note-line);
+    border-radius: 0 8px 8px 0;
+    background: var(--note-bg);
+    font-size: 0.95rem;
+  }
+  .note.status { border-left-color: var(--status-line); background: var(--status-bg); }
+
+  form { display: grid; gap: 0.5rem; }
+  .field { font-weight: 600; }
+  textarea {
+    width: 100%;
+    min-height: 10rem;
+    resize: vertical;
+    padding: 0.75rem 0.85rem;
+    font: inherit;
+    line-height: 1.45;
+    color: var(--text);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+  }
+  textarea:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+  textarea::placeholder { color: var(--muted); opacity: 0.8; }
+  .hint { margin: 0; font-size: 0.88rem; color: var(--muted); }
+  .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; margin-top: 0.3rem; }
+  button {
+    font: inherit;
+    font-weight: 600;
+    padding: 0.55rem 1.35rem;
+    border: 0;
+    border-radius: 8px;
+    background: var(--accent);
+    color: var(--on-accent);
+    cursor: pointer;
+  }
+  button:hover { filter: brightness(1.07); }
+  button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  button:disabled { opacity: 0.6; cursor: progress; }
+  .keys { font-size: 0.85rem; color: var(--muted); }
+  .busy { display: inline-flex; align-items: center; gap: 0.45rem; font-size: 0.9rem; color: var(--muted); }
+  .spinner {
+    width: 0.9rem;
+    height: 0.9rem;
+    border: 2px solid var(--border);
+    border-top-color: var(--accent);
+    border-radius: 50%;
+    animation: spin 0.8s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
+  .slow { margin: 0; font-size: 0.88rem; color: var(--muted); }
+
+  #result { margin-top: 1.8rem; }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 1.25rem 1.4rem; }
+  .card.error { background: var(--error-bg); border-color: var(--error-line); }
+  .kicker { margin: 0 0 0.3rem; font-size: 0.75rem; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+  .error-text { margin: 0; }
+  .top { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.6rem; }
+  .top-name { font-size: 1.75rem; font-weight: 650; line-height: 1.2; }
+  .top-code { color: var(--muted); }
+  .top-def { margin: 0.4rem 0 1.3rem; }
+  .bars { display: grid; gap: 0.5rem; margin: 0.4rem 0 1.2rem; }
+  .bar { display: grid; grid-template-columns: minmax(7rem, 11rem) 1fr 3.6rem; align-items: center; gap: 0.75rem; }
+  .bar-name, .bar-pct { font-size: 0.95rem; color: var(--muted); }
+  .bar-pct { text-align: right; font-variant-numeric: tabular-nums; }
+  .track { display: block; height: 0.6rem; border-radius: 999px; background: var(--track); overflow: hidden; }
+  .fill { display: block; height: 100%; border-radius: 999px; background: var(--bar); }
+  .bar.top-label .bar-name, .bar.top-label .bar-pct { color: var(--text); font-weight: 600; }
+  .bar.top-label .fill { background: var(--accent); }
+  .flag-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem; padding-top: 1rem; border-top: 1px solid var(--border); }
+  .flag-name { font-weight: 600; }
+  .badge { padding: 0.05rem 0.65rem; border-radius: 999px; font-size: 0.9rem; font-weight: 650; }
+  .badge.yes { background: var(--yes-bg); color: var(--yes); }
+  .badge.no { background: var(--no-bg); color: var(--no); }
+  .flag-p { font-size: 0.95rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+
+  #legend { margin-top: 3rem; }
+  .legend-intro { margin: 0 0 0.8rem; color: var(--muted); }
+  .rules { list-style: none; margin: 0; padding: 0; }
+  .rules, .flag { border: 1px solid var(--border); border-radius: 12px; background: var(--surface); }
+  .rule { padding: 0.85rem 1.1rem; }
+  .rules .rule + .rule { border-top: 1px solid var(--border); }
+  .flag { margin-top: 0.9rem; }
+  .rule-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.5rem; }
+  .num {
+    display: inline-grid;
+    place-items: center;
+    width: 1.45rem;
+    height: 1.45rem;
+    border-radius: 50%;
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-size: 0.8rem;
+    font-weight: 700;
+  }
+  .name { font-weight: 600; }
+  .rule-head code, .kind { color: var(--muted); font-size: 0.85rem; }
+  .def { margin: 0.3rem 0 0; }
+  .ex { margin: 0.15rem 0 0; font-size: 0.92rem; color: var(--muted); }
+
+  footer { margin-top: 2.5rem; padding-top: 1rem; border-top: 1px solid var(--border); font-size: 0.85rem; color: var(--muted); }
+
+  @media (max-width: 480px) {
+    .page { padding-top: 1.6rem; }
+    h1 { font-size: 1.35rem; }
+    .card { padding: 1rem; }
+    .top-name { font-size: 1.45rem; }
+    .bar { grid-template-columns: 6.5rem 1fr 3.4rem; gap: 0.5rem; }
+    .bar-name, .bar-pct { font-size: 0.85rem; }
+  }
+</style>
+</head>
+<body>
+<div class="page">
+  <header>
+    <h1>v3 chat classifier: test page</h1>
+    <p class="lead">Type a message, or a short chat, to see how classifier v3 labels it: the main label, each label's
+      probability and the Commercial flag.</p>
+  </header>
+
+  <div class="notes">
+    <p class="note" role="note"><strong>Don't paste participants' chats.</strong> Your text is sent to the server to be
+      labelled and is not kept.</p>
+    <p class="note status" role="note">v3 failed its bar on rule 1, agreement with Opus message by message (kappa
+      0.861, where 0.881 was needed), so a single label is rough. It held rule 2, label shares over many messages.
+      Details in <code>reports/v3/report.md</code>.</p>
+  </div>
+
+  <main>
+    <form id="form" autocomplete="off">
+      <label class="field" for="chat">Message or chat</label>
+      <textarea id="chat" rows="7" spellcheck="false" placeholder="how do index funds work&#10;&#10;Or a chat, each turn after its prefix:&#10;user: plan 3 days in Rome&#10;assistant: Day 1, the Colosseum and the Forum...&#10;user: make it shorter"></textarea>
+      <p class="hint">Plain text is one user message. For a chat, start each turn on a new line with <code>user:</code>
+        or <code>assistant:</code>; the last turn is the one labelled and must be the user's. The model also reads the
+        user's previous message and the end of the assistant's previous reply, 160 tokens in all.</p>
+      <div class="actions">
+        <button id="classify" type="submit">Classify</button>
+        <span class="keys">or <kbd>Ctrl</kbd> / <kbd>Cmd</kbd> + <kbd>Enter</kbd></span>
+        <span id="busy" class="busy" hidden><span class="spinner" aria-hidden="true"></span>Labelling…</span>
+      </div>
+      <p id="slow" class="slow" hidden>The first request after a quiet spell takes about a minute, while the server
+        wakes up.</p>
+    </form>
+
+    <section id="result" aria-live="polite" hidden></section>
+
+    <section id="legend" aria-labelledby="legend-title">
+      <h2 id="legend-title">The labels</h2>
+      <p class="legend-intro">Each message gets one main label and a yes or no Commercial flag. A message is labelled by
+        the first rule that matches.</p>
+      <ol class="rules">
+        <li class="rule" data-code="social_other">
+          <div class="rule-head"><span class="num">1</span> <span class="name">Social / other</span>
+            <code>social_other</code></div>
+          <p class="def">No request for information or output.</p>
+          <p class="ex">"thanks!", "hi", "lol", "you're wrong"</p>
+        </li>
+        <li class="rule" data-code="make_change">
+          <div class="rule-head"><span class="num">2</span> <span class="name">Make / change</span>
+            <code>make_change</code></div>
+          <p class="def">Asks for something to be written, edited, translated, summarized, coded or designed, or pastes
+            in material to work through.</p>
+          <p class="ex">"write a cover letter", "fix this error [code]", "make it shorter", "10 names for my bakery",
+            "translate this paragraph"</p>
+        </li>
+        <li class="rule" data-code="navigational">
+          <div class="rule-head"><span class="num">3</span> <span class="name">Navigational</span>
+            <code>navigational</code></div>
+          <p class="def">Wants to reach a specific site, page, app or account; the answer is a link.</p>
+          <p class="ex">"youtube", "chase login", "ups tracking"</p>
+        </li>
+        <li class="rule" data-code="fact_lookup">
+          <div class="rule-head"><span class="num">4</span> <span class="name">Fact lookup</span>
+            <code>fact_lookup</code></div>
+          <p class="def">One short answer would fully satisfy: a name, number, date, price, yes/no or one-line
+            definition, live facts included.</p>
+          <p class="ex">"capital of Peru", "lakers score", "when does Costco close", "chase customer service number",
+            "what is a roth ira", "what's 15% of 80"</p>
+        </li>
+        <li class="rule" data-code="explanation_advice">
+          <div class="rule-head"><span class="num">5</span> <span class="name">Explanation / advice</span>
+            <code>explanation_advice</code></div>
+          <p class="def">Any other request for information or advice, where the answer takes more than a line (steps,
+            explanation, comparison, recommendation, plan).</p>
+          <p class="ex">"how do index funds work", "how to tie a tie", "best laptop under $800", "plan 3 days in Rome",
+            "gift ideas for my dad"</p>
+        </li>
+      </ol>
+      <div class="rule flag" data-code="commercial">
+        <div class="rule-head"><span class="name">Commercial</span> <code>commercial</code>
+          <span class="kind">a yes or no flag, beside the main label</span></div>
+        <p class="def"><strong>yes</strong> when the person is looking to buy, book, compare or visit a product,
+          service, store or business</p>
+        <p class="ex">"amazon", "costco hours", "best laptop under $800", "cheap flights to NYC"</p>
+        <p class="def"><strong>no</strong> otherwise</p>
+        <p class="ex">"history of Nike", "write a product description for my shop"</p>
+      </div>
+    </section>
+  </main>
+
+  <footer>Model: v3 candidate B (BERT-Mini, 8-bit), sha256 d0eaa49c521a, the file v3's evaluation scored.</footer>
+</div>
+
+<script>
+"use strict";
+(function () {
+  const MAX_CHARS = 20000;
+  const form = document.getElementById("form");
+  const box = document.getElementById("chat");
+  const button = document.getElementById("classify");
+  const busy = document.getElementById("busy");
+  const slow = document.getElementById("slow");
+  const result = document.getElementById("result");
+
+  // Each main label's display name and definition, read from the legend, which holds the v3 design's text.
+  const labels = new Map();
+  for (const rule of document.querySelectorAll("#legend .rules > li[data-code]")) {
+    labels.set(rule.dataset.code, {
+      name: rule.querySelector(".name").textContent,
+      definition: rule.querySelector(".def").textContent.replace(/\s+/g, " ").trim(),
+    });
+  }
+
+  // Every element is built with textContent: nothing the server sends becomes markup.
+  function make(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+
+  function percent(p) {
+    return (100 * p).toFixed(1) + "%";
+  }
+
+  function show(card) {
+    result.replaceChildren(card);
+    result.hidden = false;
+  }
+
+  function showError(message) {
+    const card = make("div", "card error");
+    card.setAttribute("role", "alert");
+    card.append(make("p", "kicker", "Not labelled"), make("p", "error-text", message));
+    show(card);
+  }
+
+  function showLabels(answer) {
+    const top = answer.main.label;
+    const known = labels.get(top) || {name: top, definition: ""};
+    const head = make("div", "top");
+    head.append(make("span", "top-name", known.name), make("code", "top-code", top));
+
+    // The server sends the probabilities in decision order.
+    const bars = make("div", "bars");
+    for (const [code, p] of Object.entries(answer.main.probabilities)) {
+      const row = make("div", code === top ? "bar top-label" : "bar");
+      const track = make("span", "track");
+      const fill = make("span", "fill");
+      fill.style.width = Math.max(0, Math.min(100, 100 * p)) + "%";
+      track.setAttribute("aria-hidden", "true");
+      track.append(fill);
+      row.append(make("span", "bar-name", (labels.get(code) || {name: code}).name), track,
+                 make("span", "bar-pct", percent(p)));
+      bars.append(row);
+    }
+
+    const yes = answer.commercial.label === "yes";
+    const flag = make("div", "flag-row");
+    flag.append(make("span", "flag-name", "Commercial"), make("span", yes ? "badge yes" : "badge no", yes ? "yes" : "no"),
+                make("span", "flag-p", "probability of yes " + percent(answer.commercial.probability)));
+
+    const card = make("div", "card");
+    card.append(make("p", "kicker", "Main label"), head, make("p", "top-def", known.definition),
+                make("p", "kicker", "Each label's probability, in decision order"), bars, flag);
+    show(card);
+  }
+
+  let waiting = false;
+
+  async function classify() {
+    if (waiting) return;
+    const text = box.value;
+    // Characters as the server counts them (code points), not UTF-16 units. A longer chat is refused here, so that a
+    // very long paste is never sent.
+    const length = Array.from(text).length;
+    if (length > MAX_CHARS) {
+      showError("The chat is " + length.toLocaleString("en-US") + " characters; the limit is " +
+                MAX_CHARS.toLocaleString("en-US") + ".");
+      return;
+    }
+    waiting = true;
+    button.disabled = true;
+    busy.hidden = false;
+    const timer = setTimeout(function () { slow.hidden = false; }, 1500);
+    try {
+      const response = await fetch("/label", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({text: text}),
+      });
+      let answer = null;
+      try {
+        answer = await response.json();
+      } catch (error) {
+        answer = null;
+      }
+      if (response.ok && answer && answer.main && answer.commercial) {
+        showLabels(answer);
+      } else if (answer && typeof answer.detail === "string") {
+        showError(answer.detail);
+      } else {
+        showError("The server answered " + response.status + ". Try again in a minute.");
+      }
+    } catch (error) {
+      showError("The server could not be reached. Check the connection and try again.");
+    } finally {
+      clearTimeout(timer);
+      waiting = false;
+      button.disabled = false;
+      busy.hidden = true;
+      slow.hidden = true;
+    }
+  }
+
+  form.addEventListener("submit", function (event) {
+    event.preventDefault();
+    classify();
+  });
+  box.addEventListener("keydown", function (event) {
+    if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+      event.preventDefault();
+      classify();
+    }
+  });
+})();
+</script>
+</body>
+</html>

@@ -97,8 +97,16 @@ def label_chat(model: ModelFile, text: str) -> dict:
          "probability": float}}
 
     The main probabilities are by label in MAIN_LABELS order, the decision order, and the Commercial probability is
-    that of yes. Raises parse_chat's ValueError, before the model runs, for a chat it refuses.
+    that of yes. Raises ValueError, before the model runs: first for text that is not valid Unicode (JSON can carry
+    half of a character, a lone surrogate such as "\\ud800", which the tokenizer refuses with a TypeError), then with
+    parse_chat's message for a chat it refuses.
     """
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError as error:
+        code = ord(text[error.start])
+        raise ValueError(f"The text has a broken character at position {error.start + 1:,} (U+{code:04X}, often half "
+                         "of an emoji): delete it and send again.") from None
     item = parse_chat(text)
     (predicted,) = model.predict([item])
     # read_model refuses a file whose labels are not MAIN_LABELS in that order, so main_probs lines up with them.

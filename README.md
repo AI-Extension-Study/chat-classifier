@@ -199,3 +199,19 @@ The commands, from the repo root, in the order they ran. Each paid one names its
 | Evaluate | `./bin/paste v3-eval data/models/v3-candidate-<X>.bin --others` | `reports/v3/report.md`, `metrics.json`, `confusion.json` |
 
 DeepSeek jobs do not run in DeepSeek's peak hours unless given `--peak-ok`. `v3-train`, `v3-bench`, `v3-pick` and `v3-eval` refuse while a vote job (and, for `v3-eval`, Opus's test check) still has a batch out or a test or dev paste unfinished. Once `metrics.json` records v3, training, the bench and the pick refuse to change it.
+
+## v3 test site
+
+A page where the team types a message, or a short chat, and sees how v3's pick, candidate B, labels it: the main label, each label's probability and the Commercial flag, beside a legend of every label. It labels with the code v3's evaluation ran, and the server refuses to start unless `model/v3-candidate-B.bin` is the file v3's record names (`reports/v3/metrics.json`). Nothing typed is kept: the text is labelled and dropped, and no request body is logged or stored. Participants' chats must not be pasted. Design: `docs/superpowers/specs/2026-12-03-v3-test-site-design.md`.
+
+To run it locally, from the repo root:
+
+```
+cd train && conda run --no-capture-output -n chat-classifier uvicorn chatcls.v3.site_app:app --port 8000
+```
+
+then open http://127.0.0.1:8000. Without `--no-capture-output`, `conda run` shows none of the server's log while it runs, not even its address.
+
+On Render, `render.yaml` describes one free web service. To create it, in Render: New, then Blueprint, pick the repository `AI-Extension-Study/chat-classifier` and the branch `main`. Render's GitHub access must include that repository. The build installs `web/requirements.txt` alone, under Python 3.12 from `.python-version`, and the start command is `uvicorn chatcls.v3.site_app:app --app-dir train --host 0.0.0.0 --port $PORT`. The free tier sleeps after 15 minutes without traffic, and the first request after that takes about a minute while it wakes. Anyone with the link can use the page.
+
+`POST /label` takes `{"text": "..."}` and answers with the labels; 400 with a message for a chat it refuses (empty, over 20,000 characters, a last turn that is not the user's, or a broken character such as half of an emoji) or for a body that is not such JSON; and 413 for a body over 200,000 bytes.

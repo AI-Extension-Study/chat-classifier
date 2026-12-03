@@ -22,6 +22,9 @@ from helpers import toy_bert, toy_tokenizer
 
 EMPTY = "Type a chat to label."
 LAST = "The last turn must be the user's message to label."
+# label_chat's refusal of a lone surrogate, with its position (from 1) and its code point.
+BROKEN_CHARACTER = ("The text has a broken character at position {} (U+{}, often half of an emoji): delete it and send "
+                    "again.")
 # The Global Constraints' model file: its name, bytes and sha256.
 COMMITTED = ("v3-candidate-B.bin", 11_734_125, "d0eaa49c521a9d5ca8e93a2a918ac3f65c99cf9c28511161a951bc5e860aa3c9")
 
@@ -99,9 +102,9 @@ def test_prefixes_start_turns_in_any_case_and_lines_join():
 def test_a_turn_keeps_its_text_as_typed():
     # Only the blank space around a turn goes. Lines split at "\n" alone, so a "\r" inside a turn stays, and U+2028
     # and U+0085, which str.splitlines() would split at, stay in the text.
-    text = "user:   two  spaces \n\n  indented\tline\t\r\nassistant: a b\x85c\r\nuser: x\r\ny z\r\n"
+    text = "user:   two  spaces \n\n  indented\tline\t\r\nassistant: a b\x85c\r\nuser: x\r\ny\u2028z\r\n"
     assert site.parse_chat(text).turns == (
-        Turn("user", "two  spaces \n\n  indented\tline"), Turn("assistant", "a b\x85c"), Turn("user", "x\r\ny z"))
+        Turn("user", "two  spaces \n\n  indented\tline"), Turn("assistant", "a b\x85c"), Turn("user", "x\r\ny\u2028z"))
 
 
 def test_text_before_the_first_prefix_is_a_user_turn_and_blank_turns_drop():
@@ -185,6 +188,23 @@ def test_label_chat_equals_predict(toy):
     with pytest.raises(ValueError, match=f"^{re.escape(LAST)}$"):
         site.label_chat(fixed, "user: hi\nassistant: hello")
     assert fixed.calls == []
+
+
+def test_text_that_is_not_valid_unicode_is_refused(toy):
+    # JSON can carry half of a character, a lone surrogate ("\ud800"), and FastAPI passes it on as it is; the tokenizer
+    # then raises TypeError, which the app would answer with a 500. label_chat refuses it with a message instead, before
+    # parsing (the second chat, parse_chat would refuse for its last turn) and before the model runs.
+    fixed = _Fixed(Prediction("navigational", np.array([0.05, 0.1, 0.45, 0.3, 0.1]), True, 0.7))
+    model = site.load_model(toy)
+    for labeller, text, position, code in ((fixed, "hi \ud800 there", 4, "D800"),
+                                           (fixed, "user: hi\nassistant: \ude00", 21, "DE00"),
+                                           (model, "the cat \ud83d sat", 9, "D83D")):
+        with pytest.raises(ValueError) as refused:
+            site.label_chat(labeller, text)
+        assert str(refused.value) == BROKEN_CHARACTER.format(position, code)
+    assert fixed.calls == []
+    # A whole emoji is one character, and is labelled.
+    assert site.label_chat(model, "the cat \U0001F600 sat")["main"]["label"] in MAIN_LABELS
 
 
 # The model file
