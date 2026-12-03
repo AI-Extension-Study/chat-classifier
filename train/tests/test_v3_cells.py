@@ -60,6 +60,24 @@ The messages before the final one can stay on the same subject or build up to it
 """
 NAVIGATIONAL = ('- navigational: wants to reach a specific site, page, app or account; the answer is a link ("youtube", '
                 '"chase login", "ups tracking").')
+# What each kind's last message must be, spelled out after the need block in each template's own wording (fix round 2,
+# 2026-12-03: the first training paste ended several cells on a message of another kind).
+LAST_TRAIN = """Decide the last message first, then write the conversation that leads to it. What the last message must be, by kind:
+- social_other: it asks for nothing. A thank-you, a greeting, a reaction, a joke, small talk, or a complaint about the last answer. Earlier messages can ask for things, so a social_other conversation is often a request, an answer, then the reaction.
+- make_change: it asks the chatbot to make or change something: write, rewrite, edit, translate, summarize, list names or ideas, draft a message, write or fix code, make an image; or it pastes in material to work on. Asking how to do something yourself is explanation_advice, not make_change.
+- navigational: it asks to get to a specific website, web page, app or online account, such as a login page, a company's site or an order-tracking page, so the answer is a link. Directions to a physical place are not navigational.
+- fact_lookup: one short answer fully satisfies it.
+- explanation_advice: it asks for information or advice that takes more than a line to answer.
+The style notes say how the person types. When a style note cannot fit the last message's kind, for example pasted text in a social_other or navigational last message, use it in an earlier message and keep the last message a clear case of its kind.
+"""
+LAST_TEST = """Work out the final message before anything else, then write the conversation that gets there. What the final message has to be for each kind:
+- social_other: no request at all. Thanks, hello, a reaction, a joke, chit-chat, or grumbling about the previous answer. The messages before it may ask for things, so these conversations often go request, answer, reaction.
+- make_change: the person wants the chatbot to create or alter something: write, rewrite, edit, translate, summarize, come up with names or ideas, draft a message, write or debug code, generate an image; or they paste something in to be worked on. Asking how to do a thing themselves is explanation_advice, not make_change.
+- navigational: the person wants to get to one particular website, page, app or online account, like a sign-in page, a company's homepage or a package-tracking page, so a link answers it. Getting directions to a physical location is not navigational.
+- fact_lookup: a single short answer would be enough.
+- explanation_advice: the person wants information or advice that needs more than a line.
+The style notes describe how the person writes. If a note cannot work in a final message of that kind, such as pasted text in a social_other or navigational final message, use it in an earlier message instead and keep the final message a clear case of its kind.
+"""
 
 # A reply written by hand to the smoke paste: the two cells' eight conversations, at the lengths the cells ask for.
 SMOKE_REPLY = """```
@@ -325,12 +343,13 @@ def test_a_gen_paste_holds_1_to_8_cells_once_each_and_pastes_them_as_written():
     assert "BATCH ID: P0007\n" in text and "BATCH,P0007\n" in text
 
 
-def _v3_template(v1_text, need):
-    """v1's template with the brief's two changes: the need block becomes need, and CATEGORIES to the end becomes KINDS."""
+def _v3_template(v1_text, need, last):
+    """v1's template with the brief's two changes, the need block becoming need and CATEGORIES to the end becoming
+    KINDS, and fix round 2's third: last, each kind's last message, as its own paragraphs right after the need block."""
     lines = v1_text.split("\n")
     start = next(k for k, line in enumerate(lines) if line.startswith(("The need describes", "The need is about")))
     end = next(k for k, line in enumerate(lines) if line.startswith(("Earlier messages", "The messages before")))
-    text = "\n".join(lines[:start]) + "\n" + need + "\n".join(lines[end + 1:])
+    text = "\n".join(lines[:start]) + "\n" + need + "\n" + last + "\n".join(lines[end + 1:])
     return text[:text.index("==================== CATEGORIES")] + "==================== KINDS ====================\n\n" + KINDS
 
 
@@ -342,8 +361,11 @@ KINDS = "".join(f"- {rule} ({examples}).\n" for rule, examples in _RULES)
 def test_the_two_templates_differ_but_share_reply_format_and_kinds():
     train, test = (t.load_prompt(name) for name in ("v3-generate-prompt.txt", "v3-generate-prompt.test.txt"))
     v1_train, v1_test = (t.load_prompt(name) for name in ("generate-batch-prompt.txt", "generate-batch-prompt.test.txt"))
-    # Each is v1's file with the need block and the KINDS section changed, and nothing else.
-    assert train == _v3_template(v1_train, NEED_TRAIN) and test == _v3_template(v1_test, NEED_TEST)
+    # Each is v1's file with the need block, each kind's last message and the KINDS section, and nothing else.
+    assert train == _v3_template(v1_train, NEED_TRAIN, LAST_TRAIN) and test == _v3_template(v1_test, NEED_TEST, LAST_TEST)
+    # The last-message rules name the five kinds in MAIN_LABELS' order, in both wordings.
+    for last in (LAST_TRAIN, LAST_TEST):
+        assert re.findall(r"^- ([a-z_]+): ", last, re.M) == list(MAIN_LABELS)
     assert [rule.split(":")[0] for rule, _ in _RULES] == list(MAIN_LABELS)
     assert KINDS.split("\n")[2] == NAVIGATIONAL
     tail = lambda s: s[s.index("==================== REPLY FORMAT"):]

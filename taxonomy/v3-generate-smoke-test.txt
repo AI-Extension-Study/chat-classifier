@@ -12,6 +12,14 @@ The need describes the person's LAST message in the conversation, which is the o
 - life area: what part of their life it touches, to keep the conversations varied.
 Earlier messages can be about the same thing or lead up to it. The last message must clearly fit its kind and its commercial value. Never name the kind in the conversation, and do not reuse the examples listed with the kinds: write new messages.
 
+Decide the last message first, then write the conversation that leads to it. What the last message must be, by kind:
+- social_other: it asks for nothing. A thank-you, a greeting, a reaction, a joke, small talk, or a complaint about the last answer. Earlier messages can ask for things, so a social_other conversation is often a request, an answer, then the reaction.
+- make_change: it asks the chatbot to make or change something: write, rewrite, edit, translate, summarize, list names or ideas, draft a message, write or fix code, make an image; or it pastes in material to work on. Asking how to do something yourself is explanation_advice, not make_change.
+- navigational: it asks to get to a specific website, web page, app or online account, such as a login page, a company's site or an order-tracking page, so the answer is a link. Directions to a physical place are not navigational.
+- fact_lookup: one short answer fully satisfies it.
+- explanation_advice: it asks for information or advice that takes more than a line to answer.
+The style notes say how the person types. When a style note cannot fit the last message's kind, for example pasted text in a social_other or navigational last message, use it in an earlier message and keep the last message a clear case of its kind.
+
 Length: for each chatbot, the cell says how many messages the person sends and roughly how many words each has. Keep to the number of messages; vary the length around the word count. Every conversation ends with the person's last message, with no reply after it.
 
 How people type: write the person's messages the way real people type into a chat box, matching their age, job, education, comfort with technology and the cell's style notes. Real messages are often short, lowercase, misspelled or unpunctuated, start mid-thought, paste in text (an email, an error message, a paragraph), or say things like "10 more" or "shorter". No em dashes, bullet lists or headings in the person's messages unless they paste something that has them. Do not start every conversation the same way.
