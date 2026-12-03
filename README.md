@@ -188,7 +188,7 @@ The commands, from the repo root, in the order they ran. Each paid one names its
 | Step | Command | Writes |
 |---|---|---|
 | Pools | `./bin/paste v3-pools [--freeze]` | the WildChat and search-query pools, train and test; dev is the part of each training pool chosen by each unit's hash |
-| Synthetic chats | `./bin/paste v3-cells --split train\|test [--n N]`, then `./bin/paste v3-gen --split train\|test --budget USD`, then `--freeze` (with `--partial` to keep only whole cells) | the cells and chats, in `data/` |
+| Synthetic chats | `./bin/paste v3-cells --split train\|test [--n N]`, then `./bin/paste v3-gen --split train\|test --budget USD`, then `--freeze` (`--partial` if a paste is unfinished: its missing cells never join the pool) | the cells and chats, in `data/` |
 | Pilot | `./bin/paste v3-pilot --voter deepseek\|haiku\|sonnet --budget USD [--round N]`, `./bin/paste v3-check --set 1 --budget USD [--round N]`, `./bin/paste v3-pilot-report [--round N]` | `reports/v3/pilot.md` and `.json`, `pilot2.md` and `.json` |
 | Votes | `./bin/paste v3-vote --voter deepseek\|haiku --budget USD`, then `--voter sonnet` | `data/v3/jobs/vote-*` |
 | Opus's test check | `./bin/paste v3-check --set 2 --budget USD` | `data/v3/jobs/check2-opus` |
