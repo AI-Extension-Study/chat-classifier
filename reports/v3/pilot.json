@@ -1,0 +1,455 @@
+{
+  "round": 1,
+  "jobs": {
+    "deepseek": "pilot-deepseek",
+    "haiku": "pilot-haiku",
+    "sonnet": "pilot-sonnet",
+    "opus": "check1-opus"
+  },
+  "prompts": {
+    "pilot-deepseek": "601810e9fe69ec247e6f51c9771143981eee43684a09a1c3781e6ebd03d65f03",
+    "pilot-haiku": "601810e9fe69ec247e6f51c9771143981eee43684a09a1c3781e6ebd03d65f03",
+    "pilot-sonnet": "601810e9fe69ec247e6f51c9771143981eee43684a09a1c3781e6ebd03d65f03",
+    "check1-opus": "601810e9fe69ec247e6f51c9771143981eee43684a09a1c3781e6ebd03d65f03"
+  },
+  "messages": {
+    "check1": 500,
+    "pilot": 300,
+    "by_stratum": {
+      "wildchat": 200,
+      "nq": 33,
+      "msmarco": 33,
+      "orcas": 34,
+      "synthetic-chatgpt": 50,
+      "synthetic-gemini": 50,
+      "synthetic-claude": 50,
+      "synthetic-ai_mode": 50
+    }
+  },
+  "labelled": {
+    "deepseek": {
+      "asked": 500,
+      "labelled": 500
+    },
+    "haiku": {
+      "asked": 500,
+      "labelled": 500
+    },
+    "sonnet": {
+      "asked": 350,
+      "labelled": 350
+    },
+    "opus": {
+      "asked": 500,
+      "labelled": 460
+    }
+  },
+  "between_voters": {
+    "deepseek-haiku": {
+      "main": {
+        "n": 300,
+        "kappa": 0.7976628594050115,
+        "agreement": 0.8466666666666667
+      },
+      "commercial": {
+        "n": 300,
+        "kappa": 0.6351844345358735,
+        "agreement": 0.9
+      }
+    },
+    "deepseek-sonnet": {
+      "main": {
+        "n": 300,
+        "kappa": 0.7349861700433,
+        "agreement": 0.7966666666666666
+      },
+      "commercial": {
+        "n": 300,
+        "kappa": 0.6929492039423806,
+        "agreement": 0.91
+      }
+    },
+    "haiku-sonnet": {
+      "main": {
+        "n": 300,
+        "kappa": 0.6757317653162697,
+        "agreement": 0.75
+      },
+      "commercial": {
+        "n": 300,
+        "kappa": 0.7128350258032295,
+        "agreement": 0.9233333333333333
+      }
+    }
+  },
+  "against_opus": {
+    "deepseek": {
+      "main": {
+        "n": 460,
+        "kappa": 0.7486848001571488,
+        "agreement": 0.8065217391304348
+      },
+      "commercial": {
+        "n": 460,
+        "kappa": 0.7134055588245475,
+        "agreement": 0.9217391304347826
+      }
+    },
+    "haiku": {
+      "main": {
+        "n": 460,
+        "kappa": 0.6918841523741635,
+        "agreement": 0.7630434782608696
+      },
+      "commercial": {
+        "n": 460,
+        "kappa": 0.702958672510958,
+        "agreement": 0.9282608695652174
+      }
+    },
+    "sonnet": {
+      "main": {
+        "n": 326,
+        "kappa": 0.8622097165698552,
+        "agreement": 0.8926380368098159
+      },
+      "commercial": {
+        "n": 326,
+        "kappa": 0.7213164804298712,
+        "agreement": 0.9141104294478528
+      }
+    },
+    "voted": {
+      "main": {
+        "n": 460,
+        "kappa": 0.8135810731982881,
+        "agreement": 0.8565217391304348
+      },
+      "commercial": {
+        "n": 460,
+        "kappa": 0.7613312085387095,
+        "agreement": 0.9391304347826087
+      }
+    }
+  },
+  "confusion": {
+    "rows": "opus",
+    "columns": "voted",
+    "labels": [
+      "social_other",
+      "make_change",
+      "navigational",
+      "fact_lookup",
+      "explanation_advice"
+    ],
+    "matrix": [
+      [
+        27,
+        4,
+        3,
+        2,
+        15
+      ],
+      [
+        1,
+        120,
+        1,
+        1,
+        2
+      ],
+      [
+        2,
+        0,
+        47,
+        0,
+        0
+      ],
+      [
+        3,
+        2,
+        0,
+        105,
+        3
+      ],
+      [
+        0,
+        3,
+        8,
+        16,
+        95
+      ]
+    ]
+  },
+  "most_confused": [
+    {
+      "labels": [
+        "fact_lookup",
+        "explanation_advice"
+      ],
+      "count": 19,
+      "opus_items": 235,
+      "share": 0.08085106382978724
+    },
+    {
+      "labels": [
+        "social_other",
+        "explanation_advice"
+      ],
+      "count": 15,
+      "opus_items": 173,
+      "share": 0.08670520231213873
+    },
+    {
+      "labels": [
+        "navigational",
+        "explanation_advice"
+      ],
+      "count": 8,
+      "opus_items": 171,
+      "share": 0.04678362573099415
+    }
+  ],
+  "splits": {
+    "overall": {
+      "items": 500,
+      "splits": 120,
+      "rate": 0.24
+    },
+    "by_group": {
+      "wildchat": {
+        "items": 200,
+        "splits": 45,
+        "rate": 0.225
+      },
+      "nq": {
+        "items": 33,
+        "splits": 0,
+        "rate": 0.0
+      },
+      "msmarco": {
+        "items": 33,
+        "splits": 4,
+        "rate": 0.12121212121212122
+      },
+      "orcas": {
+        "items": 34,
+        "splits": 17,
+        "rate": 0.5
+      },
+      "synthetic": {
+        "items": 200,
+        "splits": 54,
+        "rate": 0.27
+      }
+    }
+  },
+  "intended": {
+    "overall": {
+      "items": 200,
+      "intended": 143,
+      "share": 0.715
+    },
+    "by_platform": {
+      "chatgpt": {
+        "items": 50,
+        "intended": 38,
+        "share": 0.76
+      },
+      "gemini": {
+        "items": 50,
+        "intended": 30,
+        "share": 0.6
+      },
+      "claude": {
+        "items": 50,
+        "intended": 41,
+        "share": 0.82
+      },
+      "ai_mode": {
+        "items": 50,
+        "intended": 34,
+        "share": 0.68
+      }
+    },
+    "by_kind": {
+      "social_other": {
+        "items": 41,
+        "intended": 15,
+        "share": 0.36585365853658536
+      },
+      "make_change": {
+        "items": 36,
+        "intended": 29,
+        "share": 0.8055555555555556
+      },
+      "navigational": {
+        "items": 43,
+        "intended": 40,
+        "share": 0.9302325581395349
+      },
+      "fact_lookup": {
+        "items": 42,
+        "intended": 31,
+        "share": 0.7380952380952381
+      },
+      "explanation_advice": {
+        "items": 38,
+        "intended": 28,
+        "share": 0.7368421052631579
+      }
+    }
+  },
+  "sizing": {
+    "table": [
+      {
+        "cells": 1000,
+        "pass_share": 0.98,
+        "mean_width": 0.02776048333333333,
+        "needs": {
+          "4": 0.43430420087768973,
+          "2": 2.345017212,
+          "5": 1.194599736375,
+          "6": 2.0952081985714286
+        },
+        "short": [],
+        "affordable": true
+      },
+      {
+        "cells": 1260,
+        "pass_share": 1.0,
+        "mean_width": 0.024753293650793644,
+        "needs": {
+          "4": 0.547223293105889,
+          "2": 2.3927781720000003,
+          "5": 1.218930146375,
+          "6": 2.2099234671428567
+        },
+        "short": [],
+        "affordable": true
+      },
+      {
+        "cells": 1500,
+        "pass_share": 1.0,
+        "mean_width": 0.022699894444444438,
+        "needs": {
+          "4": 0.6514563013165344,
+          "2": 2.436865212,
+          "5": 1.241388986375,
+          "6": 2.3158144842857142
+        },
+        "short": [],
+        "affordable": true
+      },
+      {
+        "cells": 1760,
+        "pass_share": 1.0,
+        "mean_width": 0.020920587121212114,
+        "needs": {
+          "4": 0.7643753935447338,
+          "2": 2.484626172,
+          "5": 1.2657193963750002,
+          "6": 2.430529752857143
+        },
+        "short": [],
+        "affordable": true
+      },
+      {
+        "cells": 2000,
+        "pass_share": 1.0,
+        "mean_width": 0.01967112083333333,
+        "needs": {
+          "4": 0.8686084017553795,
+          "2": 2.528713212,
+          "5": 1.2881782363749998,
+          "6": 2.5364207700000003
+        },
+        "short": [],
+        "affordable": true
+      }
+    ],
+    "pick": 1000,
+    "why": "1,000 cells is the smallest size whose simulated gaps pass in at least 80% of runs (98%), and every line can afford it",
+    "error": null,
+    "inputs": {
+      "d": 0.099,
+      "disagreement": {
+        "deepseek": 0.074,
+        "haiku": 0.124
+      },
+      "shares": [
+        0.09,
+        0.17,
+        0.215,
+        0.2,
+        0.325
+      ],
+      "tokens_per_cell": {
+        "input": 457.33182332955835,
+        "output": 835.0492638731597
+      },
+      "accepted_cells": 1766,
+      "cost_per_cell": 0.00034744336070215175,
+      "other_messages": 47063,
+      "dev_messages": 7964,
+      "test_dev_messages": 14995,
+      "split_rate": 0.24
+    }
+  },
+  "wildchat_rule": {
+    "messages": 5000,
+    "shares": [
+      0.075,
+      0.53,
+      0.005,
+      0.13,
+      0.26
+    ],
+    "d": 0.099,
+    "pass_share": 1.0,
+    "mean_width": 0.008335839999999997
+  },
+  "costs": {
+    "measured": {
+      "deepseek": {
+        "messages": 500,
+        "spent": 0.0183696,
+        "per_message": 3.67392e-05
+      },
+      "haiku": {
+        "messages": 500,
+        "spent": 0.009357850000000001,
+        "per_message": 1.87157e-05
+      },
+      "sonnet": {
+        "messages": 350,
+        "spent": 0.128687,
+        "per_message": 0.00036767714285714285
+      },
+      "opus": {
+        "messages": 500,
+        "spent": 0.40249,
+        "per_message": 0.0008049800000000001
+      }
+    },
+    "at_full_size": {
+      "cells": 1000,
+      "messages": 51063,
+      "test_and_dev_messages": 18995,
+      "lines": {
+        "2": {
+          "projected": 1.8760137696,
+          "left": 9.9816304
+        },
+        "5": {
+          "projected": 0.9556797891000001,
+          "left": 5
+        },
+        "6": {
+          "every_split": 4.505927506971428,
+          "test_and_dev_splits": 1.6761665588571428,
+          "left": 10
+        }
+      }
+    }
+  }
+}

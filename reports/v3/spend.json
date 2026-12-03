@@ -11,15 +11,15 @@
       "account": "deepseek",
       "job": "first vote on every message",
       "cap": 10,
-      "spent": 0,
-      "left": 10
+      "spent": 0.01837,
+      "left": 9.98163
     },
     "3": {
       "account": "anthropic",
       "job": "pilot, 300 messages, three models",
       "cap": 5,
-      "spent": 0,
-      "left": 5
+      "spent": 0.138045,
+      "left": 4.861955
     },
     "4": {
       "account": "anthropic",
@@ -46,8 +46,8 @@
       "account": "anthropic",
       "job": "quality checks, ~500 + ~1,000 messages (Claude Opus 5.5)",
       "cap": 5,
-      "spent": 0,
-      "left": 5
+      "spent": 0.40249,
+      "left": 4.59751
     },
     "8": {
       "account": "deepseek",
@@ -58,6 +58,14 @@
     }
   },
   "jobs": {
+    "check1-opus": {
+      "line": 7,
+      "provider": "anthropic",
+      "model": "claude-opus-5-5",
+      "spent": 0.40249,
+      "held": 0,
+      "unsettled": 0
+    },
     "gen-train": {
       "line": 1,
       "provider": "deepseek",
@@ -73,11 +81,35 @@
       "spent": 0.006892,
       "held": 0,
       "unsettled": 0
+    },
+    "pilot-deepseek": {
+      "line": 2,
+      "provider": "deepseek",
+      "model": "deepseek-flash",
+      "spent": 0.01837,
+      "held": 0,
+      "unsettled": 0
+    },
+    "pilot-haiku": {
+      "line": 3,
+      "provider": "anthropic",
+      "model": "claude-haiku-5-5",
+      "spent": 0.009358,
+      "held": 0,
+      "unsettled": 0
+    },
+    "pilot-sonnet": {
+      "line": 3,
+      "provider": "anthropic",
+      "model": "claude-sonnet-5-5",
+      "spent": 0.128687,
+      "held": 0,
+      "unsettled": 0
     }
   },
   "total": {
     "cap": 50,
-    "spent": 0.989879,
-    "left": 49.010121
+    "spent": 1.548784,
+    "left": 48.451216
   }
 }
