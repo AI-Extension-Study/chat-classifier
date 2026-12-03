@@ -20,7 +20,7 @@
 - Labels: `social_other`, `make_change`, `navigational`, `fact_lookup`, `explanation_advice`, in the design's decision order, plus Commercial yes or no. Voters see each message with up to 10 turns before it (`items.render_item`). Changing or merging labels is the user's decision.
 - Test pools never feed any choice: rules after the pilot, settings, or the pick. The pilot and the first Opus check draw from the training pools only.
 - A model changes only with its version: v3 is version 3, recorded in `reports/v3/metrics.json` (`store.recorded_sha256(3)`). Evaluation runs on the exported 8-bit file. No rebalancing shift.
-- Speed (design): in Chrome with the CPU throttled 4 times, one thread, 160 tokens: at most 20 ms per message, 1 s to load, 60 MB of memory; the model file at most 30,000,000 bytes; one runtime library, onnxruntime-web.
+- Speed (design): in Chrome with the CPU throttled 4 times, one thread, 160 tokens: at most 20 ms per message, 1 s to load, 60 MB of memory; the model file at most 30,000,000 bytes; one runtime library, onnxruntime-web (per message 120 ms since 2026-12-03, the user's decision after the pick; see the design).
 - The bar: (1) the chosen model's main-label kappa with Opus on the test check set is at least the voted labels' kappa with Opus, less 0.05; (2) on WildChat's test pool, the 90% interval of each main label's share error lies within ±3 points. Platform gaps and the Commercial flag are reported, not gated.
 - New dependencies only through Task 0, with the user's yes; never into `base`.
 - Tests never touch the network: fake API clients, local files, monkeypatched downloads. Data stays out of git except `data/MANIFEST.json`; a frozen pool is never rewritten.

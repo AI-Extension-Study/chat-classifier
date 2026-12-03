@@ -48,7 +48,7 @@ from chatcls.v3.inputs import MAX_TOKENS
 from chatcls.v3.labels import COMMERCIAL, MAIN_LABELS
 from chatcls.v3.model_file import INPUTS, ModelFile, read_model
 
-BUDGET = {"per_message_ms": 20.0, "load_ms": 1000.0, "memory_bytes": 60_000_000}
+BUDGET = {"per_message_ms": 120.0, "load_ms": 1000.0, "memory_bytes": 60_000_000}
 RUNS = 200
 WARMUP = 20
 THROTTLE = 4

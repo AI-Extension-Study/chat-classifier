@@ -182,7 +182,7 @@ def race(graphs) -> dict[str, Path]:
                   "bytes": model.size, "dev": {"n": 100, "kappa_main": kappas[letter]},
                   "dev_labels_sha256": DEV_LABELS, "graph_optimization": "basic"}
         path.with_suffix(".json").write_text(json.dumps(record), encoding="utf-8")
-        results[letter] = bench_result(model, median=25.0 if letter == "C" else 5.0,
+        results[letter] = bench_result(model, median=125.0 if letter == "C" else 5.0,
                                        matching=49 if letter == "B" else 50)
     bench.write(results)
     pick.write(pick.pick(pick.load(), DEV_LABELS))
@@ -641,7 +641,8 @@ def test_the_report_records_the_model_sha256_for_version_3(graphs, shared):
     # The bench numbers with each candidate's runtime agreement beside them, the pick and why, and the spend.
     assert "| A | 5.00 | 5.25 | 6.00 | 400 | 20,000,000 | yes | 50 of 50 | 2e-07 |" in report
     assert "| B | 5.00 | 5.25 | 6.00 | 400 | 20,000,000 | yes | 49 of 50 | 2e-07 |" in report
-    assert "Dropped: B (browser labels differ from the evaluated ones); C (median 25.00 ms per message" in report
+    assert ("Dropped: B (browser labels differ from the evaluated ones); C (median 125.00 ms per message, over the "
+            "120 ms budget)." in report)
     assert "| all lines |  |  | $50.00 |" in report
     # The same file scored and written again: the same three files, byte for byte.
     again = evaluate.evaluate(paths["A"], n_boot=100)
