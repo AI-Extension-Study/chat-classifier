@@ -202,7 +202,7 @@ DeepSeek jobs do not run in DeepSeek's peak hours unless given `--peak-ok`. `v3-
 
 ## v3 test site
 
-A page where the team types a message, or a short chat, and sees how v3's pick, candidate B, labels it: the main label, each label's probability and the Commercial flag, beside a legend of every label. It labels with the code v3's evaluation ran, and the server refuses to start unless `model/v3-candidate-B.bin` is the file v3's record names (`reports/v3/metrics.json`). Nothing typed is kept: the text is labelled and dropped, and no request body is logged or stored. Participants' chats must not be pasted. Design: `docs/superpowers/specs/2026-12-03-v3-test-site-design.md`.
+A page where the team types a message and sees how v3's pick, candidate B, labels it. The page is only a text box, a Classify button (Ctrl or Cmd+Enter also sends) and the labels: each main label's probability, highest first with the top one highlighted, then the Commercial flag's probability of yes. A short chat works too, each turn on its own line after `user:` or `assistant:`, with the user's turn last. It labels with the code v3's evaluation ran, and the server refuses to start unless `model/v3-candidate-B.bin` is the file v3's record names (`reports/v3/metrics.json`). Nothing typed is kept: the text is labelled and dropped, and no request body is logged or stored. Participants' chats must not be pasted. Design: `docs/superpowers/specs/2026-12-03-v3-test-site-design.md`.
 
 To run it locally, from the repo root:
 

@@ -1,8 +1,10 @@
 """v3's test site app (chatcls/v3/site_app.py): the page, POST /label and the start.
 
 The app runs in FastAPI's TestClient, started on test_v3_site.py's toy model file through site.MODEL_PATH, which the app
-reads at start, with v3's record faked in conftest.py's reports folder. The page's legend is checked against the v3
-design's labels section, and its status note and footer against v3's committed record, which these tests only read."""
+reads at start, with v3's record faked in conftest.py's reports folder. The page holds only the text box, the Classify
+button and the labels (user, 2026-12-03): its label names are checked against the v3 design's labels section, and the
+earlier page's notes, legend and footer, taken from that section and from v3's committed record, are checked gone.
+These tests only read the design and the record."""
 
 import json
 import os
@@ -25,8 +27,13 @@ from chatcls.v3.labels import MAIN_LABELS
 # toy and toy_onnx are test_v3_site.py's fixtures: imported here, pytest finds them for this module too.
 from test_v3_site import BROKEN_CHARACTER, CHAT, EMPTY, LAST, MESSAGE, sha256_of, toy, toy_onnx, write_record
 
-TITLE = "v3 chat classifier: test page"
-PRIVACY = "Don't paste participants' chats. Your text is sent to the server to be labelled and is not kept."
+TITLE = "Chat classifier"
+# The page's one line of guidance. "participant" is the study's privacy safeguard: no participant's chat goes in.
+PLACEHOLDER = "Type a message to classify… (no participant chats please)"
+# Every word on the page, in page order: the button's two states (the second only while a request waits), the line
+# shown when one waits over about 3 seconds, and the rows' names. Errors and percentages come from the script.
+WORDS = [TITLE, "Classify", "Thinking…", "Waking up the server… (up to a minute)", "Social / other", "Make / change",
+         "Navigational", "Fact lookup", "Explanation / advice", "Commercial"]
 TOO_LARGE = "The request is over 200,000 bytes; a chat to label has at most 20,000 characters."
 NOT_A_CHAT = 'Send the chat as JSON: {"text": "..."}.'
 MAX_BODY = 200_000
@@ -70,7 +77,7 @@ class _Element:
 class _Page(HTMLParser):
     def __init__(self):
         super().__init__(convert_charrefs=True)
-        self.elements, self.open = [], []
+        self.elements, self.open, self.words = [], [], []
 
     def handle_starttag(self, tag, attrs):
         element = _Element(tag, dict(attrs))
@@ -88,6 +95,8 @@ class _Page(HTMLParser):
         if not any(element.tag in ("script", "style") for element in self.open):
             for element in self.open:
                 element.chunks.append(data)
+            if any(element.tag == "body" for element in self.open) and data.split():
+                self.words.append(" ".join(data.split()))
 
 
 def parse(page: str) -> list[_Element]:
@@ -96,6 +105,15 @@ def parse(page: str) -> list[_Element]:
     parser.feed(page)
     parser.close()
     return parser.elements
+
+
+def words(page: str) -> list[str]:
+    """Each run of text in the page's body, in page order, script and style left out, each run of blank space one
+    space."""
+    parser = _Page()
+    parser.feed(page)
+    parser.close()
+    return parser.words
 
 
 def one(elements):
@@ -116,7 +134,7 @@ def design_labels():
     return rules, commercial, first_rule
 
 
-def test_the_page_is_served_with_both_notes(served):
+def test_the_page_is_the_text_box_the_button_and_the_labels(served):
     client, _ = served
     page = client.get("/")
     assert page.status_code == 200
@@ -127,20 +145,54 @@ def test_the_page_is_served_with_both_notes(served):
     assert page.headers["x-robots-tag"] == "noindex"
     robots = [element.attrs for element in elements if element.tag == "meta" and element.attrs.get("name") == "robots"]
     assert robots == [{"name": "robots", "content": "noindex"}]
-    notes = [element.text for element in elements if element.attrs.get("role") == "note"]
-    assert len(notes) == 2 and notes[0] == PRIVACY
-    # The status note says what v3's record says: rule 1 fails, at the record's numbers, and rule 2 holds.
+    # One text box, whose placeholder is the only guidance, and one button.
+    assert [element.tag for element in elements if element.tag in ("input", "select", "textarea", "button", "a")] == [
+        "textarea", "button"]
+    box = one(element for element in elements if element.tag == "textarea")
+    assert (box.attrs["id"], box.attrs["placeholder"]) == ("chat", PLACEHOLDER)
+    button = one(element for element in elements if element.tag == "button")
+    assert (button.attrs["id"], button.attrs["type"], button.text) == ("classify", "submit", "Classify Thinking…")
+    # A row per main label in decision order, each named as the v3 design's labels section names it, then the flag's.
+    rules, _, _ = design_labels()
+    names = [name for _, _, name, _ in rules] + ["Commercial"]
+    rows = [(element.attrs["data-code"], element.text) for element in elements if "data-code" in element.attrs]
+    assert rows == list(zip([*MAIN_LABELS, "commercial"], names, strict=True))
+    # And no other words.
+    assert words(page.text) == WORDS
+
+
+def test_the_page_has_no_emoji(served):
+    # The user, 2026-12-03: "by fun i did not mean emojis. pls no emojis." Checked over the whole page, script and
+    # style included, so that no error line or comment brings one back: the emoji blocks from U+1F000 up, the
+    # pictographs and dingbats (U+2600 to U+27BF), the stars and arrows (U+2B00 to U+2BFF), and the selector that turns
+    # a character into an emoji (U+FE0F).
+    client, _ = served
+    page = client.get("/").text
+    found = sorted({f"U+{ord(c):04X}" for c in page if ord(c) >= 0x1F000 or 0x2600 <= ord(c) <= 0x27BF
+                    or 0x2B00 <= ord(c) <= 0x2BFF or ord(c) == 0xFE0F})
+    assert found == []
+
+
+def test_the_notes_the_legend_and_the_footer_are_gone(served):
+    client, _ = served
+    page = client.get("/").text
+    body = one(element for element in parse(page) if element.tag == "body").text
+    rules, (yes, yes_examples, no, no_examples), first_rule = design_labels()
     record = json.loads(RECORD.read_text(encoding="utf-8"))
-    rule1, rule2 = record["rules"]
-    assert (rule1["rule"], rule1["holds"], rule2["rule"], rule2["holds"]) == (
-        "opus_kappa", False, "real_share_error", True)
-    for part in ("rule 1", "Opus", f"{rule1['model_kappa']:.3f}", f"{rule1['needs']:.3f}", "single label is rough",
-                 "rule 2", "label shares", "reports/v3/report.md"):
-        assert part in notes[1], part
-    # The footer names the model the start checks for: candidate B, and the first 12 characters of its sha256.
-    footer = one(element for element in elements if element.tag == "footer").text
-    assert record["model"]["candidate"] == "B" and "candidate B" in footer
-    assert record["model"]["sha256"][:12] in footer
+    rule1 = record["rules"][0]
+    gone = [
+        # The privacy note (now the placeholder's few words) and the v3 status note, with the record's numbers.
+        "Don't paste participants' chats", "is not kept", "failed its bar", f"{rule1['model_kappa']:.3f}",
+        f"{rule1['needs']:.3f}", "single label is rough", "label shares", "reports/v3/report.md",
+        # The lead, the chat format's hint and the busy hint.
+        "how classifier v3 labels it", "start each turn on a new line", "160 tokens", "after a quiet spell",
+        # The legend: its opening, each rule's definition and examples, and the Commercial flag's.
+        "one main label and a yes or no Commercial flag", first_rule,
+        *(part for _, definition, _, examples in rules for part in (definition, examples)),
+        yes, yes_examples, no, no_examples,
+        # The result card's headings, and the footer, which named the model.
+        "Each label's probability", "Not labelled", "BERT-Mini", "candidate B", record["model"]["sha256"][:12]]
+    assert [part for part in gone if part in page or part in body] == []
 
 
 def test_the_page_loads_nothing_from_other_sites(served):
@@ -165,27 +217,6 @@ def test_the_page_loads_nothing_from_other_sites(served):
         assert client.get(path).status_code == 404, path
 
 
-def test_the_legend_is_the_designs(served):
-    client, _ = served
-    rules, (yes, yes_examples, no, no_examples), first_rule = design_labels()
-    assert [(number, name) for number, _, name, _ in rules] == [
-        ("1", "Social / other"), ("2", "Make / change"), ("3", "Navigational"), ("4", "Fact lookup"),
-        ("5", "Explanation / advice")]
-    elements = parse(client.get("/").text)
-    entries = [element for element in elements if "data-code" in element.attrs]
-    # The five main labels in decision order, then the Commercial flag.
-    assert [entry.attrs["data-code"] for entry in entries] == [*MAIN_LABELS, "commercial"]
-    for (number, definition, name, examples), code, entry in zip(rules, MAIN_LABELS, entries[:5], strict=True):
-        assert entry.text.startswith(f"{number} {name} {code} "), entry.text
-        assert definition in entry.text, (definition, entry.text)
-        assert examples in entry.text, (examples, entry.text)
-    flag = entries[5].text
-    assert flag.startswith("Commercial commercial "), flag
-    for part in (yes, yes_examples, no, no_examples):
-        assert part in flag, (part, flag)
-    assert first_rule in one(element for element in elements if element.tag == "body").text
-
-
 NODE = shutil.which("node")
 
 
@@ -194,9 +225,11 @@ NODE = shutil.which("node")
                            "train/bench/package.json (npm install in train/bench first)")
 def test_the_page_works_in_a_browser(served, tmp_path):
     """tests/site_browser_check.mjs, in the installed Chrome, on the page as GET / serves it, under its
-    Content-Security-Policy, with each POST /label answered by the script: Ctrl+Enter, the answer as one card, only
-    the busy state while a request waits, a network failure told apart from an answer that cannot be shown, the
-    server's refusals, the page's own length limit, and no page error."""
+    Content-Security-Policy, with each POST /label answered by the script: only the title and the button before an
+    answer; Ctrl or Cmd+Enter; the answer as one row per label, highest first, the top one highlighted, the bars at
+    their probabilities, then the Commercial row; only the busy state while a request waits, and the waking line after
+    about 3 seconds; one short line for each error; the page's own refusals; a phone's width; no animation under
+    reduced motion; and no page error."""
     client, _ = served
     page = client.get("/")
     (tmp_path / "page.html").write_bytes(page.content)

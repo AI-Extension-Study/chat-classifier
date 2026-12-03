@@ -9,6 +9,8 @@
 - A legend of the five main labels in decision order and the Commercial flag, with the v3 design's definitions and examples.
 - The page says plainly that v3 failed its bar on rule 1 (per-message agreement with Opus), so a single label is rough, while label shares over many messages held (rule 2); and that participants' chats must not be pasted, since the text goes to the server to be labelled and is not kept.
 
+Changed (user, 2026-12-03, after seeing it deployed): the page shows only the text box, the Classify button and the labels with their probabilities, sorted, with the Commercial flag; the notes and the legend are gone, the privacy line lives in the text box's placeholder, and the look is lighter. No emojis anywhere on the page (user, the same day).
+
 ## Approaches
 
 - **A Python service (approved for the earlier test site, 2026-12-02; kept).** Labels come from `chatcls.v3.model_file`, the code the evaluation ran, so the site shows what was measured.
