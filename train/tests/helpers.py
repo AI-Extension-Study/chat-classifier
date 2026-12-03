@@ -46,6 +46,20 @@ def write_base(folder, model=None, tensors=None) -> None:
     toy_tokenizer(model).save(str(folder / "tokenizer.json"))
     save_file({"embeddings": VECTORS} if tensors is None else tensors, str(folder / "model.safetensors"))
 
+
+def toy_bert(seed: int = 20261204):
+    """The toy transformer for v3's candidates B and C: a BERT of 2 layers and hidden size 32 over the 12 toy tokens,
+    its weights drawn from seed without touching torch's global generator. Nothing is downloaded. torch and
+    transformers are imported here, so that the modules that never build one do not wait for them."""
+    import torch
+    from transformers import BertConfig, BertModel
+
+    config = BertConfig(vocab_size=len(TOKENS), hidden_size=32, num_hidden_layers=2, num_attention_heads=2,
+                        intermediate_size=64, max_position_embeddings=512, pad_token_id=VOCAB["[PAD]"])
+    with torch.random.fork_rng(devices=[]):
+        torch.manual_seed(seed)
+        return BertModel(config, add_pooling_layer=False)
+
 # The two cells of taxonomy/generate-batch-smoke-test.txt. c0002's purpose is the taxonomy value
 # non_work, which the paste shows as "personal".
 SMOKE_CELLS = [
@@ -142,3 +156,10 @@ def v3_synthetic(cell: str, platform: str, main: str = "fact_lookup", commercial
     """A synthetic chat: cell's version for platform, written for main and commercial."""
     return Item(f"syn-{cell}-{platform}", "synthetic", platform, (Turn("user", text or f"a chat for {cell} on {platform}"),),
                 intended={"main": main, "commercial": commercial}, meta={"generator": "deepseek-flash"})
+
+
+def v3_chat(*texts: str) -> Item:
+    """A chat for v3's model input, its turns texts, oldest first: user and assistant by turns, ending on a user
+    turn, the message classified."""
+    roles = ["user" if (len(texts) - 1 - k) % 2 == 0 else "assistant" for k in range(len(texts))]
+    return Item("chat", "wildchat", "chatgpt", tuple(map(Turn, roles, texts)))
