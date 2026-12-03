@@ -1,21 +1,22 @@
-"""v3's commands for ./bin/paste, which chatcls/cli.py registers: so far v3-spend, v3-pools, v3-cells and v3-gen;
-later tasks add the rest."""
+"""v3's commands for ./bin/paste, which chatcls/cli.py registers: so far v3-spend, v3-pools, v3-cells, v3-gen, v3-pilot,
+v3-check, v3-vote, v3-pilot-report and v3-status; later tasks add the rest."""
 
 import argparse
 import importlib.metadata
 import json
+import math
 import platform
 from collections import Counter
 from pathlib import Path
-from typing import Callable, Iterable, Iterator
+from typing import Callable, Iterable, Iterator, Sequence
 
-from chatcls import store, wildchat
+from chatcls import api_run, store, wildchat
 from chatcls.items import Item
 from chatcls.taxonomy import PLATFORMS, REPO_ROOT
-from chatcls.v3 import anthropic_run, budget, gen, jobs, pools, search
+from chatcls.v3 import anthropic_run, budget, gen, jobs, pilot, pools, samples, search, votes
 from chatcls.v3 import cells as v3_cells
 from chatcls.v3 import wildchat as v3_wildchat
-from chatcls.v3.labels import MAIN_LABELS
+from chatcls.v3.labels import JUDGE, MAIN_LABELS, VOTERS, consensus
 
 # What v3's commands print as one line with exit code 1, like the paste loop's (chatcls.cli.LOOP_ERRORS).
 ERRORS = (budget.LineBusy, budget.OverBudget, jobs.PeakHours, anthropic_run.ApiError, anthropic_run.IncompleteBatch,
@@ -50,7 +51,35 @@ def add_commands(commands) -> dict[str, Callable[[argparse.Namespace], None]]:
                                                             "results, refused while a paste is unfinished")
     gen_.add_argument("--partial", action="store_true", help="with --freeze: freeze although pastes are unfinished; their "
                                                              "cells never join the pool")
-    return {"v3-spend": _spend, "v3-pools": _pools, "v3-cells": _cells, "v3-gen": _gen}
+    peak_ok = "let a DeepSeek job run at DeepSeek's peak hours, when its prices are twice the off-peak ones"
+    pilot_ = commands.add_parser("v3-pilot", help="send a voter's pilot job: deepseek (line 2, from round 2 line 8) and "
+                                                  "haiku (line 3) label the check-1 set, 500 messages of the training "
+                                                  "pools; sonnet (line 3) the pilot set and the check-1 messages where "
+                                                  "the two split")
+    pilot_.add_argument("--voter", choices=VOTERS, required=True)
+    pilot_.add_argument("--budget", type=float, required=True, help="the most this run may spend, in dollars")
+    pilot_.add_argument("--round", type=int, default=1, help="the pilot's round (default 1); 2 and up are reruns after "
+                                                             "a rule is sharpened, as pilot<K>-<voter>")
+    pilot_.add_argument("--peak-ok", action="store_true", help=peak_ok)
+    check_ = commands.add_parser("v3-check", help="send Claude Opus 5.5's check on line 7: set 1 is the check-1 set from "
+                                                  f"the training pools, at most ${votes.CHECK1_CAP:.2f} over all its "
+                                                  "rounds; set 2 is 1,000 messages of the test pools")
+    check_.add_argument("--set", type=int, choices=votes.CHECK_SETS, required=True, dest="set_no")
+    check_.add_argument("--budget", type=float, required=True, help="the most this run may spend, in dollars")
+    check_.add_argument("--round", type=int, default=1, help="the check's round (default 1), as check<set>r<K>-opus")
+    vote_ = commands.add_parser("v3-vote", help="send a voter's full vote: deepseek (line 2) and haiku (line 5) on every "
+                                                "message of the six pools, test first, then dev, then train; sonnet "
+                                                "(line 6) on the messages where the two split or a vote is missing")
+    vote_.add_argument("--voter", choices=VOTERS, required=True)
+    vote_.add_argument("--budget", type=float, required=True, help="the most this run may spend, in dollars")
+    vote_.add_argument("--peak-ok", action="store_true", help=peak_ok)
+    report = commands.add_parser("v3-pilot-report", help="write reports/v3/pilot.md and pilot.json from a round's pilot "
+                                                          "and check-1 jobs, with the proposed synthetic test size")
+    report.add_argument("--round", type=int, default=1, help="the pilot's round (default 1)")
+    commands.add_parser("v3-status", help="per pool: messages, each voter's votes, splits, decided and unresolved "
+                                          "messages, and what each voter refused, left out or has not been sent")
+    return {"v3-spend": _spend, "v3-pools": _pools, "v3-cells": _cells, "v3-gen": _gen, "v3-pilot": _pilot,
+            "v3-check": _check, "v3-vote": _vote, "v3-pilot-report": _pilot_report, "v3-status": _status}
 
 
 def spend_record() -> dict:
@@ -277,3 +306,154 @@ def _gen(args: argparse.Namespace) -> None:
 def _line_status(line: int) -> str:
     cap, spent = budget.LINES[line]["cap"], budget.line_spent(line)
     return f"Line {line} ({budget.LINES[line]['job']}): cap ${cap:.2f}, spent ${spent:.4f}, left ${cap - spent:.4f}."
+
+
+# The label jobs: the pilot, Opus's checks and the full vote
+
+def _budget(asked: float) -> float:
+    """--budget, checked before anything is made."""
+    if not math.isfinite(asked) or asked < 0:
+        raise ValueError(f"--budget {asked!r}: give the most this run may spend, in dollars, from 0 up")
+    return asked
+
+
+def _pilot(args: argparse.Namespace) -> None:
+    """Make the voter's pilot job for the round if it is not there yet, and send it. Sonnet's is made from the round's
+    deepseek and haiku pilot votes, so only once both of those jobs are done."""
+    voter, round_no = args.voter, args.round
+    name = votes.pilot_job(voter, round_no)
+    _budget(args.budget)
+    if voter == "sonnet":
+        again = f" --round {round_no}" if round_no > 1 else ""
+        _require_done({votes.pilot_job(other, round_no): f"./bin/paste v3-pilot --voter {other}{again} --budget USD"
+                       for other in VOTERS[:2]})
+    votes.make_job(name, pilot.job_items(voter, round_no), voter=voter, line=votes.pilot_line(voter, round_no))
+    _send(name, args.budget, peak_ok=args.peak_ok)
+
+
+def _check(args: argparse.Namespace) -> None:
+    """Make Opus's check job for the set and round if it is not there yet, and send it. Check 1 spends at most
+    votes.CHECK1_CAP over all its rounds, so check 2 keeps the rest of line 7."""
+    name = votes.check_job(args.set_no, args.round)
+    allowed = _budget(args.budget)
+    items = samples.check1_items() if args.set_no == 1 else samples.check2_items()
+    votes.make_job(name, items, voter=JUDGE, line=votes.CHECK_LINE)
+    if args.set_no == 1:
+        spent = sum(jobs.job_spent(job) for job in votes.check_jobs(1))
+        allowed = max(0.0, min(allowed, votes.CHECK1_CAP - spent))
+        print(f"Check 1 spends at most ${votes.CHECK1_CAP:.2f} of line {votes.CHECK_LINE} over all its rounds, so check 2 "
+              f"keeps the rest; it has spent ${spent:.4f}, so this run may spend ${allowed:.4f}.")
+    _send(name, allowed)
+
+
+def _vote(args: argparse.Namespace) -> None:
+    """Make the voter's vote job if it is not there yet, and send it: deepseek and haiku over every message of the six
+    pools, the same pastes; sonnet over decider_items, so only once both of their jobs are done."""
+    voter = args.voter
+    name = votes.VOTE_JOBS[voter]
+    _budget(args.budget)
+    if voter == "sonnet":
+        _require_done({votes.VOTE_JOBS[other]: f"./bin/paste v3-vote --voter {other} --budget USD" for other in VOTERS[:2]})
+    items = pools.read([*pools.TEST_POOLS, *pools.TRAIN_POOLS])
+    if voter == "sonnet":
+        items = votes.decider_items(items)
+        if not items:
+            print("No message needs the decider: deepseek and haiku agree on every one, and none lacks a vote.")
+            return
+    votes.make_job(name, items, voter=voter, line=votes.VOTE_LINES[voter])
+    _send(name, args.budget, peak_ok=args.peak_ok)
+
+
+def _require_done(needed: dict[str, str]) -> None:
+    """Refuse, before anything is made, while one of the voters' jobs a decider job is made from is not made or not
+    finished: the decider's job is made once, so one made early would leave out splits still to come. needed maps each
+    job to the command that runs it."""
+    made = set(jobs.job_names())
+    for name, command in needed.items():
+        if name not in made:
+            raise ValueError(f"job {name} is not made yet, and the decider's job is made from its votes: run {command} "
+                             "first")
+        left = votes.unfinished(name)
+        if left:
+            raise ValueError(f"job {name} has {len(left):,} pastes not finished ({gen._some(left)}), and the decider's "
+                             f"job is made once, from its votes: finish it with {command}")
+
+
+def _send(name: str, budget_: float, peak_ok: bool = False) -> None:
+    """Run the job within budget_ on its line, printing the line's cap, spent and left before and after, and this run's
+    spend; then collect its votes."""
+    job = jobs.read_job(name)
+    line = job["line"]
+    print(_line_status(line))
+    result = jobs.run_job(name, budget_, votes.check, peak_ok=peak_ok)
+    print(f"{name}: this run spent ${result['cost']:.4f}; of the job's {len(job['pastes']):,} pastes, "
+          f"{len(result['unfinished']):,} are still to send and {len(result['failed']):,} finished with no try that "
+          "passed.")
+    print(_line_status(line))
+    found = votes.collect(name)
+    asked = sum(len(paste["item_ids"]) for paste in job["pastes"])
+    folder = jobs.jobs_root() / name
+    shown = folder.relative_to(REPO_ROOT) if folder.is_relative_to(REPO_ROOT) else folder
+    print(f"Collected from each paste's best try: {len(found):,} votes on the job's {asked:,} messages, in "
+          f"{shown}/results.jsonl; the replies are {shown}/<paste>.<try>.txt.")
+
+
+def _pilot_report(args: argparse.Namespace) -> None:
+    result = pilot.compare(args.round)
+    path = pilot.write(result, store.reports_dir() / "v3")
+    shown = path.relative_to(REPO_ROOT) if path.is_relative_to(REPO_ROOT) else path
+    print(f"Wrote {shown} and {shown.with_suffix('.json').name}; proposed synthetic test size: "
+          f"{result['sizing']['pick']:,} cells.")
+
+
+def _status(args: argparse.Namespace) -> None:
+    """Per pool, and per training pool's dev part: messages, each voter's votes, splits, decided and unresolved
+    messages, what each voter's finished pastes left without a vote, and what is not sent yet."""
+    made = set(jobs.job_names())
+    names = {voter: votes.VOTE_JOBS[voter] for voter in VOTERS if votes.VOTE_JOBS[voter] in made}
+    by_item = votes.votes_of(list(names.values()))
+    finished = {voter: _finished_items(name) for voter, name in names.items()}
+    read = f"Votes in {', '.join(names.values())}." if names else "No vote job is made yet."
+    print(f"{read} A split: deepseek and haiku differ on the main label or the flag. Decided: the message has a voted "
+          "main label and flag. Refused or missing: a voter's finished paste gave the message no vote. Not sent yet: its "
+          "paste is still to send.")
+    for name in (*pools.TEST_POOLS, *pools.TRAIN_POOLS):
+        items = pools.read([name], missing_ok=True)
+        if not items:
+            print(f"{name}: not made yet.")
+            continue
+        print(f"{name}: {_counts(items, by_item, finished)}")
+        if name in pools.TRAIN_POOLS:
+            print(f"  of which dev: {_counts([item for item in items if pools.is_dev(item)], by_item, finished)}")
+
+
+def _finished_items(name: str) -> dict[str, bool]:
+    """Each message of the job, and whether its paste is finished."""
+    job = jobs.read_job(name)
+    log = api_run.read_log(jobs.jobs_root() / name / "log.jsonl")
+    return {item_id: api_run.finished(log.get(paste["id"], [])) for paste in job["pastes"] for item_id in paste["item_ids"]}
+
+
+def _counts(items: Sequence[Item], by_item: dict, finished: dict[str, dict[str, bool]]) -> str:
+    voted, missing, unsent = Counter(), Counter(), Counter()
+    splits = decided = 0
+    for item in items:
+        found = {vote.voter: vote for vote in by_item.get(item.item_id, [])}
+        for voter in VOTERS:
+            done = finished.get(voter, {}).get(item.item_id)        # None: the voter's job does not hold the message
+            voted[voter] += voter in found
+            missing[voter] += done is True and voter not in found
+            unsent[voter] += done is False
+        first, second = found.get("deepseek"), found.get("haiku")
+        splits += (first is not None and second is not None
+                   and (first.main, first.commercial) != (second.main, second.commercial))
+        if found:
+            agreed = consensus(list(found.values()))
+            decided += agreed.main is not None and agreed.commercial is not None
+
+    def each(counts: Counter) -> str:
+        return ", ".join(f"{voter} {counts[voter]:,}" for voter in VOTERS)
+
+    return (f"{len(items):,} message{'' if len(items) == 1 else 's'}; votes {each(voted)}; splits {splits:,}; decided "
+            f"{decided:,}, unresolved {len(items) - decided:,}; refused or missing {each(missing)}; not sent yet "
+            f"{each(unsent)}.")

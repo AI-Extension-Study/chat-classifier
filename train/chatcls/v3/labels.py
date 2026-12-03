@@ -6,10 +6,12 @@ Sonnet decides where they differ. Opus labels the check sets, to score the voter
 never a vote.
 """
 
+import re
+from collections import Counter
 from dataclasses import dataclass
 from typing import Any, Sequence
 
-from chatcls.label_batches import _NUMBER, LabelReply, read_rows
+from chatcls.label_batches import _NUMBER, LabelReply, _row_number, read_rows
 
 # The design's rule order: a message gets the label of the first rule that matches.
 MAIN_LABELS = ("social_other", "make_change", "navigational", "fact_lookup", "explanation_advice")
@@ -22,6 +24,8 @@ _ROW_FORM = "n,main,commercial"
 _FIELDS = len(_ROW_FORM.split(","))
 _PAIR = VOTERS[:2]
 _DECIDER = VOTERS[2]
+# read_rows' error for a valid row whose number came before, which parse_reply replaces with its own.
+_KEPT_FIRST = re.compile(r"line [0-9]+: duplicate [0-9]+, the first row for it is kept: .*", re.S)
 
 
 @dataclass(frozen=True)
@@ -55,22 +59,40 @@ def parse_reply(text: str, expected_batch_id: str, n_items: int) -> LabelReply:
     MAIN_LABELS and commercial yes or no, each after trimming and lowercasing. Anything else is an error for
     its line, never coerced. The reply's rows hold Row.
 
-    One rule is added: a reply in which no line has three fields is in another format, and fatal. read_rows
+    Two rules are added. A reply in which no line has three fields is in another format, and fatal. read_rows
     counts every line that starts with a number and a comma in its numbering checks, so without the rule a
     reply in v1's n,work,intent,topic form would come back as an error per line and no rows. The rule never
     drops a valid row, since a valid row has three fields.
+
+    And an item number that starts two or more lines keeps none of their rows, valid or not (controller's ruling,
+    2026-12-02). read_rows keeps the first valid row of a number, so in "1,2,3,5,5" item 4's row would sit on item 5.
+    Those items get no row from the reply, as if it had left them out, so a paste's check counts them as missing and
+    sends it again; read_rows' "the first row for it is kept" errors give way to one error per such number.
     """
-    widths: list[int] = []    # the comma field count of each line read_rows hands to the row parser
+    widths: list[int] = []     # the comma field count of each line read_rows hands to the row parser
+    numbers: list[int] = []    # the item number each of those lines starts with, when it starts with one
 
     def parse_row(line: str) -> tuple[Row | None, str | None]:
         widths.append(len(line.split(",")))
+        number = _row_number(line)    # read_rows' own test of a row-shaped line
+        if number is not None:
+            numbers.append(number)
         return _parse_row(line)
 
     reply = read_rows(text, expected_batch_id, n_items, parse_row, _ROW_FORM)
     if reply.fatal is None and widths and _FIELDS not in widths:
         return LabelReply(reply.batch_id, {}, [], f"no line has the three fields of {_ROW_FORM}, so the chatbot did "
                           f"not answer in the asked format; the first error is {reply.errors[0]}", reply.ended)
-    return reply
+    lines_of = Counter(numbers)
+    twice = sorted(n for n in reply.rows if lines_of[n] > 1)
+    if reply.fatal is not None or not twice:
+        return reply
+    rows = {n: row for n, row in reply.rows.items() if n not in twice}
+    errors = [error for error in reply.errors if not error.startswith("missing: ") and not _KEPT_FIRST.fullmatch(error)]
+    errors += [f"item {n} is numbered on {lines_of[n]} lines, so none of its rows is kept: a number given twice may "
+               "carry another item's label" for n in twice]
+    errors.append("missing: " + ", ".join(str(n) for n in range(1, n_items + 1) if n not in rows))
+    return LabelReply(reply.batch_id, rows, errors, None, reply.ended)
 
 
 def _parse_row(line: str) -> tuple[Row | None, str | None]:

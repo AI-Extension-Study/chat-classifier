@@ -4,8 +4,8 @@ import pytest
 
 from chatcls import taxonomy as t
 from chatcls.items import read_items
-from chatcls.label_batches import build_label_batch
-from chatcls.v3.labels import (JUDGE, LABEL_TEMPLATE, MAIN_LABELS, VOTERS, Consensus, Row, Vote, consensus,
+from chatcls.label_batches import build_label_batch, read_rows
+from chatcls.v3.labels import (JUDGE, LABEL_TEMPLATE, MAIN_LABELS, VOTERS, Consensus, Row, Vote, _parse_row, consensus,
                                needs_decider, parse_reply)
 
 FIX = t.REPO_ROOT / "train" / "tests" / "fixtures"
@@ -82,6 +82,36 @@ def test_a_shifted_numbering_is_fatal():
     assert r.rows == {} and r.errors == [] and r.fatal.startswith("line 2 is numbered 0, but the items start at 1")
     r = parse_reply("\n".join([f"BATCH,{BATCH}", *twice, "END,6"]), BATCH, 5)
     assert r.rows == {} and r.errors == [] and r.fatal.startswith("rows run past 5 (line 7 is numbered 6)")
+
+
+def test_an_item_number_given_twice_keeps_none_of_its_rows():
+    # "1,2,3,5,5": item 4's row numbered 5, then item 5's. v1's reader keeps the first row for a number, so item 4's
+    # label would land on item 5. v3 keeps no row of a number given twice (controller's ruling, 2026-12-02): items 4
+    # and 5 get no vote from this reply, and the paste counts them as missing.
+    rows = ["1,navigational,yes", "2,fact_lookup,no", "3,make_change,no", "5,explanation_advice,yes", "5,social_other,no"]
+    text = "\n".join([f"BATCH,{BATCH}", *rows, "END,5"])
+    v1 = read_rows(text, BATCH, 5, _parse_row, "n,main,commercial")      # v1's reader is unchanged
+    assert v1.rows[5] == Row(5, "explanation_advice", True)
+    assert v1.errors == ["line 6: duplicate 5, the first row for it is kept: 5,social_other,no", "missing: 4"]
+    r = parse_reply(text, BATCH, 5)
+    assert r.fatal is None and r.ended and r.batch_id == BATCH
+    assert r.rows == {1: Row(1, "navigational", True), 2: Row(2, "fact_lookup", False), 3: Row(3, "make_change", False)}
+    assert r.errors == ["item 5 is numbered on 2 lines, so none of its rows is kept: a number given twice may carry "
+                        "another item's label", "missing: 4, 5"]
+    # The number counts on every line that starts with it, a row that is not valid included, wherever it comes.
+    for lines in (["5,explanation_advice,yes", "5,social"], ["5,social", "5,explanation_advice,yes"],
+                  ["5,explanation_advice,yes", "4,make_change,no", "5,explanation_advice,yes"]):
+        r = parse_reply("\n".join([f"BATCH,{BATCH}", *rows[:3], *lines, "END,5"]), BATCH, 5)
+        assert r.fatal is None and sorted(r.rows) == [1, 2, 3, 4][:3 + ("4,make_change,no" in lines)], lines
+        assert "item 5 is numbered on 2 lines" in r.errors[-2] and r.errors[-1].endswith("5")
+    # Three times is still none; two numbers given twice drop both; a reply with no number twice is v1's.
+    r = parse_reply("\n".join([f"BATCH,{BATCH}", "1,make_change,no", "1,make_change,no", "1,make_change,no",
+                               "2,fact_lookup,no", "2,fact_lookup,yes", rows[2], rows[4], "END,5"]), BATCH, 5)
+    assert sorted(r.rows) == [3, 5] and r.errors == [
+        "item 1 is numbered on 3 lines, so none of its rows is kept: a number given twice may carry another item's label",
+        "item 2 is numbered on 2 lines, so none of its rows is kept: a number given twice may carry another item's label",
+        "missing: 1, 2, 4"]
+    assert parse_reply(SMOKE_REPLY, BATCH, 5).errors == []
 
 
 def test_a_v1_reply_is_not_a_v3_reply():

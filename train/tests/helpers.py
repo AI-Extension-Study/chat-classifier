@@ -2,6 +2,7 @@
 and feature tests build."""
 
 import gzip
+import hashlib
 import json
 
 import numpy as np
@@ -15,6 +16,7 @@ from tokenizers.processors import TemplateProcessing
 
 from chatcls import taxonomy as t
 from chatcls.cells import Cell, Need, Person
+from chatcls.items import Item, Turn
 from chatcls.v3 import cells as v3_cells
 
 FIX = t.REPO_ROOT / "train" / "tests" / "fixtures"
@@ -116,3 +118,27 @@ def write_orcas(path, rows) -> bytes:
     path.write_bytes(data)
     return data
 
+
+
+# Made-up items of v3's pools, for the label-job, check-set and pilot tests. Each carries what pools.unit_of needs: a
+# WildChat message its user, a query one user turn on platform search, a synthetic chat its cell in its id.
+
+def v3_wildchat(k: int, user: str | None = None, text: str | None = None) -> Item:
+    """WildChat message k, id wc-h<k>-0, by user<k> unless user is given."""
+    return Item(f"wc-h{k}-0", "wildchat", "chatgpt", (Turn("user", text or f"wildchat message {k}"),),
+                meta={"hashed_ip": user or f"user{k}", "conversation_hash": f"h{k}", "country": "United States"})
+
+
+def v3_query(source: str, k: int, text: str | None = None) -> Item:
+    """Query k of a search source, with its id as v3/search.py makes them."""
+    text = text or f"{source} query {k}"
+    digest = hashlib.sha256(" ".join(text.lower().split()).encode("utf-8")).hexdigest()[:16]
+    meta = {"msmarco": {"query_type": "description"}, "orcas": {"host": f"site{k}.com"}}.get(source)
+    return Item(f"{source}-{digest}", source, "search", (Turn("user", text),), meta=meta)
+
+
+def v3_synthetic(cell: str, platform: str, main: str = "fact_lookup", commercial: bool = False,
+                 text: str | None = None) -> Item:
+    """A synthetic chat: cell's version for platform, written for main and commercial."""
+    return Item(f"syn-{cell}-{platform}", "synthetic", platform, (Turn("user", text or f"a chat for {cell} on {platform}"),),
+                intended={"main": main, "commercial": commercial}, meta={"generator": "deepseek-flash"})
