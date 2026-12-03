@@ -44,13 +44,13 @@ How the chatbots differ:
 
 Reply with a single code block and nothing outside it. Never put triple backticks inside it; write any code as plain lines. Inside the block:
 - the first line is: BATCH,{{BATCH_ID}}
-- then, for each cell in order, its four versions in this order: chatgpt, gemini, claude, ai_mode. A version is either a conversation between a start line and an end line, like this:
-<<<CHAT c0001 gemini>>>
+- then, for each cell in order, its four versions in this order: chatgpt, gemini, claude, ai_mode. CELL_ID below stands for the cell's id, copied exactly as it is written after CELL above. A version is either a conversation between a start line and an end line, like this:
+<<<CHAT CELL_ID gemini>>>
 [user]: ...
 [assistant]: ...
 [user]: ...
-<<<END c0001 gemini>>>
-  or, if you skip it, the single line: SKIP c0001 gemini
+<<<END CELL_ID gemini>>>
+  or, if you skip it, the single line: SKIP CELL_ID gemini
 - the last line is: END,<number of conversations you wrote>
 
 ==================== KINDS ====================

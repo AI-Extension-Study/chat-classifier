@@ -345,13 +345,36 @@ def test_a_gen_paste_holds_1_to_8_cells_once_each_and_pastes_them_as_written():
     assert "BATCH ID: P0007\n" in text and "BATCH,P0007\n" in text
 
 
+# The reply format's example in v1's templates, and in v3's since fix round 4 (2026-12-02): DeepSeek copied v1's
+# example id (c0001) into 103 of the 119 failed tries of the full training run, so v3's example names no id.
+V1_EXAMPLE = """- then, for each cell in order, its four versions in this order: chatgpt, gemini, claude, ai_mode. A version is either a conversation between a start line and an end line, like this:
+<<<CHAT c0001 gemini>>>
+[user]: ...
+[assistant]: ...
+[user]: ...
+<<<END c0001 gemini>>>
+  or, if you skip it, the single line: SKIP c0001 gemini
+"""
+EXAMPLE = """- then, for each cell in order, its four versions in this order: chatgpt, gemini, claude, ai_mode. CELL_ID below stands for the cell's id, copied exactly as it is written after CELL above. A version is either a conversation between a start line and an end line, like this:
+<<<CHAT CELL_ID gemini>>>
+[user]: ...
+[assistant]: ...
+[user]: ...
+<<<END CELL_ID gemini>>>
+  or, if you skip it, the single line: SKIP CELL_ID gemini
+"""
+
+
 def _v3_template(v1_text, need, last):
     """v1's template with the brief's two changes, the need block becoming need and CATEGORIES to the end becoming
-    KINDS, and fix round 2's third: last, each kind's last message, as its own paragraphs right after the need block."""
+    KINDS; fix round 2's third, last, each kind's last message, as its own paragraphs right after the need block; and
+    fix round 4's fourth, the reply format's example naming CELL_ID in place of v1's c0001."""
     lines = v1_text.split("\n")
     start = next(k for k, line in enumerate(lines) if line.startswith(("The need describes", "The need is about")))
     end = next(k for k, line in enumerate(lines) if line.startswith(("Earlier messages", "The messages before")))
     text = "\n".join(lines[:start]) + "\n" + need + "\n" + last + "\n".join(lines[end + 1:])
+    assert text.count(V1_EXAMPLE) == 1
+    text = text.replace(V1_EXAMPLE, EXAMPLE)
     return text[:text.index("==================== CATEGORIES")] + "==================== KINDS ====================\n\n" + KINDS
 
 
@@ -376,6 +399,10 @@ def test_the_two_templates_differ_but_share_reply_format_and_kinds():
     for text in (train, test):
         assert text.startswith(t.PROMPT_OPENINGS) and text.count("{{CELLS}}") == 1 and "{{BATCH_ID}}" in text
         assert "CATEGORIES" not in text and "category" not in text and "intent" not in text
+        # No example marker names an id a model could copy: the CHAT, END and SKIP examples all say CELL_ID.
+        reply_format = tail(text)[:tail(text).index("==================== KINDS")]
+        markers = re.findall(r"^(?:<<<CHAT|<<<END|  or, if you skip it, the single line: SKIP) (\S+) ", reply_format, re.M)
+        assert markers == ["CELL_ID"] * 3 and not re.search(r"\bc[0-9]{4}\b", text)
     assert gen.TEMPLATES == {"train": "v3-generate-prompt.txt", "test": "v3-generate-prompt.test.txt"}
 
 
