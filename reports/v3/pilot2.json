@@ -1,0 +1,465 @@
+{
+  "round": 2,
+  "jobs": {
+    "deepseek": "pilot2-deepseek",
+    "haiku": "pilot2-haiku",
+    "sonnet": "pilot2-sonnet",
+    "opus": "check1r2-opus"
+  },
+  "prompts": {
+    "pilot2-deepseek": "8047cb5bb71c601ac3bf76fa83d612d2e05ebdd2c10cabf35f77435eec4d8b02",
+    "pilot2-haiku": "8047cb5bb71c601ac3bf76fa83d612d2e05ebdd2c10cabf35f77435eec4d8b02",
+    "pilot2-sonnet": "8047cb5bb71c601ac3bf76fa83d612d2e05ebdd2c10cabf35f77435eec4d8b02",
+    "check1r2-opus": "8047cb5bb71c601ac3bf76fa83d612d2e05ebdd2c10cabf35f77435eec4d8b02"
+  },
+  "messages": {
+    "check1": 500,
+    "pilot": 300,
+    "by_stratum": {
+      "wildchat": 200,
+      "nq": 33,
+      "msmarco": 33,
+      "orcas": 34,
+      "synthetic-chatgpt": 50,
+      "synthetic-gemini": 50,
+      "synthetic-claude": 50,
+      "synthetic-ai_mode": 50
+    }
+  },
+  "labelled": {
+    "deepseek": {
+      "asked": 500,
+      "labelled": 500
+    },
+    "haiku": {
+      "asked": 500,
+      "labelled": 500
+    },
+    "sonnet": {
+      "asked": 349,
+      "labelled": 349
+    },
+    "opus": {
+      "asked": 500,
+      "labelled": 460
+    }
+  },
+  "between_voters": {
+    "deepseek-haiku": {
+      "main": {
+        "n": 300,
+        "kappa": 0.797505502567865,
+        "agreement": 0.8466666666666667
+      },
+      "commercial": {
+        "n": 300,
+        "kappa": 0.5912447257383966,
+        "agreement": 0.8966666666666666
+      }
+    },
+    "deepseek-sonnet": {
+      "main": {
+        "n": 300,
+        "kappa": 0.7514245842539831,
+        "agreement": 0.81
+      },
+      "commercial": {
+        "n": 300,
+        "kappa": 0.6818798778418731,
+        "agreement": 0.9166666666666666
+      }
+    },
+    "haiku-sonnet": {
+      "main": {
+        "n": 300,
+        "kappa": 0.7577121100679272,
+        "agreement": 0.8133333333333334
+      },
+      "commercial": {
+        "n": 300,
+        "kappa": 0.6805111821086262,
+        "agreement": 0.92
+      }
+    }
+  },
+  "against_opus": {
+    "deepseek": {
+      "main": {
+        "n": 460,
+        "kappa": 0.7757814331725015,
+        "agreement": 0.8282608695652174
+      },
+      "commercial": {
+        "n": 460,
+        "kappa": 0.7240200712675442,
+        "agreement": 0.9282608695652174
+      }
+    },
+    "haiku": {
+      "main": {
+        "n": 460,
+        "kappa": 0.7363051906825369,
+        "agreement": 0.7978260869565217
+      },
+      "commercial": {
+        "n": 460,
+        "kappa": 0.6532578320341227,
+        "agreement": 0.9108695652173913
+      }
+    },
+    "sonnet": {
+      "main": {
+        "n": 325,
+        "kappa": 0.8571114530666081,
+        "agreement": 0.8892307692307693
+      },
+      "commercial": {
+        "n": 325,
+        "kappa": 0.768839966130398,
+        "agreement": 0.9353846153846154
+      }
+    },
+    "voted": {
+      "main": {
+        "n": 460,
+        "kappa": 0.8358244774135586,
+        "agreement": 0.8739130434782608
+      },
+      "commercial": {
+        "n": 460,
+        "kappa": 0.7909242964148062,
+        "agreement": 0.9456521739130435
+      }
+    }
+  },
+  "confusion": {
+    "rows": "opus",
+    "columns": "voted",
+    "labels": [
+      "social_other",
+      "make_change",
+      "navigational",
+      "fact_lookup",
+      "explanation_advice"
+    ],
+    "matrix": [
+      [
+        33,
+        2,
+        3,
+        2,
+        11
+      ],
+      [
+        0,
+        118,
+        1,
+        2,
+        4
+      ],
+      [
+        2,
+        0,
+        42,
+        0,
+        1
+      ],
+      [
+        0,
+        1,
+        4,
+        105,
+        5
+      ],
+      [
+        1,
+        8,
+        6,
+        5,
+        104
+      ]
+    ]
+  },
+  "most_confused": [
+    {
+      "labels": [
+        "social_other",
+        "explanation_advice"
+      ],
+      "count": 12,
+      "opus_items": 175,
+      "share": 0.06857142857142857
+    },
+    {
+      "labels": [
+        "make_change",
+        "explanation_advice"
+      ],
+      "count": 12,
+      "opus_items": 249,
+      "share": 0.04819277108433735
+    },
+    {
+      "labels": [
+        "fact_lookup",
+        "explanation_advice"
+      ],
+      "count": 10,
+      "opus_items": 239,
+      "share": 0.04184100418410042
+    }
+  ],
+  "splits": {
+    "overall": {
+      "items": 500,
+      "splits": 121,
+      "rate": 0.242
+    },
+    "by_group": {
+      "wildchat": {
+        "items": 200,
+        "splits": 38,
+        "rate": 0.19
+      },
+      "nq": {
+        "items": 33,
+        "splits": 2,
+        "rate": 0.06060606060606061
+      },
+      "msmarco": {
+        "items": 33,
+        "splits": 5,
+        "rate": 0.15151515151515152
+      },
+      "orcas": {
+        "items": 34,
+        "splits": 17,
+        "rate": 0.5
+      },
+      "synthetic": {
+        "items": 200,
+        "splits": 59,
+        "rate": 0.295
+      }
+    }
+  },
+  "intended": {
+    "overall": {
+      "items": 200,
+      "intended": 150,
+      "share": 0.75
+    },
+    "by_platform": {
+      "chatgpt": {
+        "items": 50,
+        "intended": 39,
+        "share": 0.78
+      },
+      "gemini": {
+        "items": 50,
+        "intended": 35,
+        "share": 0.7
+      },
+      "claude": {
+        "items": 50,
+        "intended": 41,
+        "share": 0.82
+      },
+      "ai_mode": {
+        "items": 50,
+        "intended": 35,
+        "share": 0.7
+      }
+    },
+    "by_kind": {
+      "social_other": {
+        "items": 41,
+        "intended": 21,
+        "share": 0.5121951219512195
+      },
+      "make_change": {
+        "items": 36,
+        "intended": 29,
+        "share": 0.8055555555555556
+      },
+      "navigational": {
+        "items": 43,
+        "intended": 39,
+        "share": 0.9069767441860465
+      },
+      "fact_lookup": {
+        "items": 42,
+        "intended": 30,
+        "share": 0.7142857142857143
+      },
+      "explanation_advice": {
+        "items": 38,
+        "intended": 31,
+        "share": 0.8157894736842105
+      }
+    }
+  },
+  "sizing": {
+    "table": [
+      {
+        "cells": 1000,
+        "pass_share": 0.99,
+        "mean_width": 0.026815583333333327,
+        "needs": {
+          "4": 0.43430420087768973,
+          "2": 0.5432893841700001,
+          "5": 1.2257226348749999,
+          "6": 2.174321183954155
+        },
+        "short": [
+          4
+        ],
+        "affordable": false
+      },
+      {
+        "cells": 1260,
+        "pass_share": 1.0,
+        "mean_width": 0.02390542328042328,
+        "needs": {
+          "4": 0.547223293105889,
+          "2": 0.55435455777,
+          "5": 1.2506869248749999,
+          "6": 2.2933679873925508
+        },
+        "short": [
+          4
+        ],
+        "affordable": false
+      },
+      {
+        "cells": 1500,
+        "pass_share": 1.0,
+        "mean_width": 0.02190498333333333,
+        "needs": {
+          "4": 0.6514563013165344,
+          "2": 0.56456856417,
+          "5": 1.273730884875,
+          "6": 2.4032573444126077
+        },
+        "short": [
+          4
+        ],
+        "affordable": false
+      },
+      {
+        "cells": 1760,
+        "pass_share": 1.0,
+        "mean_width": 0.020203683712121206,
+        "needs": {
+          "4": 0.7643753935447338,
+          "2": 0.57563373777,
+          "5": 1.298695174875,
+          "6": 2.5223041478510035
+        },
+        "short": [
+          4
+        ],
+        "affordable": false
+      },
+      {
+        "cells": 2000,
+        "pass_share": 1.0,
+        "mean_width": 0.018994787499999995,
+        "needs": {
+          "4": 0.8686084017553795,
+          "2": 0.5858477441700001,
+          "5": 1.3217391348749998,
+          "6": 2.6321935048710605
+        },
+        "short": [
+          4
+        ],
+        "affordable": false
+      }
+    ],
+    "pick": null,
+    "why": null,
+    "error": "no synthetic test size is affordable: 1,000 cells, the smallest, needs more than line 4 has left",
+    "inputs": {
+      "d": 0.091,
+      "disagreement": {
+        "deepseek": 0.086,
+        "haiku": 0.096
+      },
+      "shares": [
+        0.12,
+        0.17,
+        0.2,
+        0.18,
+        0.33
+      ],
+      "tokens_per_cell": {
+        "input": 457.33182332955835,
+        "output": 835.0492638731597
+      },
+      "accepted_cells": 1766,
+      "cost_per_cell": 0.00034744336070215175,
+      "other_messages": 47063,
+      "dev_messages": 7964,
+      "test_dev_messages": 14995,
+      "split_rate": 0.242
+    }
+  },
+  "wildchat_rule": {
+    "messages": 5000,
+    "shares": [
+      0.06,
+      0.53,
+      0.005,
+      0.125,
+      0.28
+    ],
+    "d": 0.091,
+    "pass_share": 1.0,
+    "mean_width": 0.007901559999999998
+  },
+  "costs": {
+    "measured": {
+      "deepseek": {
+        "messages": 500,
+        "spent": 0.004255836,
+        "per_message": 8.511672e-06
+      },
+      "haiku": {
+        "messages": 500,
+        "spent": 0.00960165,
+        "per_message": 1.92033e-05
+      },
+      "sonnet": {
+        "messages": 349,
+        "spent": 0.13206400000000001,
+        "per_message": 0.000378406876790831
+      },
+      "opus": {
+        "messages": 500,
+        "spent": 0.41269,
+        "per_message": 0.00082538
+      }
+    },
+    "at_full_size": {
+      "cells": 1000,
+      "messages": 51063,
+      "test_and_dev_messages": 18995,
+      "lines": {
+        "2": {
+          "projected": 0.43463150733600003,
+          "left": 7.576874181999999
+        },
+        "5": {
+          "projected": 0.9805781079,
+          "left": 3.7915834
+        },
+        "6": {
+          "every_split": 4.676066864595989,
+          "test_and_dev_splits": 1.7394569471633239,
+          "left": 4.694241
+        }
+      }
+    }
+  }
+}

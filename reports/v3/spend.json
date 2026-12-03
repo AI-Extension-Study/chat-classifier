@@ -52,9 +52,9 @@
       "account": "anthropic",
       "job": "quality checks, ~500 + ~1,000 messages (Claude Opus 5.5)",
       "cap": 5,
-      "spent": 4.298568,
-      "held": 3.896078,
-      "left": 0.701432
+      "spent": 1.560418,
+      "held": 0.0,
+      "left": 3.439582
     },
     "8": {
       "account": "deepseek",
@@ -78,17 +78,17 @@
       "line": 7,
       "provider": "anthropic",
       "model": "claude-opus-5-5",
-      "spent": 0.913482,
-      "held": 0.913482,
-      "unsettled": 1
+      "spent": 0.41269,
+      "held": 0,
+      "unsettled": 0
     },
     "check2-opus": {
       "line": 7,
       "provider": "anthropic",
       "model": "claude-opus-5-5",
-      "spent": 2.982596,
-      "held": 2.982596,
-      "unsettled": 1
+      "spent": 0.745238,
+      "held": 0,
+      "unsettled": 0
     },
     "gen-test": {
       "line": 4,
@@ -205,8 +205,8 @@
   },
   "total": {
     "cap": 50,
-    "spent": 19.11906,
-    "held": 3.935297,
-    "left": 30.88094
+    "spent": 16.38091,
+    "held": 0.039219,
+    "left": 33.61909
   }
 }
