@@ -413,7 +413,8 @@ def _unfinished_problems(name: str, parts: Mapping[str, str], counted: list, *, 
                         f"collect it with {_finish(name, '0')}, which sends nothing new")
     left = unfinished(name)
     if left:
-        held = {paste["id"]: paste["item_ids"] for paste in jobs.read_job(name)["pastes"] if paste["id"] in set(left)}
+        wanted = set(left)
+        held = {paste["id"]: paste["item_ids"] for paste in jobs.read_job(name)["pastes"] if paste["id"] in wanted}
         stopping = [paste_id for paste_id in left
                     if not training_ok or any(parts.get(item_id) != "train" for item_id in held[paste_id])]
         if stopping:
