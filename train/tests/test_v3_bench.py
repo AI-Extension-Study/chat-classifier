@@ -121,7 +121,7 @@ def measured(letter: str, *args, **kwargs) -> dict:
 def candidate(letter: str, dev_kappa: float, size: int) -> dict:
     sha = hashlib.sha256(f"file {letter}".encode()).hexdigest()
     return {"dev_kappa": dev_kappa, "bytes": size, "sha256": sha, "onnx_sha256": onnx_sha(letter),
-            "sidecar_sha256": sha, "bench": measured(letter)}
+            "sidecar_sha256": sha, "graph_optimization": "basic", "bench": measured(letter)}
 
 
 def three(**changes) -> dict[str, dict]:
@@ -285,6 +285,27 @@ def test_the_pick_refuses_a_bench_result_measured_otherwise(change, named):
     measured["B"]["bench"] |= change
     with pytest.raises(ValueError, match=f"candidate B: its bench result was not measured as the design asks: {named}"):
         pick.pick(measured)
+
+
+def test_the_pick_refuses_a_record_whose_dev_scores_ran_at_another_graph_optimization(capsys, graph_a):
+    # The record names the level whose session gave its dev scores; the browser runs onnxruntime-web at basic.
+    assert bench.GRAPH_OPTIMIZATION == "basic" and pick.pick(three())["pick"] == "C"
+    with pytest.raises(ValueError, match="candidate B: its record does not name the graph optimization its dev scores "
+                                         "ran at"):
+        pick.pick(three(B={"graph_optimization": None}))
+    for level in ("all", "extended", "disabled"):
+        with pytest.raises(ValueError, match=f"candidate B: its record's dev scores ran at graph optimization "
+                                             f"'{level}', not 'basic'"):
+            pick.pick(three(B={"graph_optimization": level}))
+    # v3-pick on a record written before records named it: refused, nothing picked.
+    models = write_candidate_files(graph_a, {"A": 0.6, "B": 0.7, "C": 0.75})
+    bench.write({letter: result(onnx_sha256=model.header["onnx"]["sha256"]) for letter, model in models.items()})
+    record = store.data_dir() / "models" / "v3-candidate-A.json"
+    record.write_text(json.dumps({key: value for key, value in json.loads(record.read_text()).items()
+                                  if key != "graph_optimization"}), encoding="utf-8")
+    assert cli.main(["v3-pick"]) == 1
+    assert "candidate A: its record does not name the graph optimization" in capsys.readouterr().err
+    assert not (store.reports_dir() / "v3" / "pick.json").exists()
 
 
 def test_the_pick_refuses_a_candidate_without_a_dev_kappa():
@@ -518,7 +539,7 @@ def write_candidate_files(graph: bytes, kappas: dict[str, float]) -> dict[str, m
                                tokenizer_json=TOKENIZER_JSON, onnx_bytes=graph)
         model = models[letter] = model_file.read_model(path)
         record = {"candidate": letter, "sha256": model.sha256, "onnx_sha256": model.header["onnx"]["sha256"],
-                  "bytes": model.size, "dev": {"n": 100, "kappa_main": kappa}}
+                  "bytes": model.size, "dev": {"n": 100, "kappa_main": kappa}, "graph_optimization": "basic"}
         path.with_suffix(".json").write_text(json.dumps(record), encoding="utf-8")
     return models
 

@@ -196,7 +196,7 @@ def candidate_path(candidate: str, suffix: str = ".bin"):
 
 
 SIDECAR_KEYS = {"candidate", "base", "base_revision", "licence", "sha256", "onnx_sha256", "bytes", "lr", "epoch",
-                "dev_kappa_by_lr", "dev", "quantization_agreement", "train_n", "left_out"}
+                "dev_kappa_by_lr", "dev", "graph_optimization", "quantization_agreement", "train_n", "left_out"}
 
 
 # The targets and the loss
@@ -375,6 +375,31 @@ def test_the_learning_rate_is_chosen_by_dev_kappa_and_a_tie_takes_the_smaller(mo
     assert record["quantization_agreement"] == in_float.count(SO) / len(dev)
 
 
+def test_the_record_names_the_graph_optimization_its_dev_scores_ran_at(monkeypatch, toy_a):
+    toy = toy_pools(n_users=60, n_queries=10, n_cells=10)
+    Votes(monkeypatch, toy.table)
+    monkeypatch.setattr(train, "fit", lambda base, train_items, dev, voted, lr: train.Fit(
+        static_net(toy_a, seed=1), lr, 1, [0.5]))
+    levels, session = [], model_file.ort.InferenceSession
+
+    def recording(onnx_bytes, options, **kwargs):
+        levels.append(options.graph_optimization_level)
+        return session(onnx_bytes, options, **kwargs)
+
+    monkeypatch.setattr(model_file.ort, "InferenceSession", recording)
+    level = model_file.ort.GraphOptimizationLevel
+    # In onnxruntime-web's words, as bench.json names the page's level: the dev scores came from a session at basic.
+    assert model_file.GRAPH_OPTIMIZATION == level.ORT_ENABLE_BASIC
+    assert train.run("A").get("graph_optimization") == "basic" and set(levels) == {level.ORT_ENABLE_BASIC}
+    # The name is model_file's level, not a string of its own: scored at another level, the record says that one.
+    candidate_path("A").unlink()
+    monkeypatch.setattr(model_file, "GRAPH_OPTIMIZATION", level.ORT_ENABLE_ALL)
+    levels.clear()
+    assert train.run("A").get("graph_optimization") == "all" and set(levels) == {level.ORT_ENABLE_ALL}
+    assert [train._web_level(each) for each in level.__members__.values()] == ["disabled", "basic", "extended",
+                                                                              "layout", "all"]
+
+
 def test_early_stopping_keeps_the_best_epoch(monkeypatch, toy_a):
     toy = toy_pools(n_users=60, n_queries=10, n_cells=10)
     Votes(monkeypatch, toy.table)
@@ -479,8 +504,8 @@ def test_a_toy_run_writes_a_candidate_and_its_record(monkeypatch, toy_a):
     written = (path.read_bytes(), sidecar.read_bytes())
     monkeypatch.setattr(train, "fetch", lambda candidate: pytest.fail("fetched although v3-candidate-A.bin exists"))
     monkeypatch.setattr(train, "_split", lambda: pytest.fail("split although v3-candidate-A.bin exists"))
-    with pytest.raises(ValueError, match="v3-candidate-A.bin exists, and a candidate file is never rewritten: delete it "
-                                         "only if it was never used"):
+    with pytest.raises(ValueError, match="v3-candidate-A.bin exists, and a candidate file is never rewritten: "
+                                         "delete it only if it was never used"):
         train.run("A")
     assert (path.read_bytes(), sidecar.read_bytes()) == written
     # Once evaluation records version 3, which fixes its candidates, a run stops before it fetches or trains.

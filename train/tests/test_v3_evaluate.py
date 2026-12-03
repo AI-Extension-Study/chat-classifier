@@ -174,7 +174,7 @@ def race(graphs) -> dict[str, Path]:
                                       onnx_bytes=graphs["lookup" if letter == "A" else "turned"])
         model = model_file.read_model(path)
         record = {"candidate": letter, "sha256": model.sha256, "onnx_sha256": model.header["onnx"]["sha256"],
-                  "bytes": model.size, "dev": {"n": 100, "kappa_main": kappas[letter]}}
+                  "bytes": model.size, "dev": {"n": 100, "kappa_main": kappas[letter]}, "graph_optimization": "basic"}
         path.with_suffix(".json").write_text(json.dumps(record), encoding="utf-8")
         results[letter] = bench_result(model, median=25.0 if letter == "C" else 5.0,
                                        matching=49 if letter == "B" else 50)

@@ -396,9 +396,10 @@ def run(candidate: str, version: int = 3, say: Callable[[str], None] | None = No
     """Train the candidate on the split at each rate of LR_GRID, choose a rate, write its model file
     (export.write_candidate) and the record beside it, data/models/v<version>-candidate-<X>.json, and return the record:
     candidate, base, base_revision, licence; the file's sha256, its payload's (onnx_sha256) and its bytes; the chosen lr
-    and epoch, and each rate's best dev kappa (dev_kappa_by_lr); the file's dev scores (dev); the share of dev items
-    whose main label the file and the float network agree on (quantization_agreement); train_n; and left_out, the
-    items with no vote.
+    and epoch, and each rate's best dev kappa (dev_kappa_by_lr); the file's dev scores (dev) and the graph optimization
+    of the session that gave them (graph_optimization: model_file.GRAPH_OPTIMIZATION in onnxruntime-web's words,
+    basic); the share of dev items whose main label the file and the float network agree on (quantization_agreement);
+    train_n; and left_out, the items with no vote.
 
     say, if given, gets the printout line by line as the run goes. Raises ValueError, before fetching anything, for a
     candidate not in CANDIDATES, a version that is not a whole number from 1, a version that evaluation has recorded
@@ -415,8 +416,8 @@ def run(candidate: str, version: int = 3, say: Callable[[str], None] | None = No
                          f"{recorded}, so its candidates are fixed: train version {version + 1}")
     written = store.data_dir() / "models" / f"v{version}-candidate-{candidate}.bin"
     if written.exists():
-        raise ValueError(f"{_shown_path(written)} exists, and a candidate file is never rewritten: delete it only if it "
-                         f"was never used, then train again; otherwise train version {version + 1}")
+        raise ValueError(f"{_shown_path(written)} exists, and a candidate file is never rewritten: delete it only if "
+                         f"it was never used, then train again; otherwise train version {version + 1}")
     base = fetch(candidate)
     say(f"Base: {base.repo} at revision {base.revision}, licence {base.licence}. Training on {_device().type}.")
     train, dev, consensus, left_out = _split()
@@ -446,7 +447,8 @@ def run(candidate: str, version: int = 3, say: Callable[[str], None] | None = No
               "sha256": model.sha256, "onnx_sha256": model.header["onnx"]["sha256"], "bytes": model.size,
               "lr": chosen.lr, "epoch": chosen.best_epoch,
               "dev_kappa_by_lr": {f"{lr:g}": fitted.dev_kappa for lr, fitted in fits.items()},
-              "dev": scores, "quantization_agreement": agreement, "train_n": len(train), "left_out": left_out}
+              "dev": scores, "graph_optimization": _web_level(model_file.GRAPH_OPTIMIZATION),
+              "quantization_agreement": agreement, "train_n": len(train), "left_out": left_out}
     sidecar = path.with_suffix(".json")
     with store._replacing(sidecar) as tmp:
         tmp.write_text(json.dumps(record, indent=2, allow_nan=False) + "\n", encoding="utf-8")
@@ -463,6 +465,13 @@ def run(candidate: str, version: int = 3, say: Callable[[str], None] | None = No
         f"the {len(dev):,} dev items.")
     say(f"Wrote {_shown_path(path)} ({model.size:,} bytes) and {_shown_path(sidecar)}.")
     return record
+
+
+def _web_level(level) -> str:
+    """An onnxruntime graph optimization level as onnxruntime-web names it, as bench.json names the page's: the
+    record's graph_optimization, the level of model_file's sessions (GRAPH_OPTIMIZATION), which gave its dev scores.
+    ORT_ENABLE_BASIC is basic, ORT_DISABLE_ALL disabled."""
+    return "disabled" if level.name == "ORT_DISABLE_ALL" else level.name.removeprefix("ORT_ENABLE_").lower()
 
 
 def _shown_kappa(kappa: float | None) -> str:

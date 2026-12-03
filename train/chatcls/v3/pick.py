@@ -10,7 +10,8 @@ first letter on a tie; the pick is the smallest file within MARGIN of it, the fi
 candidate left, there is no pick and v3 stays out of the extension.
 
 pick refuses (ValueError) a candidate whose bench result is for other bytes than its file's payload, whose file is not
-the one its record describes (the record holds the dev kappa), whose bench result has no runtime_agreement or was
+the one its record describes (the record holds the dev kappa), whose record does not say its dev scores ran at the
+browser's graph optimization (bench.GRAPH_OPTIMIZATION, basic), whose bench result has no runtime_agreement or was
 measured otherwise than the design asks, or that has no dev kappa.
 """
 
@@ -27,7 +28,7 @@ from chatcls.v3.model_file import CANDIDATES, read_model
 MARGIN = 0.02
 # Kappas are compared as decimals: 0.60 - 0.58 is 0.020000000000000018 in floats, and is within the margin.
 _SLACK = 1e-9
-_KEYS = ("dev_kappa", "bytes", "sha256", "onnx_sha256", "sidecar_sha256", "bench")
+_KEYS = ("dev_kappa", "bytes", "sha256", "onnx_sha256", "sidecar_sha256", "graph_optimization", "bench")
 # How the bench must have measured: the design's conditions (bench.run_bench asks for these and checks them).
 _MEASURED = {"throttle": bench.THROTTLE, "threads": bench.THREADS, "tokens": MAX_TOKENS, "runs": bench.RUNS,
              "graph_optimization": bench.GRAPH_OPTIMIZATION}
@@ -35,8 +36,9 @@ _MEASURED = {"throttle": bench.THROTTLE, "threads": bench.THREADS, "tokens": MAX
 
 def load() -> dict[str, dict]:
     """The candidates as pick takes them, by letter: dev_kappa (the record's dev.kappa_main), bytes, sha256 and
-    onnx_sha256 (the file's, as read_model reads and checks it now), sidecar_sha256 (the sha256 its record names) and
-    bench (its result in bench.json). Every letter of CANDIDATES, the letters train.CANDIDATES trains.
+    onnx_sha256 (the file's, as read_model reads and checks it now), sidecar_sha256 and graph_optimization (the sha256
+    its record names, and the graph optimization its dev scores ran at, None when the record names none) and bench
+    (its result in bench.json). Every letter of CANDIDATES, the letters train.CANDIDATES trains.
 
     Raises ValueError with no bench.json, and naming each candidate that lacks its file, its record or its bench
     result, and what it lacks: the design picks among all three, and a candidate whose training died must not drop
@@ -68,7 +70,7 @@ def load() -> dict[str, dict]:
             raise ValueError(f"{_shown(path)} holds candidate {model.header['candidate']}, not {letter}")
         candidates[letter] = {"dev_kappa": record["dev"]["kappa_main"], "bytes": model.size, "sha256": model.sha256,
                               "onnx_sha256": model.header["onnx"]["sha256"], "sidecar_sha256": record["sha256"],
-                              "bench": measured[letter]}
+                              "graph_optimization": record.get("graph_optimization"), "bench": measured[letter]}
     return candidates
 
 
@@ -89,6 +91,15 @@ def _check(letter: str, candidate: dict) -> None:
     if candidate["sha256"] != candidate["sidecar_sha256"]:
         raise ValueError(f"candidate {letter}: the file's sha256 {candidate['sha256']} is not its record's "
                          f"({candidate['sidecar_sha256']}), so its dev kappa may describe other bytes: train it again")
+    level = candidate["graph_optimization"]
+    if level is None:
+        raise ValueError(f"candidate {letter}: its record does not name the graph optimization its dev scores ran at, "
+                         f"so they may not be the labels the browser gives at {bench.GRAPH_OPTIMIZATION}: train it "
+                         "again")
+    if level != bench.GRAPH_OPTIMIZATION:
+        raise ValueError(f"candidate {letter}: its record's dev scores ran at graph optimization {level!r}, not "
+                         f"{bench.GRAPH_OPTIMIZATION!r} as the browser runs onnxruntime-web, so they may not be its "
+                         "labels: train it again")
     measured = candidate["bench"]
     if measured is None:
         raise ValueError(f"candidate {letter} has no result in bench.json: run v3-bench for it")
