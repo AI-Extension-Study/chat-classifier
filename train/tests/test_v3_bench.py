@@ -20,10 +20,11 @@ from tokenizers.models import WordPiece
 from chatcls import cli, store
 from chatcls.items import Item, Turn
 from chatcls.taxonomy import REPO_ROOT
-from chatcls.v3 import bench, export, model_file, nets, pick, train
+from chatcls.v3 import bench, export, jobs, model_file, nets, pick, pools, train, votes
 from chatcls.v3.inputs import MAX_TOKENS, Encoder
 from chatcls.v3.model_file import INPUTS, OUTPUTS
 from helpers import TOKENS, VECTORS, toy_bert, toy_tokenizer
+from test_v3_votes import drop_tries, finished_votes, six_pools
 
 NODE = shutil.which("node")
 needs_node = pytest.mark.skipif(NODE is None, reason="node is not installed")
@@ -93,6 +94,12 @@ def dev_chats(n: int) -> list[Item]:
 def use_dev(monkeypatch, dev: list[Item]) -> None:
     """train.split answered with dev as the dev items, so that no pool or vote is read."""
     monkeypatch.setattr(train, "split", lambda: ([], dev, {}))
+
+
+def finished_labels() -> list[Item]:
+    """v3's six pools, small, with both voters' jobs finished and agreeing (test_v3_votes.finished_votes): the labels
+    v3-bench and v3-pick need finished before they read anything (votes.check_finished)."""
+    return finished_votes(six_pools())
 
 
 # Results as bench.mjs writes them, and candidates as pick.load builds them
@@ -298,6 +305,7 @@ def test_the_pick_refuses_a_record_whose_dev_scores_ran_at_another_graph_optimiz
                                              f"'{level}', not 'basic'"):
             pick.pick(three(B={"graph_optimization": level}))
     # v3-pick on a record written before records named it: refused, nothing picked.
+    finished_labels()
     models = write_candidate_files(graph_a, {"A": 0.6, "B": 0.7, "C": 0.75})
     bench.write({letter: result(onnx_sha256=model.header["onnx"]["sha256"]) for letter, model in models.items()})
     record = store.data_dir() / "models" / "v3-candidate-A.json"
@@ -545,6 +553,7 @@ def write_candidate_files(graph: bytes, kappas: dict[str, float]) -> dict[str, m
 
 
 def test_v3_bench_measures_each_candidate_and_writes_bench_json(monkeypatch, capsys, graph_a):
+    finished_labels()
     models = write_candidate_files(graph_a, {"A": 0.6, "B": 0.7, "C": 0.75})
     asked = []
 
@@ -586,6 +595,7 @@ def test_v3_bench_measures_each_candidate_and_writes_bench_json(monkeypatch, cap
 
 
 def test_v3_bench_self_check_prints_the_rise_and_writes_nothing(monkeypatch, capsys, graph_a):
+    finished_labels()
     write_candidate_files(graph_a, {"A": 0.6, "B": 0.7})
     asked = []
 
@@ -605,6 +615,7 @@ def test_v3_bench_self_check_prints_the_rise_and_writes_nothing(monkeypatch, cap
 
 
 def test_v3_pick_reads_the_files_their_records_and_bench_json_and_writes_pick_json(capsys, graph_a):
+    finished_labels()
     models = write_candidate_files(graph_a, {"A": 0.685, "B": 0.70, "C": 0.75})
     shas = {letter: model.header["onnx"]["sha256"] for letter, model in models.items()}
     bench.write({"A": result(0.31, onnx_sha256=shas["A"]), "B": result(4.2, onnx_sha256=shas["B"]),
@@ -632,6 +643,7 @@ def test_v3_pick_reads_the_files_their_records_and_bench_json_and_writes_pick_js
 
 
 def test_v3_pick_with_no_candidate_left_says_v3_stays_out(capsys, graph_a):
+    finished_labels()
     models = write_candidate_files(graph_a, {"A": 0.6, "B": 0.7, "C": 0.75})
     bench.write({letter: result(30.0, onnx_sha256=model.header["onnx"]["sha256"]) for letter, model in models.items()})
     assert cli.main(["v3-pick"]) == 0
@@ -645,6 +657,7 @@ def test_v3_pick_with_no_candidate_left_says_v3_stays_out(capsys, graph_a):
 def test_v3_pick_needs_all_three_candidates_each_with_its_file_record_and_bench_result(capsys, graph_a):
     # The pick's letters are the ones v3-train trains.
     assert model_file.CANDIDATES == tuple(train.CANDIDATES) == ("A", "B", "C")
+    finished_labels()
     assert cli.main(["v3-pick"]) == 1
     assert "bench.json does not exist: run v3-bench first" in capsys.readouterr().err
     # B's training died before it wrote anything. A and C, each complete, are not picked from: B would drop out of the
@@ -669,6 +682,32 @@ def test_v3_pick_needs_all_three_candidates_each_with_its_file_record_and_bench_
     assert cli.main(["v3-pick"]) == 0
     written = json.loads((store.reports_dir() / "v3" / "pick.json").read_text(encoding="utf-8"))
     assert list(written["table"]) == ["A", "B", "C"] and written["pick"] == "C"
+
+
+def test_v3_bench_and_v3_pick_refuse_while_a_dev_paste_is_unfinished(monkeypatch, capsys, graph_a):
+    items = finished_labels()
+    models = write_candidate_files(graph_a, {"A": 0.6, "B": 0.7, "C": 0.75})
+    bench.write({letter: result(onnx_sha256=model.header["onnx"]["sha256"]) for letter, model in models.items()})
+    measured = store.reports_dir() / "v3" / "bench.json"
+    before = measured.read_bytes()
+    monkeypatch.setattr(bench, "run_bench", lambda *args, **kwargs: pytest.fail("benched on unfinished labels"))
+    # vote-haiku's first dev paste is not sent yet: its messages have no haiku vote, so their labels may still change.
+    by_id = {item.item_id: item for item in items}
+    dev = next(paste for paste in jobs.read_job("vote-haiku")["pastes"]
+               if all(by_id[item_id].meta["pool"] in pools.TRAIN_POOLS and pools.is_dev(by_id[item_id])
+                      for item_id in paste["item_ids"]))
+    drop_tries("vote-haiku", {dev["id"]})
+    for command in ("v3-bench", "v3-pick"):
+        assert cli.main([command]) == 1
+        err = capsys.readouterr().err
+        assert err.startswith(f"{command} needs finished labels: job vote-haiku has 1 paste not finished that holds test "
+                              f"or dev messages ({dev['id']}): finish it with ./bin/paste v3-vote --voter haiku --budget "
+                              "USD; ")
+        # Its messages lack a vote, so they need the decider too, whose job is not made.
+        assert "job vote-sonnet is not made, and " in err
+    assert cli.main(["v3-bench", "--self-check"]) == 1
+    assert "v3-bench needs finished labels" in capsys.readouterr().err
+    assert measured.read_bytes() == before and not (store.reports_dir() / "v3" / "pick.json").exists()
 
 
 # In Chrome

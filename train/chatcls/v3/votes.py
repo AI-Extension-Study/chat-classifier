@@ -17,7 +17,7 @@ import json
 import random
 import re
 from collections import Counter
-from typing import Mapping, Sequence
+from typing import Callable, Mapping, Sequence
 
 import numpy as np
 
@@ -26,7 +26,7 @@ from chatcls.gen_replies import cell_id_of
 from chatcls.items import Item
 from chatcls.label_batches import build_label_batch
 from chatcls.v3 import jobs, pools
-from chatcls.v3.gen import _try_of
+from chatcls.v3.gen import _some, _try_of
 from chatcls.v3.labels import (JUDGE, LABEL_TEMPLATE, VOTERS, Consensus, Vote, consensus, needs_decider,
                                parse_reply)
 
@@ -88,20 +88,25 @@ def check_jobs(set_no: int) -> list[str]:
 
 # The order of the items and the pastes
 
+def _part(item: Item) -> str:
+    """test, dev or train, by the item's pool (meta["pool"], which pools.read sets) and, in a training pool,
+    pools.is_dev. Raises ValueError for an item with no pool or a pool that is not one of v3's six."""
+    pool = (item.meta or {}).get("pool")
+    if pool in pools.TEST_POOLS:
+        return "test"
+    if pool in pools.TRAIN_POOLS:
+        return "dev" if pools.is_dev(item) else "train"
+    what = "names no pool" if pool is None else f"is from pool {pool!r}, not one of v3's six"
+    raise ValueError(f"item {item.item_id} {what}, so whether it is test, dev or train cannot be told; read the items "
+                     "with pools.read, which names each one's pool")
+
+
 def _parts(items: Sequence[Item]) -> dict[str, list[Item]]:
     """The items by part, each part sorted by id and shuffled with PASTE_SEED."""
     parts: dict[str, list[Item]] = {part: [] for part in _PARTS}
     seen: set[str] = set()
     for item in items:
-        pool = (item.meta or {}).get("pool")
-        if pool in pools.TEST_POOLS:
-            part = "test"
-        elif pool in pools.TRAIN_POOLS:
-            part = "dev" if pools.is_dev(item) else "train"
-        else:
-            what = "names no pool" if pool is None else f"is from pool {pool!r}, not one of v3's six"
-            raise ValueError(f"item {item.item_id} {what}, so whether it is test, dev or train cannot be told; read the "
-                             "items with pools.read, which names each one's pool")
+        part = _part(item)
         if item.item_id in seen:
             raise ValueError(f"item {item.item_id} is given twice")
         seen.add(item.item_id)
@@ -307,3 +312,86 @@ def decider_items(items: Sequence[Item]) -> list[Item]:
     differ, and those one of them gave no vote (a refusal, an item left out after the last try, a paste not sent). In
     ordered's order, test first, so a cap that stops the decider leaves training items, which keep their two votes."""
     return needing_decider(items, VOTE_JOBS["deepseek"], VOTE_JOBS["haiku"])
+
+
+# Run 3's guard: every number rests on finished labels
+
+def _finish(name: str, budget: str = "USD") -> str:
+    """The command that sends what is left of a job Run 3 reads; at --budget 0 it sends nothing new and collects a
+    batch that is out."""
+    if name == check_job(2):
+        return f"./bin/paste v3-check --set 2 --budget {budget}"
+    voter = next(voter for voter, job in VOTE_JOBS.items() if job == name)
+    return f"./bin/paste v3-vote --voter {voter} --budget {budget}"
+
+
+def _count(n: int, what: str) -> str:
+    return f"{n:,} {what}{'' if n == 1 else 's'}"
+
+
+def check_finished(command: str, *, check2: bool = False, say: Callable[[str], None] = print) -> None:
+    """Refuse to run command (v3-train, v3-bench, v3-pick or v3-eval) while the labels it reads may still change, so
+    that its numbers rest on the labels as they will stay. Called before anything is fetched, fitted, read for scoring
+    or written.
+
+    Raises ValueError, naming each job, what is unfinished (a count and some paste ids) and the command that finishes
+    it, when: vote-deepseek or vote-haiku is not made; vote-sonnet is not made while decider_items over the six pools is
+    not empty; a vote job has an unsettled intent, a batch out or a create open (jobs._batches_out, as gen.freeze reads
+    it), whose results may still come in; or an unfinished paste (unfinished) of a vote job holds a test or dev message,
+    or one in none of the pools read. With check2 (v3-eval), check2-opus too: made, no batch out, no unfinished paste.
+
+    Unfinished pastes that hold only training messages outside dev do not stop it: the plan lets a capped decider leave
+    training messages with the votes they have, which train as shares. say gets one line counting them."""
+    made = set(jobs.job_names())
+    items = pools.read([*pools.TEST_POOLS, *pools.TRAIN_POOLS], missing_ok=True)
+    parts = {item.item_id: _part(item) for item in items}
+    problems: list[str] = []
+    counted: list[tuple[str, int, int]] = []        # (job, its training-only unfinished pastes, their messages)
+    for voter in VOTERS:
+        name = VOTE_JOBS[voter]
+        if name in made:
+            problems += _unfinished_problems(name, parts, counted, training_ok=True)
+        elif voter != "sonnet":
+            problems.append(f"job {name} is not made: run {_finish(name)}")
+        elif VOTE_JOBS["deepseek"] in made and VOTE_JOBS["haiku"] in made:
+            needing = [item.item_id for item in decider_items(items)]
+            if needing:
+                problems.append(f"job {name} is not made, and {_count(len(needing), 'message')} "
+                                f"{'needs' if len(needing) == 1 else 'need'} the decider ({_some(needing)}): run "
+                                f"{_finish(name)}")
+    if check2:
+        name = check_job(2)
+        if name in made:
+            problems += _unfinished_problems(name, parts, counted, training_ok=False)
+        else:
+            problems.append(f"job {name} is not made: run {_finish(name)}")
+    if problems:
+        raise ValueError(f"{command} needs finished labels: {'; '.join(problems)}")
+    if counted:
+        pastes = sum(n for _, n, _ in counted)
+        say(f"{command}: {_count(pastes, 'label paste')} not finished, holding only training messages outside dev, "
+            "which train on the votes they have, as shares: "
+            + ", ".join(f"{name} {n:,} ({_count(messages, 'message')})" for name, n, messages in counted) + ".")
+
+
+def _unfinished_problems(name: str, parts: Mapping[str, str], counted: list, *, training_ok: bool) -> list[str]:
+    """What keeps job name from being finished, for check_finished: a batch out, and its unfinished pastes. With
+    training_ok, pastes whose messages are all training ones outside dev (parts) are added to counted instead."""
+    problems = []
+    if jobs._batches_out(jobs.jobs_root() / name):
+        problems.append(f"job {name} has a batch out (its results not all logged) or a create that may have made one: "
+                        f"collect it with {_finish(name, '0')}, which sends nothing new")
+    left = unfinished(name)
+    if left:
+        held = {paste["id"]: paste["item_ids"] for paste in jobs.read_job(name)["pastes"] if paste["id"] in set(left)}
+        stopping = [paste_id for paste_id in left
+                    if not training_ok or any(parts.get(item_id) != "train" for item_id in held[paste_id])]
+        if stopping:
+            holding = ""
+            if training_ok:
+                holding = f" that {'holds' if len(stopping) == 1 else 'hold'} test or dev messages"
+            problems.append(f"job {name} has {_count(len(stopping), 'paste')} not finished{holding} ({_some(stopping)}): "
+                            f"finish {'it' if len(stopping) == 1 else 'them'} with {_finish(name)}")
+        else:
+            counted.append((name, len(left), sum(len(held[paste_id]) for paste_id in left)))
+    return problems

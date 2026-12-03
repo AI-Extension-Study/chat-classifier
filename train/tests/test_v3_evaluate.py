@@ -6,6 +6,7 @@
 # same net with its main labels turned one place. The race is written as v3-train, v3-bench and v3-pick leave it: each
 # file's record, bench.json, pick.json, and spend.json. Nothing is downloaded and no test reaches the network.
 import json
+import shutil
 from pathlib import Path
 
 import numpy as np
@@ -23,7 +24,7 @@ from chatcls.v3.labels import MAIN_LABELS
 from helpers import TOKENS, VOCAB, toy_tokenizer, v3_query, v3_synthetic
 from test_v3_cells import log_try
 from test_v3_samples import trap
-from test_v3_votes import reply
+from test_v3_votes import drop_tries, open_batch, reply, settle
 
 SO, MC, NV, FL, EA = MAIN_LABELS
 TOKENIZER_JSON = toy_tokenizer().to_str()
@@ -717,6 +718,41 @@ def test_v3_eval_prints_the_verdict_each_rule_and_the_paths_written(graphs, caps
     assert cli.main(["v3-eval", str(paths["C"])]) == 1
     assert "candidate C is not the pick" in capsys.readouterr().err
     assert not (store.reports_dir() / "v3" / "metrics.json").exists()
+
+
+def test_v3_eval_refuses_while_check2_is_unfinished(graphs, capsys, shared):
+    small().run()
+    paths = race(graphs)
+    metrics = store.reports_dir() / "v3" / "metrics.json"
+    command = ["v3-eval", str(paths["A"]), "--boot", "50"]
+    # Opus's last check-2 paste is not sent yet: rule 1's yardstick may still change.
+    last = jobs.read_job("check2-opus")["pastes"][-1]["id"]
+    drop_tries("check2-opus", {last})
+    assert cli.main(command) == 1
+    assert capsys.readouterr().err == (f"v3-eval needs finished labels: job check2-opus has 1 paste not finished "
+                                       f"({last}): finish it with ./bin/paste v3-check --set 2 --budget USD\n")
+    assert not metrics.exists()
+    # v3-train, v3-bench and v3-pick do not read Opus's labels, so check 2 does not hold them up.
+    votes.check_finished("v3-pick")
+    # Sent, but its batch is still out: refused until a run collects it.
+    log_try(jobs.jobs_root() / "check2-opus", last, 1, "no rows", False, votes.MODELS["opus"][1])
+    log_try(jobs.jobs_root() / "check2-opus", last, 2, "no rows", False, votes.MODELS["opus"][1])
+    open_batch("check2-opus")
+    assert cli.main(command) == 1
+    assert capsys.readouterr().err == (
+        "v3-eval needs finished labels: job check2-opus has a batch out (its results not all logged) or a create that "
+        "may have made one: collect it with ./bin/paste v3-check --set 2 --budget 0, which sends nothing new\n")
+    assert not metrics.exists()
+    # Collected: Opus refused that paste twice, which finishes it, so v3-eval goes on.
+    settle("check2-opus")
+    assert cli.main(command) == 0 and metrics.exists()
+    # And with no check job at all, v3-eval says what makes it.
+    shutil.rmtree(jobs.jobs_root() / "check2-opus")
+    metrics.unlink()
+    assert cli.main(command) == 1
+    assert capsys.readouterr().err == ("v3-eval needs finished labels: job check2-opus is not made: run ./bin/paste "
+                                       "v3-check --set 2 --budget USD\n")
+    assert not metrics.exists()
 
 
 def test_v3_eval_writes_the_picks_report_before_it_scores_the_others(graphs, capsys, shared):

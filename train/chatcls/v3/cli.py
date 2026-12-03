@@ -133,13 +133,17 @@ def _quiet(names: Sequence[str]) -> Iterator[None]:
 
 
 def _train(args: argparse.Namespace) -> None:
-    """train.run, printing as it goes, with the libraries' log lines quiet so that the printout is the run's own. Each
-    line is flushed: piped to a log, stdout is block-buffered, and a long run would show nothing until its buffer filled
-    or the run ended."""
+    """train.run, once the labels it reads are finished (votes.check_finished), printing as it goes, with the
+    libraries' log lines quiet so that the printout is the run's own. Each line is flushed: piped to a log, stdout is
+    block-buffered, and a long run would show nothing until its buffer filled or the run ended."""
+    def say(line: str) -> None:
+        print(line, flush=True)
+
+    votes.check_finished("v3-train", say=say)
     from chatcls.v3 import train     # here: it loads torch and transformers, which the other commands do without
 
     with _quiet(QUIET_LOGGERS):
-        train.run(args.candidate, say=lambda line: print(line, flush=True))
+        train.run(args.candidate, say=say)
 
 
 def _shown(path: Path) -> Path:
@@ -159,7 +163,9 @@ def _bench_letters(value: str) -> list[str]:
 
 def _bench(args: argparse.Namespace) -> None:
     """bench.run_bench on each candidate's file, printing its numbers as it finishes, then bench.write; or, with
-    --self-check, the self-check alone."""
+    --self-check, the self-check alone. First, as in every Run 3 command, the labels it reads must be finished
+    (votes.check_finished): the dev items it measures on are the ones with a vote."""
+    votes.check_finished("v3-bench")
     from chatcls.v3 import bench     # here: its runs load torch through train.split
 
     folder = store.data_dir() / "models"
@@ -204,10 +210,11 @@ def _bench_line(result: dict) -> str:
 
 
 def _pick(args: argparse.Namespace) -> None:
-    """pick.pick on the candidates' files, records and bench results, printing the table, what was dropped and why,
-    the best and the pick, then pick.write."""
+    """pick.pick on the candidates' files, records and bench results, once the labels are finished
+    (votes.check_finished), printing the table, what was dropped and why, the best and the pick, then pick.write."""
     from chatcls.v3 import pick
 
+    votes.check_finished("v3-pick")
     result = pick.pick(pick.load())
     print("Candidates (dev: main-label kappa with the voted labels; Chrome: median ms per message, load ms and memory "
           "bytes):")
@@ -240,7 +247,10 @@ def _eval(args: argparse.Namespace) -> None:
 
     A refusal while scoring another candidate leaves the pick's report as written and ends the command with one line
     naming that candidate and the reason, and exit code 1. Each other candidate is scored by itself so that the line
-    can name it; others scores on the same messages and resamples either way."""
+    can name it; others scores on the same messages and resamples either way.
+
+    Nothing is read for scoring until the votes and Opus's check 2 are finished (votes.check_finished)."""
+    votes.check_finished("v3-eval", check2=True)
     from chatcls.v3 import evaluate     # here: it loads onnxruntime, which the other commands do without
     from chatcls.v3.model_file import CANDIDATES
 

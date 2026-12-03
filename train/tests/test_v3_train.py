@@ -23,12 +23,13 @@ from tokenizers.models import BPE
 from chatcls import cli, embed, store
 from chatcls.items import Item, Turn
 from chatcls.stats import cohen_kappa
-from chatcls.v3 import export, model_file, nets, pools, train, votes
+from chatcls.v3 import export, jobs, model_file, nets, pools, train, votes
 from chatcls.v3.inputs import Encoder
 from chatcls.v3.labels import MAIN_LABELS, Consensus, Vote, consensus
 from chatcls.v3.model_file import INPUTS
 from helpers import TOKENS, VOCAB, toy_bert, toy_tokenizer, v3_query, v3_synthetic
 from test_v3_samples import trap
+from test_v3_votes import finished_votes, open_batch, settle, six_pools
 
 SO, MC, NV, FL, EA = MAIN_LABELS
 TOKENIZER_JSON = toy_tokenizer().to_str()
@@ -132,6 +133,12 @@ def toy_pools(n_users: int = 300, n_queries: int = 40, n_cells: int = 40, mark: 
     for name, items in made.items():
         store.freeze_pool(name, items)
     return Toy(made, {item_id: agree(item_id, *label) for item_id, label in labels.items()})
+
+
+def finished_jobs() -> None:
+    """The label jobs over the pools toy_pools froze, finished (test_v3_votes.finished_votes), as v3-train needs them
+    before it starts. Training reads its votes from Votes, which answers votes.voted."""
+    finished_votes(pools.read([*pools.TEST_POOLS, *pools.TRAIN_POOLS]))
 
 
 class Votes:
@@ -556,6 +563,7 @@ def test_a_toy_run_writes_a_candidate_and_its_record(monkeypatch, toy_a):
 
 def test_a_transformer_candidate_is_quantized_and_scored_one_message_per_run(monkeypatch, capsys):
     toy = toy_pools(n_users=40, n_queries=10, n_cells=10)
+    finished_jobs()
     Votes(monkeypatch, toy.table)
     monkeypatch.setattr(train, "fetch", lambda candidate: bert_base(candidate))
     quantized, read, runs = [], [], []
@@ -814,6 +822,7 @@ def test_a_base_without_tokenizer_json_gets_one_from_its_vocab_that_must_match_a
 
 def test_v3_train_prints_the_base_the_kappas_the_choice_the_file_and_the_agreement(monkeypatch, toy_a, capsys):
     toy = toy_pools(long_every=7)
+    finished_jobs()
     for item_id in toy.ids([pools.WILDCHAT_TRAIN])[:3]:
         del toy.table[item_id]
     Votes(monkeypatch, toy.table)
@@ -861,6 +870,7 @@ def test_v3_train_prints_the_base_the_kappas_the_choice_the_file_and_the_agreeme
 
 
 def test_v3_train_quiets_the_exporters_and_onnxruntimes_logs_and_puts_them_back(monkeypatch, capsys):
+    finished_votes(six_pools())
     before = {name: logging.getLogger(name).level for name in QUIETED}
     during = {}
 
@@ -900,6 +910,7 @@ def test_v3_train_flushes_each_line_as_it_goes(monkeypatch):
         def flush(self):
             self.shown = self.getvalue()
 
+    finished_votes(six_pools())
     piped, seen = Piped(), []
 
     def fake_run(candidate, version=3, say=None):
@@ -913,3 +924,22 @@ def test_v3_train_flushes_each_line_as_it_goes(monkeypatch):
     assert cli.main(["v3-train", "--candidate", "A"]) == 0
     # Each line is in the log as soon as the run says it, not when the buffer fills or the command ends.
     assert seen == ["Base: the base.\n", "Base: the base.\nSplit: the split.\n"]
+
+
+def test_v3_train_refuses_while_a_vote_batch_is_out(monkeypatch, capsys):
+    toy_pools(n_users=40, n_queries=10, n_cells=10)
+    finished_jobs()
+    ran = []
+    monkeypatch.setattr(train, "run", lambda candidate, version=3, say=None: ran.append(candidate) or {})
+    # A batch of vote-haiku's is out: its results may still come in and change the labels training would read.
+    open_batch("vote-haiku")
+    assert cli.main(["v3-train", "--candidate", "A"]) == 1
+    assert capsys.readouterr().err == (
+        "v3-train needs finished labels: job vote-haiku has a batch out (its results not all logged) or a create that "
+        "may have made one: collect it with ./bin/paste v3-vote --voter haiku --budget 0, which sends nothing new\n")
+    # Refused before the run starts: nothing fetched, trained or written.
+    assert ran == [] and not (store.data_dir() / "models").exists()
+    # Collected, training goes on.
+    settle("vote-haiku")
+    assert cli.main(["v3-train", "--candidate", "A"]) == 0 and ran == ["A"]
+    assert jobs.ledger("vote-haiku")["unsettled"] == 0
