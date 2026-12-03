@@ -26,7 +26,7 @@ def test_prompt_pins():
     for name, digest in [("label-batch-prompt.txt", "5798d8d91e88ae090986d80aad3a73f287ac5b5f89dbd417080612a3fb5cd3c3"),
                          ("generate-batch-prompt.txt", "339078a5f9ec269379485b572d7c63d34a93a0cc31fc65f4ccc1e206e6ae5984"),
                          ("generate-batch-prompt.test.txt", "4eb332a4e549f671c031b7f76f2f413bc7b05a6eac02170d05ddf91b41b1ae4b"),
-                         ("v3-label-prompt.txt", "601810e9fe69ec247e6f51c9771143981eee43684a09a1c3781e6ebd03d65f03"),
+                         ("v3-label-prompt.txt", "c9240d63398dcf7cef49c4657c7a43c053ea998e2b2ea951dfe3f613fa94b069"),
                          ("v3-generate-prompt.txt", "9e1ed772246ed71bf7dd8ec5363ff82f5fc54aa0b177f18e25c2f200d9059616"),
                          ("v3-generate-prompt.test.txt", "da32dea72f95bbcd1acaab9915ee9606d1f87b69e1f345114d8fc6ef22d68392")]:
         assert hashlib.sha256((t.REPO_ROOT / "taxonomy" / name).read_bytes()).hexdigest() == digest

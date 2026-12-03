@@ -17,6 +17,19 @@ SMOKE_ITEMS = read_items(FIX / "v3_smoke_items.jsonl")
 SMOKE_REPLY = (TAXONOMY / "v3-label-smoke-test.reply.txt").read_text(encoding="utf-8")
 # One business, three labels: the design's example (its Why section), which the prompt's first hard case gives.
 CHASE = ("chase login", "chase customer service number", "how do I dispute a charge with chase")
+# The hard cases pilot round 1 added (design doc, Labelling), after the cheap voters labelled thank-yous after a
+# request as advice, list-type queries as fact_lookup and general searches for places as navigational.
+PILOT_1_HARD_CASES = [
+    '- A thank-you, a reaction or a goodbye that asks for nothing is social_other, even at the end of a conversation '
+    'about something else: "thanks, that worked", "ok cool", "haha nice". The follow-up rule above applies only to '
+    'follow-ups that ask for something.',
+    '- An answer that has to list several things (symptoms, breeds, steps, options, places) takes more than a line, so '
+    'it is explanation_advice: "signs of dehydration in kids", "which fruits are high in potassium". fact_lookup is one '
+    'name, number, date, price, yes/no or one-line definition.',
+    '- Looking for places or businesses in general is explanation_advice, since the answer is a list: "ramen near '
+    'downtown seattle", "auto repair shops near me". navigational is one specific site, page, app or account: '
+    '"audacity download", "costco login".',
+]
 
 
 def _quoted(text: str) -> list[str]:
@@ -41,6 +54,19 @@ def test_the_prompt_holds_the_designs_rules_examples_and_order():
     examples = _quoted(labels)
     assert len(examples) == 31
     assert [example for example in examples + list(CHASE) if example not in PROMPT] == []
+
+
+def test_the_hard_cases_are_the_designs_three_then_pilot_round_1s():
+    hard = PROMPT.split("\nHard cases:\n")[1].split("\n\n")[0].split("\n")
+    assert len(hard) == 6 and all(case.startswith("- ") for case in hard)
+    assert hard[0].startswith("- One business, three labels:") and hard[2].startswith("- A follow-up takes its meaning")
+    assert hard[3:] == PILOT_1_HARD_CASES
+
+
+def test_the_design_doc_names_the_prompts_pin():
+    # A re-pin needs a line in the design doc; its Labelling section names the prompt's current pin.
+    assert (f"The prompt is `taxonomy/{LABEL_TEMPLATE}`, pinned in `train/chatcls/taxonomy.py` at sha256 "
+            f"`{t.PINNED[LABEL_TEMPLATE]}`") in DESIGN.read_text(encoding="utf-8")
 
 
 def test_the_smoke_paste_matches_its_file():

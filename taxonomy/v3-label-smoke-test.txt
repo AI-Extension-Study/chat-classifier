@@ -49,6 +49,9 @@ Hard cases:
 - One business, three labels: "chase login" is navigational (the answer is a link), "chase customer service number" is fact_lookup (one number satisfies it), "how do I dispute a charge with chase" is explanation_advice (it needs steps).
 - A message that pastes in material (text, code, an error, data) to work through is make_change, since rule 2 comes before rules 3 to 5.
 - A follow-up takes its meaning from the conversation: "make it shorter" after a text the chatbot wrote is make_change; "and in France?" after "capital of Peru" is fact_lookup.
+- A thank-you, a reaction or a goodbye that asks for nothing is social_other, even at the end of a conversation about something else: "thanks, that worked", "ok cool", "haha nice". The follow-up rule above applies only to follow-ups that ask for something.
+- An answer that has to list several things (symptoms, breeds, steps, options, places) takes more than a line, so it is explanation_advice: "signs of dehydration in kids", "which fruits are high in potassium". fact_lookup is one name, number, date, price, yes/no or one-line definition.
+- Looking for places or businesses in general is explanation_advice, since the answer is a list: "ramen near downtown seattle", "auto repair shops near me". navigational is one specific site, page, app or account: "audacity download", "costco login".
 
 -------------------- COMMERCIAL --------------------
 
