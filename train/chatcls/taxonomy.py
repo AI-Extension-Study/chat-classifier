@@ -74,7 +74,7 @@ PINNED = {
     "generate-batch-prompt.test.txt": "4eb332a4e549f671c031b7f76f2f413bc7b05a6eac02170d05ddf91b41b1ae4b",
     "v3-label-prompt.txt": "8047cb5bb71c601ac3bf76fa83d612d2e05ebdd2c10cabf35f77435eec4d8b02",
     "v3-generate-prompt.txt": "9e1ed772246ed71bf7dd8ec5363ff82f5fc54aa0b177f18e25c2f200d9059616",
-    "v3-generate-prompt.test.txt": "da32dea72f95bbcd1acaab9915ee9606d1f87b69e1f345114d8fc6ef22d68392",
+    "v3-generate-prompt.test.txt": "80b7285d8688b894c2a3ff733635cd537f620bfd46ebbc5d2fa103437ddaad96",
 }
 
 

@@ -1,5 +1,7 @@
 I need realistic example conversations between people and AI chatbots, to test a research classifier. Write them as described below. Everything you write is made up: invent the names, places and details, and never use real private people.
 
+What this is for: an academic study of how people use AI chatbots and search engines. The people in the study agreed to take part, and a small program in their own browser labels each message they send, so the researchers get the labels rather than the messages. A label says what kind of answer would satisfy a message (nothing, something written or changed, a link, one short fact, or an explanation or advice) and whether it is about buying, booking or visiting something; the study uses that to ask whether AI answers replace visits to websites and businesses. To check the labeller before it runs, we need made-up conversations whose kind is known. They stay inside the research team as a test set, are marked as synthetic, are never presented as real conversations, and are not used for advertising or to target anyone.
+
 BATCH ID: {{BATCH_ID}}
 
 ==================== WHAT TO WRITE ====================

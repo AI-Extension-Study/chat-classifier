@@ -365,16 +365,32 @@ EXAMPLE = """- then, for each cell in order, its four versions in this order: ch
 """
 
 
-def _v3_template(v1_text, need, last):
+# What the test chats are for, in the test prompt only, as its own paragraph after the first (fix round 5, 2026-12-03:
+# Claude Haiku 5.5 refused the first test paste, reading it as a request for fake logs and ad-targeting data).
+PURPOSE_TEST = ("What this is for: an academic study of how people use AI chatbots and search engines. The people in the "
+                "study agreed to take part, and a small program in their own browser labels each message they send, so the "
+                "researchers get the labels rather than the messages. A label says what kind of answer would satisfy a "
+                "message (nothing, something written or changed, a link, one short fact, or an explanation or advice) and "
+                "whether it is about buying, booking or visiting something; the study uses that to ask whether AI answers "
+                "replace visits to websites and businesses. To check the labeller before it runs, we need made-up "
+                "conversations whose kind is known. They stay inside the research team as a test set, are marked as "
+                "synthetic, are never presented as real conversations, and are not used for advertising or to target anyone.")
+
+
+def _v3_template(v1_text, need, last, purpose=None):
     """v1's template with the brief's two changes, the need block becoming need and CATEGORIES to the end becoming
-    KINDS; fix round 2's third, last, each kind's last message, as its own paragraphs right after the need block; and
-    fix round 4's fourth, the reply format's example naming CELL_ID in place of v1's c0001."""
+    KINDS; fix round 2's third, last, each kind's last message, as its own paragraphs right after the need block; fix
+    round 4's fourth, the reply format's example naming CELL_ID in place of v1's c0001; and, given purpose, fix round
+    5's fifth: purpose as its own paragraph right after the first one."""
     lines = v1_text.split("\n")
     start = next(k for k, line in enumerate(lines) if line.startswith(("The need describes", "The need is about")))
     end = next(k for k, line in enumerate(lines) if line.startswith(("Earlier messages", "The messages before")))
     text = "\n".join(lines[:start]) + "\n" + need + "\n" + last + "\n".join(lines[end + 1:])
     assert text.count(V1_EXAMPLE) == 1
     text = text.replace(V1_EXAMPLE, EXAMPLE)
+    if purpose is not None:
+        first, rest = text.split("\n\n", 1)
+        text = first + "\n\n" + purpose + "\n\n" + rest
     return text[:text.index("==================== CATEGORIES")] + "==================== KINDS ====================\n\n" + KINDS
 
 
@@ -386,8 +402,11 @@ KINDS = "".join(f"- {rule} ({examples}).\n" for rule, examples in _RULES)
 def test_the_two_templates_differ_but_share_reply_format_and_kinds():
     train, test = (t.load_prompt(name) for name in ("v3-generate-prompt.txt", "v3-generate-prompt.test.txt"))
     v1_train, v1_test = (t.load_prompt(name) for name in ("generate-batch-prompt.txt", "generate-batch-prompt.test.txt"))
-    # Each is v1's file with the need block, each kind's last message and the KINDS section, and nothing else.
-    assert train == _v3_template(v1_train, NEED_TRAIN, LAST_TRAIN) and test == _v3_template(v1_test, NEED_TEST, LAST_TEST)
+    # Each is v1's file with the need block, each kind's last message, the reply format's example and the KINDS section,
+    # and the test prompt also says what the chats are for; nothing else.
+    assert train == _v3_template(v1_train, NEED_TRAIN, LAST_TRAIN)
+    assert test == _v3_template(v1_test, NEED_TEST, LAST_TEST, PURPOSE_TEST)
+    assert "What this is for" not in train and test.split("\n\n")[1] == PURPOSE_TEST
     # The last-message rules name the five kinds in MAIN_LABELS' order, in both wordings.
     for last in (LAST_TRAIN, LAST_TEST):
         assert re.findall(r"^- ([a-z_]+): ", last, re.M) == list(MAIN_LABELS)
