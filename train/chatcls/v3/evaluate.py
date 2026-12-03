@@ -64,8 +64,9 @@ HEADS = {"main": MAIN_LABELS, "commercial": COMMERCIAL}
 STRATA = ("wildchat", *search.SOURCES, *(f"synthetic-{platform}" for platform in PLATFORMS))
 SCOPES = ("overall", *STRATA)
 GAPS = tuple(f"{a}-{b}" for a, b in itertools.combinations(PLATFORMS, 2))
-# The unbiased model of rule 2: users of two messages, as the pilot projected it, and share_pass's runs and resamples.
-SIM = {"per_user": 2, "runs": 200, "boot": 500}
+# The unbiased model of rule 2: share_pass's runs and resamples. share_pass draws each message's label on its own, so
+# it is run with each message its own unit (per_user 1): independent draws grouped as users would model no user.
+SIM = {"runs": 200, "boot": 500}
 # The share-error columns: each head's labels, in HEADS' order.
 _COLUMNS = [(head, label) for head, labels in HEADS.items() for label in labels]
 _WILDCHAT = STRATA.index("wildchat")
@@ -465,8 +466,9 @@ def _rules(scopes: dict) -> list[dict]:
 
 
 def _unbiased(test: _Test, predicted: dict[str, np.ndarray], seed: int, model_width: float | None) -> dict | None:
-    """simulate.share_pass at the model's disagreement with the voted main label on WildChat's scored messages and
-    their voted shares, with SIM's users, runs and resamples; None when WildChat has no scored message."""
+    """simulate.share_pass on as many messages as WildChat has scored, at the model's disagreement with their voted
+    main labels and at their voted shares, each message drawn and resampled on its own, with SIM's runs and
+    resamples; None when WildChat has no scored message."""
     rows = (test.stratum == _WILDCHAT) & (test.voted["main"] >= 0)
     n = int(rows.sum())
     if not n:
@@ -474,11 +476,9 @@ def _unbiased(test: _Test, predicted: dict[str, np.ndarray], seed: int, model_wi
     voted = test.voted["main"][rows]
     d = float(np.mean(predicted["main"][rows] != voted))
     shares = np.bincount(voted, minlength=len(MAIN_LABELS)) / n
-    found = simulate.share_pass(shares, d, n, per_user=SIM["per_user"], runs=SIM["runs"], boot=SIM["boot"],
-                                seed=seed)
-    return {"messages": n, "d": d, "shares": shares.tolist(), "per_user": SIM["per_user"], "runs": SIM["runs"],
-            "resamples": SIM["boot"], "pass_share": float(found["pass_share"]), "mean_width": found["mean_width"],
-            "model_mean_width": model_width}
+    found = simulate.share_pass(shares, d, n, per_user=1, runs=SIM["runs"], boot=SIM["boot"], seed=seed)
+    return {"messages": n, "d": d, "shares": shares.tolist(), "runs": SIM["runs"], "resamples": SIM["boot"],
+            "pass_share": float(found["pass_share"]), "mean_width": found["mean_width"], "model_mean_width": model_width}
 
 
 # The report
@@ -539,9 +539,9 @@ def unbiased_line(result: dict) -> str:
     found = result["unbiased"]
     if found is None:
         return "A model with no bias was not simulated: no WildChat test message has a voted main label."
-    return (f"A model with no bias at the model's disagreement on WildChat (d = {found['d']:.3f} over "
-            f"{found['messages']:,} messages, users of {found['per_user']}) passes rule 2 in "
-            f"{_percent(found['pass_share'])} of {found['runs']} runs of {found['resamples']} resamples; its "
+    return (f"A model with no bias, simulated on {found['messages']:,} messages at the model's disagreement on "
+            f"WildChat (d = {found['d']:.3f}), passes rule 2 in {_percent(found['pass_share'])} of {found['runs']} "
+            f"runs of {found['resamples']} resamples; its "
             f"intervals are {_width(found['mean_width'])} wide on average, the model's "
             f"{_width(found['model_mean_width'])}. This says whether the WildChat test pool is large enough for such "
             "a model to pass; the verdict is the model's alone.")

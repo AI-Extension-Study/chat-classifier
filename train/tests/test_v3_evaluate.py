@@ -322,13 +322,18 @@ def test_the_metrics_of_a_small_fixed_set(graphs, monkeypatch, shared):
                                                 "claude": {"chats": 0, "intended": 0, "share": None},
                                                 "ai_mode": {"chats": 0, "intended": 0, "share": None}}
     assert generator["commercial"]["overall"] == {"chats": 2, "intended": 1, "share": 0.5}
-    # An unbiased model at the model's disagreement on WildChat (1 of 3) and the voted shares there.
+    # An unbiased model at the model's disagreement on WildChat (1 of 3) and the voted shares there. share_pass draws
+    # each message on its own, so each is resampled on its own too, and nothing is said about users.
     assert shared == [([0.0, pytest.approx(1 / 3), 0.0, pytest.approx(1 / 3), pytest.approx(1 / 3)],
-                       pytest.approx(1 / 3), 3, {"per_user": 2, "runs": 200, "boot": 500, "seed": 0})]
+                       pytest.approx(1 / 3), 3, {"per_user": 1, "runs": 200, "boot": 500, "seed": 0})]
     unbiased = result["unbiased"]
     assert (unbiased["messages"], unbiased["d"], unbiased["pass_share"]) == (3, pytest.approx(1 / 3), 0.875)
-    assert (unbiased["per_user"], unbiased["runs"], unbiased["resamples"]) == (2, 200, 500)
+    assert (unbiased["runs"], unbiased["resamples"]) == (200, 500) and "per_user" not in unbiased
     assert unbiased["model_mean_width"] > 0
+    line = evaluate.unbiased_line(result)
+    assert line.startswith("A model with no bias, simulated on 3 messages at the model's disagreement on WildChat "
+                           "(d = 0.333), passes rule 2 in 87.5% of 200 runs of 500 resamples")
+    assert "user" not in line
     # The same file, pools, votes, n_boot and seed give the same result.
     assert evaluate.evaluate(paths["A"], n_boot=200) == result
 
@@ -685,7 +690,7 @@ def test_v3_eval_prints_the_verdict_each_rule_and_the_paths_written(graphs, caps
                       f"0.05 ({first['needs']:.3f}). {'Holds' if first['holds'] else 'Fails'}.")
     assert out[2].startswith("  rule 2, v3-wildchat-test share errors (5 main labels): ")
     assert out[2].endswith(f"; needs each 90% interval within ±3 points. {'Holds' if second['holds'] else 'Fails'}.")
-    assert out[3].startswith("A model with no bias at the model's disagreement on WildChat")
+    assert out[3] == evaluate.unbiased_line(result) and out[3].startswith("A model with no bias, simulated on 6 ")
     assert out[4].startswith("Scored on the main label: v3-wildchat-test 6 of 6 messages")
     assert out[5].startswith("Other candidates, after the pick, for information only: B ")
     assert out[-1] == f"Wrote {store.reports_dir() / 'v3' / 'report.md'}, metrics.json and confusion.json."
