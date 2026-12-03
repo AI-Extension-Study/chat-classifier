@@ -468,7 +468,7 @@ def _rules(scopes: dict) -> list[dict]:
 def _unbiased(test: _Test, predicted: dict[str, np.ndarray], seed: int, model_width: float | None) -> dict | None:
     """simulate.share_pass on as many messages as WildChat has scored, at the model's disagreement with their voted
     main labels and at their voted shares, each message drawn and resampled on its own, with SIM's runs and
-    resamples; None when WildChat has no scored message."""
+    resamples, against rule 2's margin (BAR); None when WildChat has no scored message."""
     rows = (test.stratum == _WILDCHAT) & (test.voted["main"] >= 0)
     n = int(rows.sum())
     if not n:
@@ -476,7 +476,8 @@ def _unbiased(test: _Test, predicted: dict[str, np.ndarray], seed: int, model_wi
     voted = test.voted["main"][rows]
     d = float(np.mean(predicted["main"][rows] != voted))
     shares = np.bincount(voted, minlength=len(MAIN_LABELS)) / n
-    found = simulate.share_pass(shares, d, n, per_user=1, runs=SIM["runs"], boot=SIM["boot"], seed=seed)
+    found = simulate.share_pass(shares, d, n, per_user=1, runs=SIM["runs"], boot=SIM["boot"], seed=seed,
+                                margin=BAR["real_share_error"])
     return {"messages": n, "d": d, "shares": shares.tolist(), "runs": SIM["runs"], "resamples": SIM["boot"],
             "pass_share": float(found["pass_share"]), "mean_width": found["mean_width"], "model_mean_width": model_width}
 

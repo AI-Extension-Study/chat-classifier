@@ -325,7 +325,7 @@ def test_the_metrics_of_a_small_fixed_set(graphs, monkeypatch, shared):
     # An unbiased model at the model's disagreement on WildChat (1 of 3) and the voted shares there. share_pass draws
     # each message on its own, so each is resampled on its own too, and nothing is said about users.
     assert shared == [([0.0, pytest.approx(1 / 3), 0.0, pytest.approx(1 / 3), pytest.approx(1 / 3)],
-                       pytest.approx(1 / 3), 3, {"per_user": 1, "runs": 200, "boot": 500, "seed": 0})]
+                       pytest.approx(1 / 3), 3, {"per_user": 1, "runs": 200, "boot": 500, "seed": 0, "margin": 0.03})]
     unbiased = result["unbiased"]
     assert (unbiased["messages"], unbiased["d"], unbiased["pass_share"]) == (3, pytest.approx(1 / 3), 0.875)
     assert (unbiased["runs"], unbiased["resamples"]) == (200, 500) and "per_user" not in unbiased
@@ -411,7 +411,7 @@ def test_rule_1_needs_opus_on_the_test_check_set(graphs, monkeypatch, problem):
         evaluate.evaluate(paths["A"], n_boot=50)
 
 
-def test_rule_2_resamples_users_and_fails_a_label_4_points_off(graphs, shared):
+def test_rule_2_resamples_users_and_fails_a_label_4_points_off(graphs, monkeypatch, shared):
     case = Case()
     # 40 users with two messages whose errors cancel: a make_change message called navigational, and a navigational one
     # called make_change.
@@ -449,6 +449,11 @@ def test_rule_2_resamples_users_and_fails_a_label_4_points_off(graphs, shared):
     assert scope(result, "overall")["labels"][SO]["share_error"] == pytest.approx(
         {"estimate": -12 / 213, "low": -12 / 213, "high": -12 / 213})
     assert result["passes"] is False
+    # The unbiased model is held to rule 2's own margin, passed from the bar rather than left to share_pass's default.
+    assert shared[-1][3].get("margin") == evaluate.BAR["real_share_error"] == 0.03
+    monkeypatch.setitem(evaluate.BAR, "real_share_error", 0.05)
+    evaluate.evaluate(paths["A"], n_boot=50)
+    assert shared[-1][3].get("margin") == 0.05
 
 
 def test_a_bias_equal_on_every_platform_leaves_every_gap_at_zero(graphs, shared):
